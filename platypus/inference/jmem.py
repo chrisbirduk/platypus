@@ -544,7 +544,8 @@ def _store_newer(model, cfg, ph9, seen, HI8, vis):
         best = None
         for o, i0 in fs.items():
             if o == cur or (seen and int(it8[i0].get('d', -1)) not in seen): continue
-            newer = (i0 > fs[cur]) if cur in fs else (int(it8[i0].get('v', 0)) > FV[(k_, A_, cur)])
+            newer = (i0 > fs[cur]) if cur in fs else (int(it8[i0].get('v', 0)) >= FV[(k_, A_, cur)])   # kra62k: >= (kra62i GPU visit 5: 1 of 13 true edits detected - the old
+                                                                              #   evidence had left the rolling store and the new value was read in the very visit whose sleep first recorded the old one)
             if newer and (best is None or i0 > best[0]): best = (i0, o)
         if best is not None:
             L_.append((len(L_) + 1000 * vis + 500, best[1])); FV.setdefault((k_, A_, best[1]), vis)
