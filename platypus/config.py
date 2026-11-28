@@ -853,6 +853,10 @@ class Config:
     inf_wordfree_n=6000             #     the most recent stored sentences read
     inf_wordfree_every=1            #     every N visits
     inf_wordfree_spell=4.0          #     bits a byte to spell a lexicon unit
+    inf_wordfree_bigram=0           #   28 Nov kra62j: the word-free readout also re-cuts with unit-PAIR costs (hard EM, bigram Viterbi)
+    inf_wordfree_router=0           #   28 Nov kra62j: H-Net's router on the trunk's own states, trained on the learned cut; scored as stored and with every non-letter byte deleted
+    inf_wordfree_router_n=1500      #   sentences for the router readout (the newest)
+    inf_wordfree_router_steps=3000  #   its training steps
     inf_jmem_warm=0                 #   24 Nov kra51: the JEPA memory's learning-rate warm-up steps
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep
