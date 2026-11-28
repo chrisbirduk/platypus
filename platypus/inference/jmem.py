@@ -302,8 +302,11 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
                 MVall8 = W.get('moves') or {}; MVb8 = {l_ for l_ in MVt if int(MVall8[l_]['d']) in seen}   # kra62h: moves whose OLD and NEW facts are both read, by order
                 MVof8 = {l_ for l_ in MVb8 if vo8.get(int(MVall8[l_]['d']), -1) < vo8.get(int(MVall8[l_]['d2']), -1)}; MVnf8 = MVb8 - MVof8
                 cur_ok8 = lambda S_: f"{np.mean([cur8.get((MVall8[l_]['kind'], l_)) == MVall8[l_]['new'] for l_ in S_]):.2f}" if S_ else 'n/a'
+                phk8 = {v_: k_ for k_, v_ in ph9.items()}                     # kra62k: true edits whose NEW sentence the model actually read (in the store, any sighting)
+                MVofr8 = {l_ for l_ in MVof8 if _in_store(model, l_, phk8[MVall8[l_]['kind']], MVall8[l_]['new'])}
                 srcl9_ed = (f" | EDITS DETECTED from the reader's records: {len(EDJ8)} subjects ({new8} new this sleep), of them truly moved {len(det8 & MVt)} (precision {len(det8 & MVt) / max(1, len(det8)):.2f}); truly moved and read {len(MVt)}, detected {len(det8 & MVt) / max(1, len(MVt)):.2f}"
-                            + f" | both facts read {len(MVb8)}: OLD READ FIRST {len(MVof8)} detected {len(det8 & MVof8) / max(1, len(MVof8)):.2f}, current = NEW {cur_ok8(MVof8)} | NEW READ FIRST {len(MVnf8)} detected {len(det8 & MVnf8) / max(1, len(MVnf8)):.2f}, current = NEW {cur_ok8(MVnf8)}")
+                            + f" | both facts read {len(MVb8)}: OLD READ FIRST {len(MVof8)} detected {len(det8 & MVof8) / max(1, len(MVof8)):.2f}, current = NEW {cur_ok8(MVof8)} | NEW READ FIRST {len(MVnf8)} detected {len(det8 & MVnf8) / max(1, len(MVnf8)):.2f}, current = NEW {cur_ok8(MVnf8)}"
+                            + f" | OLD READ FIRST whose NEW sentence the model actually read (in the store; kra62k) {len(MVofr8)} of {len(MVof8)}: detected {len(det8 & MVofr8) / max(1, len(MVofr8)):.2f}, current = NEW {cur_ok8(MVofr8)}")
                 model.__dict__['_jm_edl'] = srcl9_ed
                 if int(getattr(cfg, 'inf_jmem_delta', 0)):                        # 28 Nov kra62g DELTA-RULE EDIT MEMORY (readout; local test 11m on a byte stream: edits
                     try: _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8)  #   new 0.96 / stale 0.03, written once in stream order)
@@ -545,3 +548,11 @@ def _store_newer(model, cfg, ph9, seen, HI8, vis):
             if newer and (best is None or i0 > best[0]): best = (i0, o)
         if best is not None:
             L_.append((len(L_) + 1000 * vis + 500, best[1])); FV.setdefault((k_, A_, best[1]), vis)
+
+
+def _in_store(model, A, phrase, B):
+    """28 Nov kra62k READOUT HELPER: has the model actually READ the sentence 'A <phrase> B' - is the object in the store's evidence record (any
+    sighting)? A visited domain is only partly read, so a planted fact in a visited domain may never have been seen."""
+    from platypus.inference.sentences import _inf_store
+    o = (_inf_store(model).get('rel', {}).get((A.encode('latin-1', 'replace'), phrase.encode('latin-1', 'replace'))) or {})
+    return B.encode('latin-1', 'replace') in o

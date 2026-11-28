@@ -138,7 +138,11 @@ def wordfree_readout(model, cfg, S_):
 
 def _bigram(T, seg0, lex, BYTES, iters=3, alpha=50.0):
     """hard EM with unit-pair costs c(w | v) = -log2((n(v, w) + alpha p(w)) / (n(v) + alpha)); Viterbi over (position, last unit), lexicon units only"""
-    seg = list(seg0); LX = {w for w in lex if len(w) > 1} | set(BYTES)
+    LX = {w for w in lex if len(w) > 1} | set(BYTES)
+    def pair(w):                                                               # kra62k: a unit that is two more frequent lexicon units ('with' + 'the')
+        return any(w[:i] in lex and w[i:] in lex and len(w[:i]) >= 2 and len(w[i:]) >= 2 and lex[w[:i]] > lex.get(w, 0) and lex[w[i:]] > lex.get(w, 0) for i in range(2, len(w) - 1))
+    LX0 = {w for w in LX if not pair(w)}; C0, u0 = _costs({w: c for w, c in lex.items() if w in LX0})   # START from a cut without pair units (kra62j v1 started from
+    seg = [_vit(s, C0, u0)[0] for s in T]                                     #   the unigram cut, where merged pairs leave no pair counts: hard EM stayed put)
     for _ in range(iters):
         uni = collections.Counter(); big = collections.Counter(); prv = collections.Counter()
         for s, cu in zip(T, seg):
