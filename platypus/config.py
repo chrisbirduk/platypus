@@ -847,6 +847,7 @@ class Config:
     inf_jmem_edit_detect=0          #   28 Nov kra62f: edits detected from the reader's records (two answers for one subject and relation; the newest current) feed the edit override and retraction; 2 (kra62g fix) = from the store's evidence record, every object read, the newest introduced current; 3 (kra62h) = a history of the reader's record across sleeps; 4 (kra62i) = + a newer object in the store (seen once) joins the history
     inf_jmem_delta=0                #   28 Nov kra62g: a delta-rule edit memory (readout only) written once in reading order with the store's rule-world records
     inf_jmem_edit_delta=0           #   28 Nov kra62h: for EDITED subjects the edit override takes its two hops from the delta-rule memory (needs inf_jmem_delta), still grounded in the read premises
+    inf_jmem_edit_evid=0            #   28 Nov kra62l READOUT: for moved facts, are the new and old sentences STORED (any wording) and RECORDED in the evidence record?
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed
                                     #     (edge units + an MDL lexicon), scored against the removed spaces and runs of capitalised words

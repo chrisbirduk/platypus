@@ -308,6 +308,9 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
                             + f" | both facts read {len(MVb8)}: OLD READ FIRST {len(MVof8)} detected {len(det8 & MVof8) / max(1, len(MVof8)):.2f}, current = NEW {cur_ok8(MVof8)} | NEW READ FIRST {len(MVnf8)} detected {len(det8 & MVnf8) / max(1, len(MVnf8)):.2f}, current = NEW {cur_ok8(MVnf8)}"
                             + f" | OLD READ FIRST whose NEW sentence the model actually read (in the store; kra62k) {len(MVofr8)} of {len(MVof8)}: detected {len(det8 & MVofr8) / max(1, len(MVofr8)):.2f}, current = NEW {cur_ok8(MVofr8)}")
                 model.__dict__['_jm_edl'] = srcl9_ed
+                if int(getattr(cfg, 'inf_jmem_edit_evid', 0)):                    # 28 Nov kra62l DIAGNOSTIC (kra62k GPU visit 5: the new sentence of 12 of 13 true edits never reached
+                    try: _edit_evidence(model, vis, W, seen, phk8 if 'phk8' in dir() else {v_: k_ for k_, v_ in ph9.items()})   #   the store's records): is it stored and not recorded, or never stored?
+                    except Exception as e8: print(f"  [EDIT EVIDENCE IN THE STORE | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_jmem_delta', 0)):                        # 28 Nov kra62g DELTA-RULE EDIT MEMORY (readout; local test 11m on a byte stream: edits
                     try: _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8)  #   new 0.96 / stale 0.03, written once in stream order)
                     except Exception as e8: print(f"  [DELTA-RULE EDIT MEMORY | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:160]})", flush=True)
@@ -557,3 +560,30 @@ def _in_store(model, A, phrase, B):
     from platypus.inference.sentences import _inf_store
     o = (_inf_store(model).get('rel', {}).get((A.encode('latin-1', 'replace'), phrase.encode('latin-1', 'replace'))) or {})
     return B.encode('latin-1', 'replace') in o
+
+
+
+def _edit_evidence(model, vis, W, seen, phk):
+    """28 Nov kra62l READOUT: for every moved subject whose new fact's domain was read, and for its old fact: how many STORED sentences hold the
+    subject and the object together (any wording, the arrow frame included), and whether the evidence record (S_['rel']) holds the pair. A fact
+    stored but not recorded points at the record's parser (one triple per sentence window); a fact never stored at the store's gates or eviction."""
+    from platypus.inference.sentences import _inf_store
+    S8 = _inf_store(model); it8 = S8.get('it', []); idx = S8.get('idx', {})
+    def items_with(A, B):
+        ids = idx.get(A) or idx.get(A.encode('latin-1', 'replace')) or []
+        if not ids: ids = [i for i, x in enumerate(it8) if x.get('s') and A.encode('latin-1', 'replace') in bytes(x['s'])]
+        Bb = B.encode('latin-1', 'replace'); n = 0
+        for i in ids:
+            if i < len(it8) and not it8[i].get('gone') and it8[i].get('s') is not None and Bb in bytes(it8[i]['s']): n += 1
+        return n
+    MV = {l: mv for l, mv in (W.get('moves') or {}).items() if mv['d2'] in seen}
+    nw_s, nw_r, od_s, od_r = [], [], [], []
+    for l, mv in MV.items():
+        ph = phk[mv['kind']]; nw_s.append(items_with(l, mv['new'])); od_s.append(items_with(l, mv['old']))
+        nw_r.append(_in_store(model, l, ph, mv['new'])); od_r.append(_in_store(model, l, ph, mv['old']) if int(mv['d']) in seen else None)
+    od_r2 = [x for x in od_r if x is not None]; od_s2 = [s_ for s_, r_ in zip(od_s, od_r) if r_ is not None]
+    f = lambda L: f"{np.mean(L):.2f}" if L else 'n/a'
+    print(f"  [EDIT EVIDENCE IN THE STORE | visit {vis + 1}] {len(MV)} moves whose new fact's domain was read: NEW fact - stored in a sentence {f([x > 0 for x in nw_s])} "
+          f"(mean {np.mean(nw_s) if nw_s else 0:.1f} sentences), recorded in the evidence record {f(nw_r)}, stored but NOT recorded {f([s_ > 0 and not r_ for s_, r_ in zip(nw_s, nw_r)])} || "
+          f"OLD fact (its domain read, n {len(od_r2)}) - stored {f([x > 0 for x in od_s2])} (mean {np.mean(od_s2) if od_s2 else 0:.1f}), recorded {f(od_r2)} || store: {len(it8)} sentences, "
+          f"{sum(1 for x in it8 if x.get('gone'))} evicted", flush=True)
