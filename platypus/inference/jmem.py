@@ -504,11 +504,11 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     for _, k, A, v in wr:
         M = MM[k]; ix, kv = key(A); pred = M[:, ix] @ kv; tgt = np.zeros(len(names), dtype=np.float32); tgt[NI[v]] = 1.0
         M[:, ix] += np.outer(tgt - pred, kv)
-    MG = {}                                                                    # 29 Nov kra62n: each hop's MARGIN (top-1 minus top-2 score; local 11s: the second hop
+    MG = {}; TS = {}                                                           # 29 Nov kra62n: each hop's MARGIN (top-1 minus top-2 score; local 11s: the second hop
     def hop(k, A):                                                             #   fails where its margin is small - gated at a quantile, two hops right 0.92)
         if A not in NI and A not in KC and not A: return None
         ix, kv = key(A); s_ = MM[k][:, ix] @ kv; j = int(np.argmax(s_))
-        MG[(k, A)] = float(s_[j] - (np.partition(s_, -2)[-2] if len(s_) > 1 else 0.0)); return names[j] if s_[j] > 0.2 else None
+        MG[(k, A)] = float(s_[j] - (np.partition(s_, -2)[-2] if len(s_) > 1 else 0.0)); TS[(k, A)] = (names[j], float(s_[j])); return names[j] if s_[j] > 0.2 else None
     MV = {l: mv for l, mv in (W.get('moves') or {}).items() if mv['d2'] in seen and l in NI}
     vo = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}
     nw1, st1, nw2, st2 = [], [], [], []; spl = {'of': [], 'nf': [], 'no': []}
@@ -524,6 +524,14 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
         if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c, min(m1, MG.get((k, b), 0.0)))
     q9 = float(getattr(cfg, 'inf_jmem_edit_delta_gate', 0.0))                  # kra62n: the gate = a quantile of ALL subjects' one-hop margins (label-free)
     model.__dict__['_jm_delta_thr'] = float(np.quantile(m1s, q9)) if (q9 > 0 and m1s) else None
+    d2 = []                                                                    # 29 Nov kra62n SECOND-HOP DIAGNOSTIC on true edits (GPU kra62m visit 3: one hop NEW 1.00,
+    for l, mv in MV.items():                                                   #   two hops 0.00 on 5 true edits, so the override had no delta answer)
+        if int(mv['d']) not in seen or not (vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1)): continue
+        k = mv['kind']; nb = mv['new']; rec = byk8.get((k, nb)) or []; gp = mv.get('C_new')
+        hop(k, nb); top, sc = TS.get((k, nb), (None, 0.0))
+        d2.append((bool(rec), any(v == gp for _, v in rec), sc > 0.2, top == gp, sc))
+    d2t = (f" || SECOND HOP on true edits (n {len(d2)}; kra62n): the new parent's own record held {np.mean([x[0] for x in d2]):.2f}, holding the right grandparent {np.mean([x[1] for x in d2]):.2f} | "
+           f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the 0.2 floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})") if d2 else ''
     fs_ = lambda L, j: f"{np.mean([t[j] for t in L]):.2f}" if L else 'n/a'
     spl_t = ' || ORDER SPLIT: ' + ' | '.join(f"{nm} (n {len(L)}): one hop NEW {fs_(L, 0)} / OLD {fs_(L, 1)}, two hops NEW {fs_(L, 2)} / OLD {fs_(L, 3)}" for nm, L in
                                              (('OLD READ FIRST (a true edit)', spl['of']), ('NEW READ FIRST, old restated later', spl['nf']), ('old not yet read', spl['no'])))
@@ -535,7 +543,7 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     f = lambda L: f"{np.mean(L):.2f}" if L else 'n/a'
     print(f"  [DELTA-RULE EDIT MEMORY | visit {vis + 1}] READOUT: a delta-rule memory (W += (v - W k) k^T, one per relation, keys = the subject's hashed byte n-grams + the whole string, {D} features) written once in reading order "
           f"with the {len(wr)} rule-world records the store holds ({len(byk8)} subject-relation keys, old and new values both) || EDITS READ (n {len(MV)}): ONE HOP NEW parent {f(nw1)}, "
-          f"OLD (stale) {f(st1)} | TWO HOPS NEW composite {f(nw2)}, OLD (stale) {f(st2)} || NOT MOVED (control) one hop right {f(ctl)} (n {len(ctl)})" + spl_t + f" ({time.time() - t0:.0f}s)", flush=True)
+          f"OLD (stale) {f(st1)} | TWO HOPS NEW composite {f(nw2)}, OLD (stale) {f(st2)} || NOT MOVED (control) one hop right {f(ctl)} (n {len(ctl)})" + spl_t + d2t + f" ({time.time() - t0:.0f}s)", flush=True)
 
 
 def _store_records(model, cfg, ph9, seen, mins=None):
