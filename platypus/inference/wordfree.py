@@ -86,7 +86,7 @@ def wordfree_readout(model, cfg, S_):
     t0 = time.time()
     try:
         its = [(x.get('s'), x.get('d', -1)) for x in S_.get('it', []) if x.get('s') and not x.get('gone')][-int(getattr(cfg, 'inf_wordfree_n', 6000)):]
-        D = []; DOM = []
+        D = []; DOM = []; ORIG = []
         for s0, d0 in its:
             if isinstance(s0, (bytes, bytearray)): s0 = bytes(s0).decode('latin-1', 'replace')   # the store keeps sentences as bytes (kra62e GPU visit 1)
             s0 = s0.encode('ascii', 'replace').decode('ascii'); toks = s0.split()
@@ -101,7 +101,7 @@ def wordfree_readout(model, cfg, S_):
                     while j + 1 < len(toks) and toks[j + 1][:1].isupper(): j += 1
                     g.append((st[i], st[j] + len(toks[j]))); i = j + 1
                 else: i += 1
-            D.append((''.join(toks).lower(), set(st[1:]), g)); DOM.append(d0)
+            D.append((''.join(toks).lower(), set(st[1:]), g)); DOM.append(d0); ORIG.append(' '.join(toks))
         if len(D) < 200:
             print(f"  [WORD-FREE READOUT | visit {v_ + 1}] {len(D)} usable stored sentences: too few", flush=True); return
         T = [s for s, _, _ in D]; FR = _cands(T); BYTES = {w for w in FR if len(w) == 1}; EU = _edge(T)
@@ -129,6 +129,13 @@ def wordfree_readout(model, cfg, S_):
                 print(f"  [WORD-FREE READOUT, NAME CHUNKS | visit {v_ + 1}] runs of 2-4 learned units that RECUR (in 2+ sentences of one domain, or 3+ of the store with "
                       f"pointwise mutual information >= 4 bits a join) become one chunk; never starting or ending with one of the 300 commonest units ({nch} chunks): {_score(D, sc_)} ({time.time() - t1:.0f}s)", flush=True)
             except Exception as e: print(f"  [WORD-FREE READOUT, NAME CHUNKS | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
+        if int(getattr(cfg, 'inf_wordfree_reader', 0)):                     # 29 Nov kra62o: THE READER ON LEARNED UNITS (prototype)
+            try:
+                t1 = time.time(); scr, _ = _chunks(T, seg, DOM)
+                print(f"  [WORD-FREE READER | visit {v_ + 1}] the rule-free reader's base scheme (a clause's two RAREST units are its arguments, the 1-6 units between its relation) "
+                      f"run on the same {len(T)} stored sentences three ways; agreement with the reading ON WORDS (the reader's own units, lower-cased): "
+                      f"{_reader_cmp(ORIG, T, seg, 'LEARNED CUT')} || {_reader_cmp(ORIG, T, scr, 'LEARNED CUT + NAME CHUNKS')} ({time.time() - t1:.0f}s)", flush=True)
+            except Exception as e: print(f"  [WORD-FREE READER | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
         if int(getattr(cfg, 'inf_wordfree_bigram', 0)):                     # 28 Nov kra62j: the BIGRAM-COST CUT
             try:
                 t1 = time.time(); segb = _bigram(T, seg, lex, BYTES)
@@ -140,6 +147,33 @@ def wordfree_readout(model, cfg, S_):
             except Exception as e: print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
     except Exception as e:
         print(f"  [WORD-FREE READOUT | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
+
+
+def _two_rarest(units, freq):
+    """the base reading on a list of units: clauses split at non-letter units; per clause the two rarest units (3+ letters) are the
+    arguments if 1-6 units lie between them; returns {(a, c): relation}"""
+    out, cl = {}, []
+    for u in units + ['.']:
+        if not u.isalpha():
+            ws = [(i, w) for i, w in enumerate(cl) if len(w) >= 3]
+            if len(ws) >= 2:
+                two = sorted(sorted(ws, key=lambda x: (freq.get(x[1], 0), x[0]))[:2])
+                (i, a), (j, c) = two
+                if a != c and 1 <= j - i - 1 <= 6: out[(a, c)] = ' '.join(cl[i + 1:j])
+            cl = []
+        else: cl.append(u)
+    return out
+
+
+def _reader_cmp(ORIG, T, seg, nm):
+    W = [[w.lower() for w in re.findall(r"[A-Za-z0-9]+|[^A-Za-z0-9\s]", s)] for s in ORIG]
+    fw = collections.Counter(w for ws in W for w in ws); U = [_segs(s, cu) for s, cu in zip(T, seg)]; fu = collections.Counter(u for us in U for u in us)
+    tw = tu = hit = hitr = 0
+    for ws, us in zip(W, U):
+        rw = _two_rarest(ws, fw); ru = _two_rarest(us, fu); tw += len(rw); tu += len(ru)
+        hit += sum(1 for k in ru if k in rw); hitr += sum(1 for k, r in ru.items() if k in rw and r.replace(' ', '') == rw[k].replace(' ', ''))
+    return (f"{nm}: {tu} records (on words {tw}) | argument pairs also read on words: recall {hit / max(1, tw):.3f}, precision {hit / max(1, tu):.3f} | "
+            f"with the same relation {hitr / max(1, tw):.3f}")
 
 
 def _chunks(T, seg, DOM, nmax=4, PMI=4.0):
