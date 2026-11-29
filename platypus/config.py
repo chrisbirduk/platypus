@@ -865,6 +865,7 @@ class Config:
     inf_wordfree_reader=0           #   29 Nov kra62o: READOUT - the reader's base scheme on learned units (and name chunks) against the same reading on words
     inf_wordfree_levels=0           #   29 Nov kra64: READOUT - a fast (next-state error) and a slow (state change across ~8 bytes) level on the trunk's states, inside names and at their edges
     inf_wordfree_reltype=0          #   29 Nov kra64: READOUT - relation types from the trunk's states between the arguments of word-read records (k-means vs the relation phrase)
+    inf_edit_consol=0               #   29 Nov kra65: READOUT - the trunk alone on true edits' composites, by whether the override's new conclusion is taught, held back or not written
     inf_jmem_edit_delta_gate=0.0    #   29 Nov kra62n: the edit override's delta-memory hops only where both hops' margin is above this quantile of all one-hop margins (local 11s)
     inf_jmem_warm=0                 #   24 Nov kra51: the JEPA memory's learning-rate warm-up steps
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
