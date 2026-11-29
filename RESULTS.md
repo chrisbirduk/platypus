@@ -6760,6 +6760,66 @@ Recall and consolidation are reported separately, as for seed 5.
 - Unchanged: weights 1 / 2 / 3 hops 0.93 / 0.55 / 0.14, store 0.98 / 0.95 / 0.35 at visit 10; facts known per fact read 1.27; route D two-step 0.82 (kra61: 0.82); the trunk's gate at visit 10 right when answered 0.88, never-read answered 0.06.
 - **Next: kra62b** = kra62 with the JEPA memory's steps scaled to its larger load (inf_jmem_steps 4200, about kra61's steps per premise), on seed 4: the second seed for MQuAKE, the safety comparison against kra61 seed 4 (1.796) and whether the rule-world edit coverage comes back.
 
+## 29 November: edits detected from reading on the GPU (kra62j to kra62n) - GOAL 7 ON THE GPU WITHOUT THE HARNESS; TWO HOPS LIMITED BY WHAT HAS BEEN READ
+
+Recall (the memory route answering) and consolidation (the trunk answering alone) are kept apart: every edit figure here is recall. "True edit" = OLD READ FIRST (the old fact's domain visited before the new one's); NEW READ FIRST = the new fact read first and the old one restated later, where the model's latest reading is the old value. GPU runs are pass 1, seed 4, one run each; local runs are the five-domain harness.
+
+**Builds** (each off by default, on in its preset)
+- kra62j: word-free readouts - the bigram-cost cut and H-Net's router on the trunk's states (as stored, and with every non-letter byte deleted).
+- kra62k: a newer store object first seen in the same visit counts (>=); edit readouts on the true edits whose new sentence is in the store.
+- kra62l: the edit-evidence readout (are moved facts stored, and recorded?); `inf_units_sticky` (a word recorded as a fact's argument stays an entity past the rarity limit); `inf_jmem_edit_detect 5` (the edit history also seeded from the store's evidence record); the router on centred, standardised states.
+- kra62m: the edit override's answers split by reading order (readout).
+- kra62n: `inf_jmem_edit_delta_gate` (the override writes the delta-rule memory's two hops only above a margin quantile of all one-hop margins); a second-hop diagnostic on true edits; readouts of name chunks and an MLP router trained also on the deleted text.
+
+**Edit evidence (why detection failed before kra62l).** kra62k GPU visit 5: 12 of 13 true edits' new facts were not in the records. The reader's rarity limit (window frequency 40) stops a word from being an argument once read often, and an edit's new parent is a family's middle name, read more each visit. With sticky entities, GPU kra62m/kra62n: new facts stored / recorded 1.00 / 1.00 at visits 1-3 (9, 18, 28 moves) while the new parents' median window frequency rose 38 -> 44 -> 46 (share above 40: 0.44 -> 0.72 -> 0.82). Locally the reader's record list (capped, most-seen first) held no rule-world fact, so mode 4 detected 0 of 6 recorded true edits (kra62l diagnostic, seed 4); mode 5 seeds the history from the store's evidence record.
+
+**Edit detection, no harness**
+
+| run | visit | flagged (truly moved) | precision | true edits: detected / current = NEW | of them with the new sentence stored: detected / NEW |
+|---|---|---|---|---|---|
+| GPU kra62m (= kra62n, same seed) | 2 | 5 (3) | 0.75 | 2: 1.00 / 1.00 | 2: 1.00 / 1.00 |
+| GPU kra62m (= kra62n) | 3 | 8 (6) | 0.86 | 5: 1.00 / 1.00 | 5: 1.00 / 1.00 |
+| local kra62l, seed 4 | 2 | 8 (6) | 0.86 | 9: 0.56 / 0.67 | 6: 0.83 / 1.00 |
+| local kra62l, seed 5 | 3 | 22 (20) | 0.95 | 13: 0.46 / 0.85 | 11: 0.55 / 1.00 |
+| local kra62m, seed 6 | 3 | 22 (20) | 0.95 | 10: 0.50 / 0.70 | 7: 0.71 / 1.00 |
+| local kra62n, seed 5 | 3 | 25 (23) | 0.96 | 13: 0.77 / 0.85 | 11: 0.91 / 1.00 |
+
+NEW READ FIRST subjects are also flagged (two values read) but keep the later-read old value as current (current = NEW 0.00-0.40), as they should.
+
+**The edit override by reading order (kra62m readout).** Overall its written conclusions were "right" 0.12-0.36 against the world's new value. Split: OLD READ FIRST - local seed 6 visit 2: 1 written, NEW 1.00; visit 3: 2 written, NEW 1.00; kra62n seed 5 visit 3: 3 written, NEW 1.00 (stale 0.00 throughout). NEW READ FIRST - 1-7 written per visit, each equal to the later-read OLD conclusion (1.00). On the GPU at visits 2-3 the override wrote only on NEW READ FIRST subjects; the true edits had no two-hop answer (below).
+
+**Retraction.** GPU visit 3: 4-5 written conclusions of edited subjects retracted, all of them wrong (were right 0.00); 7 subjects abstaining.
+
+**The delta-rule memory on edits.** One hop on true edits: GPU 1.00 / stale 0.00 (visits 2-3); local 0.70-0.92 / 0.08-0.30. Subjects not moved: 0.98-1.00 (n 176-657). Two hops on true edits: GPU 0.00 (n 2, 5); local 0.30-0.62.
+
+**Second-hop diagnostic (kra62n): is the new parent's own family fact held?**
+
+| run | visit | true edits | the new parent's record held | two hops right | right, of those held | median top score |
+|---|---|---|---|---|---|---|
+| GPU kra62n | 2 | 2 | 0.00 | 0.00 | - | 0.06 |
+| GPU kra62n | 3 | 5 | 0.00 | 0.00 | - | 0.09 |
+| local kra62n, seed 5 | 2 | 1 | 0.00 | 0.00 | - | 0.11 |
+| local kra62n, seed 5 | 3 | 12 | 0.50 | 0.50 | 1.00 | 0.88 |
+| local kra62n, seed 5 | 4 | 27 | 0.70 | 0.67 | 0.96 | 0.94 |
+
+Where the bridge's own fact has been read, the second hop is right 0.96-1.00; where it has not, there is nothing to answer from and the model abstains. The GPU's 0.00 at visits 2-3 is that case (no true edit answerable yet), not a memory failure. Local kra62n visit 3: the override covered 3 of about 6 answerable true edits; the margin gate (0.25 quantile) blocked 2. kra63 moves the gate to the 0.10 quantile and reports two hops and the override on answerable true edits.
+
+**MQuAKE with no harness** (GPU, cloze wording, old and new values kept): edits read n 4 at visit 2: new 1.00 / stale 0.00; n 8 at visit 3: new 0.50 / stale 0.25, its more confident half 0.75 / 0.25 (kra62k: 0.38-0.45 / 0.18-0.19).
+
+**Word-free readouts on the GPU** (seed 4; stored sentences, spaces removed, lower-cased; names = runs of capitalised words, evaluation only)
+
+| build, visit | learned cut F1 / names whole | router as stored F1 | router, non-letters deleted F1 / names whole |
+|---|---|---|---|
+| kra62k, 1-4 | - | 0.70-0.73 | 0.70-0.77 / 0.19-0.33 |
+| kra62m (centred, standardised), 1 / 2 / 3 | - | 0.687 / 0.672 / 0.601 | 0.757 / 0.699 / 0.676 / 0.306 (v1) |
+| kra62n (raw states), 1 | 0.675 / 0.260 | 0.672 | 0.748 / 0.304 |
+| kra62n MLP router (trained also on the deleted text), 1 | - | 0.696 | 0.753 / 0.299 |
+| kra62n MLP router, 3 | - | 0.612 | 0.667 / 0.230 |
+
+Name chunks (runs of 2-4 learned units that recur) lowered names whole on the stored text: GPU 0.260 -> 0.248, local 0.204 -> 0.184; off in kra63. Locally the MLP router's names whole rose (0.164 -> 0.435 as stored), but not on the trunk's states.
+
+**Health** (GPU kra62m): held-out bits per byte of the domains read (never trained on) 2.032 -> 2.023 (visits 2 -> 3); domain 0 1.986 -> 1.979; the keyed memory's change +0.000; private parts' rise +0.086 -> +0.117.
+
 ## 28 November: the JEPA memory fed by the reader (kra62d to kra62i) - GOAL 7 WITHOUT THE HARNESS; THE EDIT TEST MIXES TWO READING ORDERS; FIRST EDIT DETECTED FROM READING
 
 The response to the Known limits under kra62c below. Recall (the memory answering) and consolidation (the trunk answering alone) are reported separately; everything here is recall through the memory route unless stated.

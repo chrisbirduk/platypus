@@ -844,15 +844,26 @@ class Config:
     inf_jmem_min_rule=0             #   28 Nov kra62e: nor with fewer RULE-WORLD premises than this (0 = no condition)
     inf_jmem_recency=0              #   28 Nov kra62e: with the reader's records, extra replay copies for premises read in later-visited domains (weight 1 + this x visit rank / last rank)
     inf_jmem_dream_seen=0           #   28 Nov kra62f: with the reader's records, dream only premises the memory has already trained on (a new record - an edit's new value - is trained from its text)
-    inf_jmem_edit_detect=0          #   28 Nov kra62f: edits detected from the reader's records (two answers for one subject and relation; the newest current) feed the edit override and retraction; 2 (kra62g fix) = from the store's evidence record, every object read, the newest introduced current; 3 (kra62h) = a history of the reader's record across sleeps; 4 (kra62i) = + a newer object in the store (seen once) joins the history
+    inf_jmem_edit_detect=0          #   28 Nov kra62f: edits detected from the reader's records (two answers for one subject and relation; the newest current) feed the edit override and retraction; 2 (kra62g fix) = from the store's evidence record, every object read, the newest introduced current; 3 (kra62h) = a history of the reader's record across sleeps; 4 (kra62i) = + a newer object in the store (seen once) joins the history; 5 (kra62l) = + the history seeded from the store's evidence record
     inf_jmem_delta=0                #   28 Nov kra62g: a delta-rule edit memory (readout only) written once in reading order with the store's rule-world records
     inf_jmem_edit_delta=0           #   28 Nov kra62h: for EDITED subjects the edit override takes its two hops from the delta-rule memory (needs inf_jmem_delta), still grounded in the read premises
+    inf_jmem_edit_evid=0            #   28 Nov kra62l READOUT: for moved facts, are the new and old sentences STORED (any wording) and RECORDED in the evidence record?
+    inf_units_sticky=0              #   29 Nov kra62l MODEL CHANGE: a word once recorded as a fact's argument stays an entity (past the rarity limit inf_df)
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed
                                     #     (edge units + an MDL lexicon), scored against the removed spaces and runs of capitalised words
     inf_wordfree_n=6000             #     the most recent stored sentences read
     inf_wordfree_every=1            #     every N visits
     inf_wordfree_spell=4.0          #     bits a byte to spell a lexicon unit
+    inf_wordfree_bigram=0           #   28 Nov kra62j: the word-free readout also re-cuts with unit-PAIR costs (hard EM, bigram Viterbi)
+    inf_wordfree_router=0           #   28 Nov kra62j: H-Net's router on the trunk's own states, trained on the learned cut; scored as stored and with every non-letter byte deleted
+    inf_wordfree_router_n=1500      #   sentences for the router readout (the newest)
+    inf_wordfree_router_steps=3000  #   its training steps
+    inf_wordfree_router_white=0     #   29 Nov kra62l: the router readout on centred, standardised trunk states (the trunk's states are nearly collapsed)
+    inf_wordfree_chunks=0           #   29 Nov kra62n: word-free readout of NAME CHUNKS (runs of 2-4 learned units that recur, local test 12m)
+    inf_wordfree_router_aug=0       #   29 Nov kra62n: an MLP router on [h_t-1, h_t, h_t+1] trained also on the non-letter-deleted text (local test 11r)
+    inf_wordfree_reader=0           #   29 Nov kra62o: READOUT - the reader's base scheme on learned units (and name chunks) against the same reading on words
+    inf_jmem_edit_delta_gate=0.0    #   29 Nov kra62n: the edit override's delta-memory hops only where both hops' margin is above this quantile of all one-hop margins (local 11s)
     inf_jmem_warm=0                 #   24 Nov kra51: the JEPA memory's learning-rate warm-up steps
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep

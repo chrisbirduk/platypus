@@ -181,7 +181,7 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
     RW = model.__dict__.setdefault('_ra_written', {}); BR = model.__dict__.setdefault('_ra_bridge', {}); WRm = model.__dict__.setdefault('_rm_written', {})
     JW = model.__dict__.setdefault('_jw_written', {}); kp, rt, rc, nw, okn = [], [], [], 0, []
     EO = int(getattr(cfg, 'inf_jmem_edit_override', 0)); EDJ = (model.__dict__.get('_jm_edited') or {}) if EO else {}   # 25 Nov kra57 EDIT OVERRIDE
-    OVR = model.__dict__.setdefault('_jw_override', {}); eo_new, eo_rj, eo_ss = [], [], []
+    OVR = model.__dict__.setdefault('_jw_override', {}); eo_new, eo_rj, eo_ss, eo_ord = [], [], [], []
     MVt = W.get('moves') or {}; tr7 = lambda x: (MVt[x[3]]['C_new'] if x[3] in MVt and MVt[x[3]]['d2'] in seen else x[4])   # truth after an edit read (readout only)
     for key in list(JW):
         C0, v0, cf0 = JW[key]; a = ans.get(key); A = key[1]; rj = RJ9.get((A, key[0]))
@@ -201,7 +201,10 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
         if key not in EDJ: continue                                           #   was read; gate = the looser quantile gate thp (at th only 1 of ~10 NEW passed)
         r9 = 'parent' if x[2] == 'grand' else 'mgr'
         dl9 = bool(DEL9) and key in DA9                                       # 28 Nov kra62h (inf_jmem_edit_delta): for an EDITED subject the two hops come from the
-        if dl9: b, c = DA9[key]; g = float('inf'); eo_del[0] += 1             #   delta-rule memory (it overwrites on each new value; the JEPA memory kept old parents:
+        if dl9:
+            b, c, mg9 = DA9[key]; g = float('inf'); eo_del[0] += 1
+            th9 = model.__dict__.get('_jm_delta_thr')                         # 29 Nov kra62n: the delta memory's own MARGIN gate (inf_jmem_edit_delta_gate)
+            if th9 is not None and mg9 < th9: eo_blk["the delta memory's two-hop margin below its gate"] += 1; continue             #   delta-rule memory (it overwrites on each new value; the JEPA memory kept old parents:
         if not dl9 and not np.isfinite(th): eo_blk['precision gate closed'] += 1; continue   #   kra62f visit 4 gated stale 0.30); still grounded in both read premises below  # 25 Nov GPU v2, local v2: before th opens thp is ~0.01; the untrained memory wrote 1 and 6 overrides, all wrong
         if not c or c in (x[3], b): eo_blk['no answer'] += 1; continue
         if g < thp and not int(getattr(cfg, 'inf_jmem_edit_nogate', 0)): eo_blk['below the gate'] += 1; continue   # kra60: grounded answers need no gate (both hops
@@ -217,7 +220,11 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
             else: eo_rj.append(c_ == tr7(x))
         SSW.pop(key, None) if SSW.get(key, (c,))[0] != c else None
         if key in JW: RW.pop((key[0], key[1], JW[key][0]), None)
-        RW[(key[0], key[1], c)] = vis; BR[(key[0], key[1], c)] = b; JW[key] = (c, vis, float(g)); OVR[key] = c; eo_new.append(c == tr7(x))
+        RW[(key[0], key[1], c)] = vis; BR[(key[0], key[1], c)] = b; JW[key] = (c, vis, float(g)); OVR[key] = c; eo_new.append(c == tr7(x)); eo_ord.append(_eo_order(model, MVt, seen, x[3], c))   # 29 Nov kra62m: split by reading order
+    AN9 = model.__dict__.get('_jm_answerable') or {}                           # 29 Nov kra63: the override on ANSWERABLE true edits (the new parent's own fact read):
+    an_w = [l for l in AN9 if any(k_[1] == l for k_ in OVR)]                   #   how many have an override answer (coverage) and how many of those are NEW
+    an_ok = [l for l in an_w if any(k_[1] == l and v_ == AN9[l][1] for k_, v_ in OVR.items())]
+    eo_ans = f" | ANSWERABLE true edits (kra63) {len(AN9)}: an override answer for {len(an_w)} ({len(an_w) / max(1, len(AN9)):.2f}), NEW {len(an_ok) / max(1, len(an_w)) if an_w else float('nan'):.2f}" if AN9 else ''
     ER = int(getattr(cfg, 'inf_jmem_edit_retract', 0)) and EO; er_rt, er_ab = [], 0
     if ER:                                                                     # 25 Nov kra58 RETRACT ON EDIT: a subject whose first-hop premise the memory REPLACED has no
         tv9 = lambda A: (MVt[A]['C_new'] if A in MVt and MVt[A]['d2'] in seen else None)   #   grounded composite until the override writes one: every written composite of it
@@ -247,7 +254,7 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
         if grd: gw_ok.append(c == tr7(x))
     print(f"  [JEPA MEMORY WRITES | visit {vis + 1}] MODEL CHANGE: its gated two-hop answers written where route J and step by step abstained: NEW {nw} (right {pr9(okn)})" + (f", of them GROUNDED in premises it read, without the trunk's agreement (kra59) {len(gw_ok)} (right {pr9(gw_ok)})" if GW else "") + " | "
           f"earlier JEPA writes: KEPT {len(kp)} (right {pr9(kp)}), RETRACTED on re-derivation {len(rt)} (were right {pr9(rt)}), RETRACTED on route J's contradiction {len(rc)} (were right {pr9(rc)}) | "
-          f"{len(JW)} JEPA writes now" + (f" | held by hysteresis {model.__dict__.get('_jw_held', [0])[0]} in all" if int(getattr(cfg, 'inf_jmem_write_hyst', 0)) else "") + (" | written only where the trunk's step by step agrees" if int(getattr(cfg, 'inf_jmem_write_agree', 0)) else "") + (f" || EDIT OVERRIDE (kra57, gate t = {thp if np.isfinite(th) else float('inf'):.3f}): {len(EDJ)} (composite, subject) with an edited first-hop premise; written without the trunk's agreement NEW {len(eo_new)} (right {pr9(eo_new)}) | "
+          f"{len(JW)} JEPA writes now" + (f" | held by hysteresis {model.__dict__.get('_jw_held', [0])[0]} in all" if int(getattr(cfg, 'inf_jmem_write_hyst', 0)) else "") + (" | written only where the trunk's step by step agrees" if int(getattr(cfg, 'inf_jmem_write_agree', 0)) else "") + (f" || EDIT OVERRIDE (kra57, gate t = {thp if np.isfinite(th) else float('inf'):.3f}): {len(EDJ)} (composite, subject) with an edited first-hop premise; written without the trunk's agreement NEW {len(eo_new)} (right {pr9(eo_new)}){_eo_split(eo_ord)}{eo_ans} | "
                                                                   f"contradicting route J writes RETRACTED {len(eo_rj)} (were right {pr9(eo_rj)}) | step writes RETRACTED {len(eo_ss)} (were right {pr9(eo_ss)}) | {sum(v_ is not None for v_ in OVR.values())} override writes now" + (f", hops from the delta-rule memory for {eo_del[0]} edited subjects (kra62h)" if DEL9 else "") + (f", {eo_ngc[0]} of the new ones below the gate, grounded (kra60)" if int(getattr(cfg, 'inf_jmem_edit_nogate', 0)) else "")
                                                                   + (" | not written: " + ', '.join(f"{k_} {v_}" for k_, v_ in eo_blk.most_common()) if eo_blk else "")
                                                                   + (f" || RETRACT ON EDIT (kra58): {len(er_rt)} written composites of edited subjects RETRACTED (were right {pr9(er_rt)}), {er_ab} newly abstaining, {sum(v_ is None for v_ in OVR.values())} abstaining now" + (f" | route J composites through the read edit KEPT (kra61) {len(er_kp)} (right {pr9(er_kp)})" if H1R9 else "") if ER else "") if EO else ""), flush=True)
@@ -283,6 +290,9 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
                         L8 = HI8.setdefault((ph9[str(e['r']).strip()], e['A']), [])                                                                           #   sleeps; a change of the
                         if not L8 or (L8[-1][1] != e['ans'] and not (int(getattr(cfg, 'inf_jmem_edit_detect', 0)) >= 4 and any(x[1] == e['ans'] for x in L8))):   #   recorded value = an edit
                             L8.append((len(L8) + 1000 * vis, e['ans']))           #   read (kra62i: a value already superseded in the history is not newer - no flip-flop)
+                    if int(getattr(cfg, 'inf_jmem_edit_detect', 0)) >= 5:         # 29 Nov kra62l: SEED the history from the store's evidence record (any sighting) for subjects the
+                        for k5, L5 in _store_records(model, cfg, ph9, seen, mins=1).items():   #   reader's record list never held (its capacity keeps the most-seen facts first:
+                            if k5 not in HI8: HI8[k5] = [(1000 * vis + i5, v5) for i5, (_, v5) in enumerate(sorted(L5))]   #   the local reader listed no rule-world fact at all)
                     if int(getattr(cfg, 'inf_jmem_edit_detect', 0)) >= 4:         # 28 Nov kra62i (kra62h GPU visit 4: of 8 true edits the reader's record had switched to the new
                         _store_newer(model, cfg, ph9, seen, HI8, vis)             #   value for 1 - it counts a value only once seen twice): a NEWER object the store holds for
                     byk8 = {k_: list(v_) for k_, v_ in HI8.items()}               #   the subject (first seen after the recorded value, once is enough) joins the history
@@ -302,9 +312,15 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
                 MVall8 = W.get('moves') or {}; MVb8 = {l_ for l_ in MVt if int(MVall8[l_]['d']) in seen}   # kra62h: moves whose OLD and NEW facts are both read, by order
                 MVof8 = {l_ for l_ in MVb8 if vo8.get(int(MVall8[l_]['d']), -1) < vo8.get(int(MVall8[l_]['d2']), -1)}; MVnf8 = MVb8 - MVof8
                 cur_ok8 = lambda S_: f"{np.mean([cur8.get((MVall8[l_]['kind'], l_)) == MVall8[l_]['new'] for l_ in S_]):.2f}" if S_ else 'n/a'
+                phk8 = {v_: k_ for k_, v_ in ph9.items()}                     # kra62k: true edits whose NEW sentence the model actually read (in the store, any sighting)
+                MVofr8 = {l_ for l_ in MVof8 if _in_store(model, l_, phk8[MVall8[l_]['kind']], MVall8[l_]['new'])}
                 srcl9_ed = (f" | EDITS DETECTED from the reader's records: {len(EDJ8)} subjects ({new8} new this sleep), of them truly moved {len(det8 & MVt)} (precision {len(det8 & MVt) / max(1, len(det8)):.2f}); truly moved and read {len(MVt)}, detected {len(det8 & MVt) / max(1, len(MVt)):.2f}"
-                            + f" | both facts read {len(MVb8)}: OLD READ FIRST {len(MVof8)} detected {len(det8 & MVof8) / max(1, len(MVof8)):.2f}, current = NEW {cur_ok8(MVof8)} | NEW READ FIRST {len(MVnf8)} detected {len(det8 & MVnf8) / max(1, len(MVnf8)):.2f}, current = NEW {cur_ok8(MVnf8)}")
+                            + f" | both facts read {len(MVb8)}: OLD READ FIRST {len(MVof8)} detected {len(det8 & MVof8) / max(1, len(MVof8)):.2f}, current = NEW {cur_ok8(MVof8)} | NEW READ FIRST {len(MVnf8)} detected {len(det8 & MVnf8) / max(1, len(MVnf8)):.2f}, current = NEW {cur_ok8(MVnf8)}"
+                            + f" | OLD READ FIRST whose NEW sentence the model actually read (in the store; kra62k) {len(MVofr8)} of {len(MVof8)}: detected {len(det8 & MVofr8) / max(1, len(MVofr8)):.2f}, current = NEW {cur_ok8(MVofr8)}")
                 model.__dict__['_jm_edl'] = srcl9_ed
+                if int(getattr(cfg, 'inf_jmem_edit_evid', 0)):                    # 28 Nov kra62l DIAGNOSTIC (kra62k GPU visit 5: the new sentence of 12 of 13 true edits never reached
+                    try: _edit_evidence(model, vis, W, seen, phk8 if 'phk8' in dir() else {v_: k_ for k_, v_ in ph9.items()})   #   the store's records): is it stored and not recorded, or never stored?
+                    except Exception as e8: print(f"  [EDIT EVIDENCE IN THE STORE | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_jmem_delta', 0)):                        # 28 Nov kra62g DELTA-RULE EDIT MEMORY (readout; local test 11m on a byte stream: edits
                     try: _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8)  #   new 0.96 / stale 0.03, written once in stream order)
                     except Exception as e8: print(f"  [DELTA-RULE EDIT MEMORY | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:160]})", flush=True)
@@ -447,6 +463,25 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
         print(f"  [JEPA MEMORY (parallel) | visit {vis + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
 
 
+def _eo_order(model, MVt, seen, A, c):
+    """29 Nov kra62m (readout): an override write's subject by reading order - 'of' the old fact's domain was read before the new one's (a true
+    edit), 'nf' the new fact was read first and the old one restated later (the model's latest reading is the OLD fact), 'no' the old fact's
+    domain not read, 'nm' not moved; with whether the written composite is the NEW one and whether it is the OLD (latest-read for 'nf') one"""
+    mv = MVt.get(A)
+    if mv is None: return ('nm', False, False)
+    vo = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}
+    o = 'no' if int(mv['d']) not in seen else ('of' if vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1) else 'nf')
+    return (o, c == mv.get('C_new'), c == mv.get('C_old'))
+
+
+def _eo_split(L):
+    if not L: return ''
+    f = lambda q: [t for t in L if t[0] == q]; m = lambda Q, j: f"{np.mean([t[j] for t in Q]):.2f}" if Q else 'n/a'
+    of, nf, no, nm = f('of'), f('nf'), f('no'), f('nm')
+    return (f" [BY READING ORDER (kra62m): OLD READ FIRST (a true edit) {len(of)}: NEW {m(of, 1)}, stale {m(of, 2)} | NEW READ FIRST, old restated later {len(nf)}: "
+            f"NEW {m(nf, 1)}, the later-read OLD {m(nf, 2)} | old not read {len(no)}: NEW {m(no, 1)} | not moved {len(nm)}]")
+
+
 def _dkey(s, D=8192):
     """sparse unit key of a string: hashed byte 3- to 5-grams, L2-normalised (strings that share n-grams share features, so writes interfere)"""
     import zlib
@@ -473,9 +508,11 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     for _, k, A, v in wr:
         M = MM[k]; ix, kv = key(A); pred = M[:, ix] @ kv; tgt = np.zeros(len(names), dtype=np.float32); tgt[NI[v]] = 1.0
         M[:, ix] += np.outer(tgt - pred, kv)
-    def hop(k, A):
+    MG = {}; TS = {}                                                           # 29 Nov kra62n: each hop's MARGIN (top-1 minus top-2 score; local 11s: the second hop
+    def hop(k, A):                                                             #   fails where its margin is small - gated at a quantile, two hops right 0.92)
         if A not in NI and A not in KC and not A: return None
-        ix, kv = key(A); s_ = MM[k][:, ix] @ kv; j = int(np.argmax(s_)); return names[j] if s_[j] > 0.2 else None
+        ix, kv = key(A); s_ = MM[k][:, ix] @ kv; j = int(np.argmax(s_))
+        MG[(k, A)] = float(s_[j] - (np.partition(s_, -2)[-2] if len(s_) > 1 else 0.0)); TS[(k, A)] = (names[j], float(s_[j])); return names[j] if s_[j] > 0.2 else None
     MV = {l: mv for l, mv in (W.get('moves') or {}).items() if mv['d2'] in seen and l in NI}
     vo = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}
     nw1, st1, nw2, st2 = [], [], [], []; spl = {'of': [], 'nf': [], 'no': []}
@@ -485,9 +522,23 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
         o_ = 'no' if int(mv['d']) not in seen else ('of' if vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1) else 'nf')   # kra62h order split
         spl[o_].append((b == mv['new'], b == mv['old'], c is not None and c == mv.get('C_new'), c is not None and c == mv.get('C_old')))
     DA = model.__dict__.setdefault('_jm_delta_ans', {}); DA.clear()             # kra62h (inf_jmem_edit_delta): its two hops for every subject, for the edit override
+    m1s = []
     for (k, A) in byk8:
-        b = hop(k, A); c = hop(k, b) if b else None
-        if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c)
+        b = hop(k, A); m1 = MG.get((k, A), 0.0); m1s.append(m1); c = hop(k, b) if b else None
+        if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c, min(m1, MG.get((k, b), 0.0)))
+    q9 = float(getattr(cfg, 'inf_jmem_edit_delta_gate', 0.0))                  # kra62n: the gate = a quantile of ALL subjects' one-hop margins (label-free)
+    model.__dict__['_jm_delta_thr'] = float(np.quantile(m1s, q9)) if (q9 > 0 and m1s) else None
+    ANS9 = model.__dict__.setdefault('_jm_answerable', {}); ANS9.clear()
+    d2 = []                                                                    # 29 Nov kra62n SECOND-HOP DIAGNOSTIC on true edits (GPU kra62m visit 3: one hop NEW 1.00,
+    for l, mv in MV.items():                                                   #   two hops 0.00 on 5 true edits, so the override had no delta answer)
+        if int(mv['d']) not in seen or not (vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1)): continue
+        k = mv['kind']; nb = mv['new']; rec = byk8.get((k, nb)) or []; gp = mv.get('C_new')
+        hop(k, nb); top, sc = TS.get((k, nb), (None, 0.0))
+        d2.append((bool(rec), any(v == gp for _, v in rec), sc > 0.2, top == gp, sc))
+        if rec: ANS9[l] = (k, gp)                                              # 29 Nov kra63: ANSWERABLE - the new parent's own fact has been read
+    d2t = (f" || SECOND HOP on true edits (n {len(d2)}; kra62n): the new parent's own record held {np.mean([x[0] for x in d2]):.2f}, holding the right grandparent {np.mean([x[1] for x in d2]):.2f} | "
+           f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the 0.2 floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})"
+           + (f" | ANSWERABLE true edits (the new parent's own fact read; kra63) {sum(x[0] for x in d2)}: two hops NEW {np.mean([x[3] for x in d2 if x[0]]) if any(x[0] for x in d2) else float('nan'):.2f}")) if d2 else ''
     fs_ = lambda L, j: f"{np.mean([t[j] for t in L]):.2f}" if L else 'n/a'
     spl_t = ' || ORDER SPLIT: ' + ' | '.join(f"{nm} (n {len(L)}): one hop NEW {fs_(L, 0)} / OLD {fs_(L, 1)}, two hops NEW {fs_(L, 2)} / OLD {fs_(L, 3)}" for nm, L in
                                              (('OLD READ FIRST (a true edit)', spl['of']), ('NEW READ FIRST, old restated later', spl['nf']), ('old not yet read', spl['no'])))
@@ -499,16 +550,16 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     f = lambda L: f"{np.mean(L):.2f}" if L else 'n/a'
     print(f"  [DELTA-RULE EDIT MEMORY | visit {vis + 1}] READOUT: a delta-rule memory (W += (v - W k) k^T, one per relation, keys = the subject's hashed byte n-grams + the whole string, {D} features) written once in reading order "
           f"with the {len(wr)} rule-world records the store holds ({len(byk8)} subject-relation keys, old and new values both) || EDITS READ (n {len(MV)}): ONE HOP NEW parent {f(nw1)}, "
-          f"OLD (stale) {f(st1)} | TWO HOPS NEW composite {f(nw2)}, OLD (stale) {f(st2)} || NOT MOVED (control) one hop right {f(ctl)} (n {len(ctl)})" + spl_t + f" ({time.time() - t0:.0f}s)", flush=True)
+          f"OLD (stale) {f(st1)} | TWO HOPS NEW composite {f(nw2)}, OLD (stale) {f(st2)} || NOT MOVED (control) one hop right {f(ctl)} (n {len(ctl)})" + spl_t + d2t + f" ({time.time() - t0:.0f}s)", flush=True)
 
 
-def _store_records(model, cfg, ph9, seen):
+def _store_records(model, cfg, ph9, seen, mins=None):
     """28 Nov kra62g: every rule-world (relation, subject) -> [(first sighting, object)] in the store's evidence record (S_['rel']), which keeps every
     object read, where the reader's record list keeps only the newest introduced (inf_nm_update_first). An object counts once seen inf_nm_min_seen
     (2) times; its domain is that of its first sighting; the object introduced most recently is current."""
     from platypus.inference.sentences import _inf_store
     from platypus.inference.namemem import _nm_isname
-    S8 = _inf_store(model); it8 = S8.get('it', []); mins8 = max(1, int(getattr(cfg, 'inf_nm_min_seen', 2) or 2)); out = {}
+    S8 = _inf_store(model); it8 = S8.get('it', []); mins8 = max(1, int(mins if mins is not None else (getattr(cfg, 'inf_nm_min_seen', 2) or 2))); out = {}
     for (a8, r8), objs8 in S8.get('rel', {}).items():
         r8s = bytes(r8).decode('latin-1', 'replace').strip()
         if r8s not in ph9: continue
@@ -541,7 +592,51 @@ def _store_newer(model, cfg, ph9, seen, HI8, vis):
         best = None
         for o, i0 in fs.items():
             if o == cur or (seen and int(it8[i0].get('d', -1)) not in seen): continue
-            newer = (i0 > fs[cur]) if cur in fs else (int(it8[i0].get('v', 0)) > FV[(k_, A_, cur)])
+            newer = (i0 > fs[cur]) if cur in fs else (int(it8[i0].get('v', 0)) >= FV[(k_, A_, cur)])   # kra62k: >= (kra62i GPU visit 5: 1 of 13 true edits detected - the old
+                                                                              #   evidence had left the rolling store and the new value was read in the very visit whose sleep first recorded the old one)
             if newer and (best is None or i0 > best[0]): best = (i0, o)
         if best is not None:
             L_.append((len(L_) + 1000 * vis + 500, best[1])); FV.setdefault((k_, A_, best[1]), vis)
+
+
+def _in_store(model, A, phrase, B):
+    """28 Nov kra62k READOUT HELPER: has the model actually READ the sentence 'A <phrase> B' - is the object in the store's evidence record (any
+    sighting)? A visited domain is only partly read, so a planted fact in a visited domain may never have been seen."""
+    from platypus.inference.sentences import _inf_store
+    o = (_inf_store(model).get('rel', {}).get((A.encode('latin-1', 'replace'), phrase.encode('latin-1', 'replace'))) or {})
+    return B.encode('latin-1', 'replace') in o
+
+
+
+def _edit_evidence(model, vis, W, seen, phk):
+    """28 Nov kra62l READOUT: for every moved subject whose new fact's domain was read, and for its old fact: how many STORED sentences hold the
+    subject and the object together (any wording, the arrow frame included), and whether the evidence record (S_['rel']) holds the pair. A fact
+    stored but not recorded points at the record's parser (one triple per sentence window); a fact never stored at the store's gates or eviction."""
+    from platypus.inference.sentences import _inf_store
+    S8 = _inf_store(model); it8 = S8.get('it', []); idx = S8.get('idx', {})
+    def items_with(A, B):
+        ids = idx.get(A) or idx.get(A.encode('latin-1', 'replace')) or []
+        if not ids: ids = [i for i, x in enumerate(it8) if x.get('s') and A.encode('latin-1', 'replace') in bytes(x['s'])]
+        Bb = B.encode('latin-1', 'replace'); n = 0
+        for i in ids:
+            if i < len(it8) and not it8[i].get('gone') and it8[i].get('s') is not None and Bb in bytes(it8[i]['s']): n += 1
+        return n
+    MV = {l: mv for l, mv in (W.get('moves') or {}).items() if mv['d2'] in seen}
+    nw_s, nw_r, od_s, od_r = [], [], [], []
+    for l, mv in MV.items():
+        ph = phk[mv['kind']]; nw_s.append(items_with(l, mv['new'])); od_s.append(items_with(l, mv['old']))
+        nw_r.append(_in_store(model, l, ph, mv['new'])); od_r.append(_in_store(model, l, ph, mv['old']) if int(mv['d']) in seen else None)
+    od_r2 = [x for x in od_r if x is not None]; od_s2 = [s_ for s_, r_ in zip(od_s, od_r) if r_ is not None]
+    f = lambda L: f"{np.mean(L):.2f}" if L else 'n/a'
+    print(f"  [EDIT EVIDENCE IN THE STORE | visit {vis + 1}] {len(MV)} moves whose new fact's domain was read: NEW fact - stored in a sentence {f([x > 0 for x in nw_s])} "
+          f"(mean {np.mean(nw_s) if nw_s else 0:.1f} sentences), recorded in the evidence record {f(nw_r)}, stored but NOT recorded {f([s_ > 0 and not r_ for s_, r_ in zip(nw_s, nw_r)])} || "
+          f"OLD fact (its domain read, n {len(od_r2)}) - stored {f([x > 0 for x in od_s2])} (mean {np.mean(od_s2) if od_s2 else 0:.1f}), recorded {f(od_r2)} || store: {len(it8)} sentences, "
+          f"{sum(1 for x in it8 if x.get('gone'))} evicted" + _df_note(S8, MV), flush=True)
+
+
+def _df_note(S8, MV):
+    """kra62l: window frequency (the reader's rarity count) of moved subjects' NEW and OLD parents - above inf_df (40) a word is no longer an argument"""
+    df = S8.get('df', {}); g = lambda w: df.get(w.encode('latin-1', 'replace'), df.get(w, 0))
+    nw = [g(mv['new']) for mv in MV.values()]; od = [g(mv['old']) for mv in MV.values()]; sb = [g(l) for l in MV]
+    m = lambda L: f"{np.median(L):.0f}" if L else 'n/a'; o = lambda L: f"{np.mean([x > 40 for x in L]):.2f}" if L else 'n/a'
+    return f" || window frequency (median; share above 40): NEW parent {m(nw)} ({o(nw)}), OLD parent {m(od)} ({o(od)}), subject {m(sb)} ({o(sb)})"
