@@ -504,11 +504,12 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     for _, k, A, v in wr:
         M = MM[k]; ix, kv = key(A); pred = M[:, ix] @ kv; tgt = np.zeros(len(names), dtype=np.float32); tgt[NI[v]] = 1.0
         M[:, ix] += np.outer(tgt - pred, kv)
+    FL9 = float(getattr(cfg, 'inf_jmem_delta_floor', 0.2)); REC9 = int(getattr(cfg, 'inf_jmem_edit_hop2_rec', 0)); nfb = [0, 0]   # kra62o
     MG = {}; TS = {}                                                           # 29 Nov kra62n: each hop's MARGIN (top-1 minus top-2 score; local 11s: the second hop
     def hop(k, A):                                                             #   fails where its margin is small - gated at a quantile, two hops right 0.92)
         if A not in NI and A not in KC and not A: return None
         ix, kv = key(A); s_ = MM[k][:, ix] @ kv; j = int(np.argmax(s_))
-        MG[(k, A)] = float(s_[j] - (np.partition(s_, -2)[-2] if len(s_) > 1 else 0.0)); TS[(k, A)] = (names[j], float(s_[j])); return names[j] if s_[j] > 0.2 else None
+        MG[(k, A)] = float(s_[j] - (np.partition(s_, -2)[-2] if len(s_) > 1 else 0.0)); TS[(k, A)] = (names[j], float(s_[j])); return names[j] if s_[j] > FL9 else None
     MV = {l: mv for l, mv in (W.get('moves') or {}).items() if mv['d2'] in seen and l in NI}
     vo = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}
     nw1, st1, nw2, st2 = [], [], [], []; spl = {'of': [], 'nf': [], 'no': []}
@@ -520,8 +521,10 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     DA = model.__dict__.setdefault('_jm_delta_ans', {}); DA.clear()             # kra62h (inf_jmem_edit_delta): its two hops for every subject, for the edit override
     m1s = []
     for (k, A) in byk8:
-        b = hop(k, A); m1 = MG.get((k, A), 0.0); m1s.append(m1); c = hop(k, b) if b else None
-        if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c, min(m1, MG.get((k, b), 0.0)))
+        b = hop(k, A); m1 = MG.get((k, A), 0.0); m1s.append(m1); c = hop(k, b) if b else None; m2 = MG.get((k, b), 0.0)
+        if b and not c and REC9 and byk8.get((k, b)):                          # 29 Nov kra62o SECOND-HOP FALLBACK: the memory has no confident second hop, but the
+            c = sorted(byk8[(k, b)])[-1][1]; m2 = m1; nfb[0] += 1                #   store's evidence record holds the bridge's own (newest) value - take it
+        if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c, min(m1, m2))
     q9 = float(getattr(cfg, 'inf_jmem_edit_delta_gate', 0.0))                  # kra62n: the gate = a quantile of ALL subjects' one-hop margins (label-free)
     model.__dict__['_jm_delta_thr'] = float(np.quantile(m1s, q9)) if (q9 > 0 and m1s) else None
     d2 = []                                                                    # 29 Nov kra62n SECOND-HOP DIAGNOSTIC on true edits (GPU kra62m visit 3: one hop NEW 1.00,
@@ -529,9 +532,10 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
         if int(mv['d']) not in seen or not (vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1)): continue
         k = mv['kind']; nb = mv['new']; rec = byk8.get((k, nb)) or []; gp = mv.get('C_new')
         hop(k, nb); top, sc = TS.get((k, nb), (None, 0.0))
-        d2.append((bool(rec), any(v == gp for _, v in rec), sc > 0.2, top == gp, sc))
+        d2.append((bool(rec), any(v == gp for _, v in rec), sc > FL9, top == gp, sc))
     d2t = (f" || SECOND HOP on true edits (n {len(d2)}; kra62n): the new parent's own record held {np.mean([x[0] for x in d2]):.2f}, holding the right grandparent {np.mean([x[1] for x in d2]):.2f} | "
-           f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the 0.2 floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})") if d2 else ''
+           f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the {FL9:g} floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})"
+           + (f" | two-hop answers for the override taken from the store's record of the bridge (kra62o) {nfb[0]}, true edits whose override answer is now the NEW composite {np.mean([DA.get((rw['grand' if mv['kind'] == 'parent' else 'skip'], l), (None, None))[1] == mv.get('C_new') for l, mv in MV.items() if int(mv['d']) in seen and vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1)]) if any(int(mv['d']) in seen and vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1) for mv in MV.values()) else float('nan'):.2f}" if REC9 else '')) if d2 else ''
     fs_ = lambda L, j: f"{np.mean([t[j] for t in L]):.2f}" if L else 'n/a'
     spl_t = ' || ORDER SPLIT: ' + ' | '.join(f"{nm} (n {len(L)}): one hop NEW {fs_(L, 0)} / OLD {fs_(L, 1)}, two hops NEW {fs_(L, 2)} / OLD {fs_(L, 3)}" for nm, L in
                                              (('OLD READ FIRST (a true edit)', spl['of']), ('NEW READ FIRST, old restated later', spl['nf']), ('old not yet read', spl['no'])))
