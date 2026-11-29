@@ -6804,6 +6804,22 @@ NEW READ FIRST subjects are also flagged (two values read) but keep the later-re
 
 Where the bridge's own fact has been read, the second hop is right 0.96-1.00; where it has not, there is nothing to answer from and the model abstains. The GPU's 0.00 at visits 2-3 is that case (no true edit answerable yet), not a memory failure. Local kra62n visit 3: the override covered 3 of about 6 answerable true edits; the margin gate (0.25 quantile) blocked 2. kra63 moves the gate to the 0.10 quantile and reports two hops and the override on answerable true edits.
 
+**kra63 and kra64: the margin gate at 0.10, and a second GPU seed (evening).** kra63 = kra62n + two-hop and override readouts on ANSWERABLE true edits (the new parent's own fact read) + the gate at the 0.10 quantile (its seed-5 notebook ran on seed 4 - the notebook's SEED line sets the seed - so it is a same-seed comparison with kra62n). kra64 = kra63 on seed 5, readouts only.
+
+| run | visit | flagged (truly moved) | precision | true edits: detected / NEW | answerable true edits | override answered, NEW / stale |
+|---|---|---|---|---|---|---|
+| kra62n, seed 4, gate 0.25 | 4 | 12 (10) | 0.91 | 8: 1.00 / 1.00 | 2 (both right two hops) | 1 of 2, 1.00 / 0.00 |
+| kra63, seed 4, gate 0.10 | 4 | 12 (10) | 0.91 | 8: 1.00 / 1.00 | 2 (both right two hops) | **2 of 2, 1.00 / 0.00** |
+| kra64, seed 5, gate 0.10 | 2 | 2 (2) | 1.00 | 1: 1.00 / 1.00 | 0 | - |
+| kra64, seed 5, gate 0.10 | 3 | 9 (8) | 0.89 | 3: 1.00 / 1.00 | 1 (right) | **1 of 1, 1.00 / 0.00** |
+| kra64, seed 5, gate 0.10 | 4 | 18 (16) | 0.94 | 6: 1.00 / 1.00 | 1 (right) | **1 of 1, 1.00 / 0.00** |
+
+- The gate curve (kra64) on the answerable edit: answered at the 0 and 0.10 quantiles, not at 0.25 or 0.50.
+- Unanswerable true edits abstain (the override is not written: 'the new bridge's own premise not read yet'); stale two-hop answers on true edits 0.00 on both seeds.
+- kra64 seed 5 visit 4: 3 route J composites of NEW READ FIRST subjects were retracted when the override wrote the conclusion through the later-read old value; by the world's new value they were right. The reading-order ambiguity again: from the model's side the old value was read last.
+- MQuAKE no harness on seed 5 is weak (visit 3 n 13: new 0.08 / stale 0.00; visit 4 n 30: 0.17 / 0.07); kra64's hop split (each hop given the true previous entity): edited hops new 0.40-0.50 / old 0.16-0.17, unedited hops right 0.60-0.63 - general multi-hop recall over real-world facts, not edit handling.
+- kra64 entity readouts (seed 5, visit 1): names whole 0.262, RECURRING names whole 0.315; the reader on learned units agrees with the reading on words 0.119 by exact strings, 0.312 by overlapping argument spans; a fast / slow level split on the trunk's states marks name edges weakly (fast z +0.44 at edges, +0.18 inside) and cuts poorly (F1 0.21-0.32). Its relation-type readout clusters by the relation phrase the state has just read (NMI 0.81-0.88) - confounded, not evidence of typing.
+
 **MQuAKE with no harness** (GPU, cloze wording, old and new values kept): edits read n 4 at visit 2: new 1.00 / stale 0.00; n 8 at visit 3: new 0.50 / stale 0.25, its more confident half 0.75 / 0.25 (kra62k: 0.38-0.45 / 0.18-0.19).
 
 **Word-free readouts on the GPU** (seed 4; stored sentences, spaces removed, lower-cased; names = runs of capitalised words, evaluation only)
