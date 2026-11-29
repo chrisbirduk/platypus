@@ -862,6 +862,7 @@ class Config:
     inf_wordfree_router_white=0     #   29 Nov kra62l: the router readout on centred, standardised trunk states (the trunk's states are nearly collapsed)
     inf_wordfree_chunks=0           #   29 Nov kra62n: word-free readout of NAME CHUNKS (runs of 2-4 learned units that recur, local test 12m)
     inf_wordfree_router_aug=0       #   29 Nov kra62n: an MLP router on [h_t-1, h_t, h_t+1] trained also on the non-letter-deleted text (local test 11r)
+    inf_wordfree_reader=0           #   29 Nov kra62o: READOUT - the reader's base scheme on learned units (and name chunks) against the same reading on words
     inf_jmem_edit_delta_gate=0.0    #   29 Nov kra62n: the edit override's delta-memory hops only where both hops' margin is above this quantile of all one-hop margins (local 11s)
     inf_jmem_delta_floor=0.2        #   29 Nov kra62o: the delta-rule memory answers only above this score (0.2 before kra62o)
     inf_jmem_edit_hop2_rec=0        #   29 Nov kra62o: where the delta memory has no confident second hop, the edit override takes the bridge's newest value from the store's evidence record

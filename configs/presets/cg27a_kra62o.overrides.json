@@ -434,5 +434,7 @@
  "inf_jmem_edit_hop2_rec": 1,
  "_inf_jmem_edit_hop2_rec": "kra62o MODEL CHANGE: the edit override's second hop from the store's evidence record when the delta memory has none (GPU kra62m visit 3: two hops 0.00 on 5 true edits)",
  "inf_jmem_delta_floor": 0.1,
- "_inf_jmem_delta_floor": "kra62o: the delta memory's answer floor 0.2 -> 0.1 (the margin gate, kra62n, controls precision)"
+ "_inf_jmem_delta_floor": "kra62o: the delta memory's answer floor 0.2 -> 0.1 (the margin gate, kra62n, controls precision)",
+ "inf_wordfree_reader": 1,
+ "_inf_wordfree_reader": "kra62o READOUT: the reader's base scheme run on learned units and on name chunks, scored against the same reading on words (the step before the reader runs on learned units)"
 }
