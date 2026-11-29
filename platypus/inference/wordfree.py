@@ -65,6 +65,9 @@ def _segs(s, cuts):
     b = [0] + sorted(cuts) + [len(s)]; return [s[x:y] for x, y in zip(b, b[1:])]
 
 
+_NREC = collections.Counter()
+
+
 def _score(D, seg):
     c = collections.Counter()
     for (s, wb, g), pb in zip(D, seg):
@@ -73,9 +76,11 @@ def _score(D, seg):
         c['ne'] += sum(b in pb for a, b in g if b < len(s)); c['nen'] += sum(1 for a, b in g if b < len(s))
         c['exact'] += sum((a == 0 or a in pb) and (b == len(s) or b in pb) and not any(a < i < b for i in pb) for a, b in g); c['n'] += len(g)
         c['inside'] += sum(len([i for i in pb if a < i < b]) for a, b in g)
+        for a, b in g:                                                         # kra64: RECURRING names (the name string in 2+ stored sentences)
+            if _NREC.get(s[a:b], 0) >= 2: c['rn'] += 1; c['rx'] += (a == 0 or a in pb) and (b == len(s) or b in pb) and not any(a < i < b for i in pb)
     pr = c['tp'] / max(1, c['tp'] + c['fp']); rc = c['tp'] / max(1, c['tp'] + c['fn']); f1 = 2 * pr * rc / max(1e-9, pr + rc)
     return (f"boundaries P/R/F1 {pr:.3f}/{rc:.3f}/{f1:.3f} | name starts / ends found {c['ns'] / max(1, c['nsn']):.2f} / {c['ne'] / max(1, c['nen']):.2f} | "
-            f"cuts inside names {c['inside'] / max(1, c['n']):.2f} a name | names cut EXACTLY as one unit {c['exact'] / max(1, c['n']):.3f} (n {c['n']})")
+            f"cuts inside names {c['inside'] / max(1, c['n']):.2f} a name | names cut EXACTLY as one unit {c['exact'] / max(1, c['n']):.3f} (n {c['n']})" + (f" | RECURRING names whole {c['rx'] / max(1, c['rn']):.3f} (n {c['rn']})" if c['rn'] else ''))
 
 
 def wordfree_readout(model, cfg, S_):
@@ -104,6 +109,8 @@ def wordfree_readout(model, cfg, S_):
             D.append((''.join(toks).lower(), set(st[1:]), g)); DOM.append(d0); ORIG.append(' '.join(toks))
         if len(D) < 200:
             print(f"  [WORD-FREE READOUT | visit {v_ + 1}] {len(D)} usable stored sentences: too few", flush=True); return
+        _NREC.clear()
+        for s_, _, g_ in D: _NREC.update({s_[a_:b_] for a_, b_ in g_})
         T = [s for s, _, _ in D]; FR = _cands(T); BYTES = {w for w in FR if len(w) == 1}; EU = _edge(T)
         SPELL = float(getattr(cfg, 'inf_wordfree_spell', 4.0)); lex = dict(FR)
         for w, c in EU.items(): lex[w] = max(lex.get(w, 0), c)
@@ -143,25 +150,28 @@ def wordfree_readout(model, cfg, S_):
                       f"saves bits as one unit): {_score(D, segb)} ({time.time() - t1:.0f}s)", flush=True)
             except Exception as e: print(f"  [WORD-FREE READOUT, BIGRAM CUT | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
         if int(getattr(cfg, 'inf_wordfree_router', 0)):                     # 28 Nov kra62j: H-NET'S ROUTER ON THE TRUNK'S OWN STATES
-            try: _router_readout(model, cfg, v_, D, T, seg)
+            try: _router_readout(model, cfg, v_, D, T, seg, ORIG)
             except Exception as e: print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
     except Exception as e:
         print(f"  [WORD-FREE READOUT | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
 
 
-def _two_rarest(units, freq):
+def _two_rarest(units, freq, spans=False):
     """the base reading on a list of units: clauses split at non-letter units; per clause the two rarest units (3+ letters) are the
-    arguments if 1-6 units lie between them; returns {(a, c): relation}"""
-    out, cl = {}, []
+    arguments if 1-6 units lie between them; returns {(a, c): relation} (kra64: with spans=True, {((a, sa), (c, sc)): relation}, sa / sc the
+    arguments' (start, end) in the joined string)"""
+    out, cl, pos, off = {}, [], [], 0
     for u in units + ['.']:
         if not u.isalpha():
             ws = [(i, w) for i, w in enumerate(cl) if len(w) >= 3]
             if len(ws) >= 2:
                 two = sorted(sorted(ws, key=lambda x: (freq.get(x[1], 0), x[0]))[:2])
                 (i, a), (j, c) = two
-                if a != c and 1 <= j - i - 1 <= 6: out[(a, c)] = ' '.join(cl[i + 1:j])
-            cl = []
-        else: cl.append(u)
+                if a != c and 1 <= j - i - 1 <= 6:
+                    out[((a, pos[i]), (c, pos[j])) if spans else (a, c)] = ' '.join(cl[i + 1:j])
+            cl, pos = [], []
+        else: cl.append(u); pos.append((off, off + len(u)))
+        off += len(u) if u != '.' or True else 0
     return out
 
 
@@ -172,8 +182,13 @@ def _reader_cmp(ORIG, T, seg, nm):
     for ws, us in zip(W, U):
         rw = _two_rarest(ws, fw); ru = _two_rarest(us, fu); tw += len(rw); tu += len(ru)
         hit += sum(1 for k in ru if k in rw); hitr += sum(1 for k, r in ru.items() if k in rw and r.replace(' ', '') == rw[k].replace(' ', ''))
+    ov = lambda x, y: min(x[1], y[1]) - max(x[0], y[0]) >= 0.5 * max(1, y[1] - y[0])   # kra64: an argument matches when it covers half the word argument
+    hov = tov = 0
+    for ws, us in zip(W, U):
+        rw = _two_rarest(ws, fw, True); ru = _two_rarest(us, fu, True); tov += len(rw)
+        hov += sum(1 for (_, sa), (_, sc) in rw if any(ov(xa, sa) and ov(xc, sc) for (_, xa), (_, xc) in ru))
     return (f"{nm}: {tu} records (on words {tw}) | argument pairs also read on words: recall {hit / max(1, tw):.3f}, precision {hit / max(1, tu):.3f} | "
-            f"with the same relation {hitr / max(1, tw):.3f}")
+            f"with the same relation {hitr / max(1, tw):.3f} | BY OVERLAPPING SPANS (kra64; each unit argument covering half the word's): recall {hov / max(1, tov):.3f}")
 
 
 def _chunks(T, seg, DOM, nmax=4, PMI=4.0):
@@ -235,14 +250,14 @@ def _bigram(T, seg0, lex, BYTES, iters=3, alpha=50.0):
     return seg
 
 
-def _router_readout(model, cfg, v_, D, T, seg):
+def _router_readout(model, cfg, v_, D, T, seg, ORIG=None):
     """28 Nov kra62j READOUT (inf_wordfree_router): H-Net's routing form p_t = (1 - cos(W_q h_t, W_k h_t-1)) / 2 on the 171M TRUNK's own hidden
     states of the no-space sentences, fitted by BCE to the learned cut above (no labels) on the first half of the sentences; the threshold gives
     the first half the learned cut's rate. Scored on the second half (A) as stored and (B) with every non-letter byte deleted - no punctuation
     edge left (local test 11o on a byte stream: as read F1 0.90; separators deleted, precision 0.68 against 0.27 chance)."""
     import torch, torch.nn as nn, torch.nn.functional as F
     from platypus.inference import jepa as _J
-    t1 = time.time(); NM = min(len(T), int(getattr(cfg, 'inf_wordfree_router_n', 1500))); D, T, seg = D[-NM:], T[-NM:], seg[-NM:]
+    t1 = time.time(); NM = min(len(T), int(getattr(cfg, 'inf_wordfree_router_n', 1500))); D, T, seg = D[-NM:], T[-NM:], seg[-NM:]; ORIG = (ORIG or [])[-NM:]
     def states(txts):
         out = []; was = model.training; model.eval(); dev = model.embed.weight.device
         try:
@@ -318,3 +333,79 @@ def _router_readout(model, cfg, v_, D, T, seg):
     print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] H-Net's router on the TRUNK's own states (width {dm}{', centred and standardised' if WH else ''}), trained on the learned cut of {H2} sentences (BCE {float(l):.3f}, rate {rate:.3f}); "
           f"the other {len(T) - H2}: (A) AS STORED: router {_score(D[H2:], segr[H2:])} || teacher cut {_score(D[H2:], seg[H2:])} || random {_score(D[H2:], rnd[H2:])} || "
           f"(B) EVERY NON-LETTER BYTE DELETED (no punctuation edge): router {_score(D2, segr2)} || random {_score(D2, rnd2)}{mlp_t} ({time.time() - t1:.0f}s)", flush=True)
+    if int(getattr(cfg, 'inf_wordfree_levels', 0)):
+        try: _levels_readout(v_, D, T, seg, HS, H2, rate)
+        except Exception as e: print(f"  [WORD-FREE READOUT, TWO LEVELS | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
+    if int(getattr(cfg, 'inf_wordfree_reltype', 0)) and ORIG:
+        try: _reltype_readout(v_, ORIG, T, HS)
+        except Exception as e: print(f"  [WORD-FREE READOUT, RELATION TYPES | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
+
+
+def _levels_readout(v_, D, T, seg, HS, H2, rate):
+    """29 Nov kra64 READOUT (local test E3's idea, on the TRUNK's states): a FAST level - a predictor of the next state, its error at each
+    position - and a SLOW level - the states averaged over ~8 bytes before a position against ~8 bytes after, its change = 1 - cosine. Inside a
+    name the fast error should be high (rare bytes) and the slow change low (one role); at a name's edges both high. Reported as z-scores
+    inside names and at their edges, and as cuts at the learned cut's rate: fast peaks, slow peaks, fast peaks kept only where the slow level
+    also changes (z >= 0)."""
+    import torch, torch.nn as nn, torch.nn.functional as F
+    t1 = time.time(); dev = HS[0].device; Hc = torch.cat(HS[:H2]); mu, sd = Hc.mean(0), Hc.std(0).clamp(min=1e-4); HN = [(h - mu) / sd for h in HS]
+    dm = HN[0].shape[-1]; Pm = nn.Sequential(nn.Linear(dm, 256), nn.GELU(), nn.Linear(256, dm)).to(dev); op = torch.optim.Adam(Pm.parameters(), lr=1e-3)
+    XC = torch.cat([h[:-1] for h in HN[:H2] if len(h) > 1]); YC = torch.cat([h[1:] for h in HN[:H2] if len(h) > 1]); g = torch.Generator(device='cpu').manual_seed(11)
+    with torch.enable_grad():
+        for _ in range(1500):
+            ix = torch.randint(len(XC), (1024,), generator=g).to(dev); l = F.mse_loss(Pm(XC[ix]), YC[ix]); op.zero_grad(); l.backward(); op.step()
+    FA, SL = [], []
+    with torch.no_grad():
+        for h in HN[H2:]:
+            n = len(h); fa = np.zeros(n + 1); sl = np.zeros(n + 1)
+            if n > 1: fa[1:n] = ((Pm(h[:-1]) - h[1:]) ** 2).mean(-1).cpu().numpy()
+            x = h.cpu().numpy(); L_ = np.zeros_like(x); R_ = np.zeros_like(x); acc = np.zeros(x.shape[1]); al = 1 / 8.0
+            for t_ in range(n): acc = (1 - al) * acc + al * x[t_]; L_[t_] = acc
+            acc = np.zeros(x.shape[1])
+            for t_ in range(n - 1, -1, -1): acc = (1 - al) * acc + al * x[t_]; R_[t_] = acc
+            if n > 1: sl[1:n] = 1 - (L_[:-1] * R_[1:]).sum(-1) / (np.linalg.norm(L_[:-1], axis=-1) * np.linalg.norm(R_[1:], axis=-1) + 1e-9)
+            FA.append(fa); SL.append(sl)
+    af = np.concatenate([f[1:-1] for f in FA]); as_ = np.concatenate([s[1:-1] for s in SL])
+    zf = lambda v: (v - af.mean()) / (af.std() + 1e-9); zs = lambda v: (v - as_.mean()) / (as_.std() + 1e-9)
+    fi, si, fe, se = [], [], [], []
+    for (s, _, gn), fa, sl in zip(D[H2:], FA, SL):
+        zfa, zsl = zf(fa), zs(sl)
+        for a, b in gn:
+            for i in range(a + 1, b): fi.append(zfa[i]); si.append(zsl[i])
+            for i in (a, b):
+                if 0 < i < len(s): fe.append(zfa[i]); se.append(zsl[i])
+    def cut(sc, gate=None):
+        pk = [[i for i in range(1, len(T[H2 + j])) if c[i] >= c[i - 1] and c[i] >= c[min(i + 1, len(c) - 1)] and (gate is None or gate[j][i] >= 0)] for j, c in enumerate(sc)]
+        vals = np.concatenate([[sc[j][i] for i in p] for j, p in enumerate(pk) if p]); nt = rate * sum(len(x) - 1 for x in T[H2:])
+        th = float(np.sort(vals)[::-1][min(len(vals) - 1, int(nt))]) if len(vals) else 0.0
+        return [{i for i in p if sc[j][i] >= th} for j, p in enumerate(pk)]
+    ZF = [zf(f) for f in FA]; ZS = [zs(s) for s in SL]
+    print(f"  [WORD-FREE READOUT, TWO LEVELS | visit {v_ + 1}] on the trunk's states (kra64; local test E3's idea): z-scores INSIDE names fast {np.mean(fi):+.2f} / slow {np.mean(si):+.2f} "
+          f"(n {len(fi)}) | AT name edges fast {np.mean(fe):+.2f} / slow {np.mean(se):+.2f} (n {len(fe)}) || cuts at the learned cut's rate: FAST peaks {_score(D[H2:], cut(ZF))} || "
+          f"SLOW peaks {_score(D[H2:], cut(ZS))} || FAST peaks WHERE THE SLOW LEVEL ALSO CHANGES {_score(D[H2:], cut(ZF, ZS))} ({time.time() - t1:.0f}s)", flush=True)
+
+
+def _reltype_readout(v_, ORIG, T, HS):
+    """29 Nov kra64 READOUT: RELATION TYPES FROM THE TRUNK'S STATES (PromptORE's idea; local test D3 on a small byte model: NMI 0.46 vs shuffled
+    0.39). The base reading on WORDS gives (a, relation phrase, c) records; the trunk's state just before c and its change since the end of a are
+    clustered (k-means) and scored against the relation phrase (phrases with 10+ records), against the same clusters shuffled."""
+    import torch
+    from sklearn.cluster import MiniBatchKMeans
+    from sklearn.metrics import normalized_mutual_info_score as nmi
+    t1 = time.time(); W = [[w.lower() for w in re.findall(r"[A-Za-z0-9]+|[^A-Za-z0-9\s]", s)] for s in ORIG]; fw = collections.Counter(w for ws in W for w in ws)
+    X, Y = [], []
+    for j, ws in enumerate(W):
+        for ((a, sa), (c, sc)), r in _two_rarest(ws, fw, True).items():
+            h = HS[j]
+            if sc[0] < 1 or sc[0] - 1 >= len(h) or sa[1] - 1 >= len(h): continue
+            hb = h[sc[0] - 1]; ha = h[sa[1] - 1]; X.append(torch.cat([hb, hb - ha]).float().cpu().numpy()); Y.append(r.replace(' ', ''))
+    cnt = collections.Counter(Y); keep = [i for i, y in enumerate(Y) if cnt[y] >= 10]
+    if len(keep) < 100: print(f"  [WORD-FREE READOUT, RELATION TYPES | visit {v_ + 1}] {len(keep)} records with a frequent relation phrase: too few", flush=True); return
+    Xk = np.array([X[i] for i in keep]); Xk = (Xk - Xk.mean(0)) / (Xk.std(0) + 1e-6); yk = [Y[i] for i in keep]; K = min(32, max(4, len(set(yk))))
+    cl = MiniBatchKMeans(K, random_state=0, batch_size=2048, n_init=3).fit(Xk).labels_.tolist(); cs = list(np.random.RandomState(0).permutation(cl))
+    def pur(cc):
+        m = collections.defaultdict(collections.Counter)
+        for a_, b_ in zip(cc, yk): m[a_][b_] += 1
+        return sum(v.most_common(1)[0][1] for v in m.values()) / max(1, len(yk))
+    print(f"  [WORD-FREE READOUT, RELATION TYPES | visit {v_ + 1}] the trunk's states between the two arguments of {len(keep)} word-read records ({len(set(yk))} relation phrases with "
+          f"10+ records), k-means K {K}: NMI {nmi(yk, cl):.3f} (shuffled {nmi(yk, cs):.3f}) | purity {pur(cl):.3f} (shuffled {pur(cs):.3f}) ({time.time() - t1:.0f}s)", flush=True)

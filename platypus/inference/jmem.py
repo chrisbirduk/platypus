@@ -482,6 +482,20 @@ def _eo_split(L):
             f"NEW {m(nf, 1)}, the later-read OLD {m(nf, 2)} | old not read {len(no)}: NEW {m(no, 1)} | not moved {len(nm)}]")
 
 
+def _gate_curve(DA, ANS9, m1s, rw):
+    """29 Nov kra64 READOUT: the override's precision against coverage on ANSWERABLE true edits, at margin gates = quantiles of all one-hop
+    margins (the override uses inf_jmem_edit_delta_gate; kra62n GPU visit 4: the 0.25 gate held back 1 of 2 answerable edits)"""
+    if not ANS9 or not m1s: return ''
+    out = []
+    for q in (0.0, 0.1, 0.25, 0.5):
+        th = float(np.quantile(m1s, q)); ans = []; ok = []
+        for l, (k, gp) in ANS9.items():
+            e = DA.get((rw['grand' if k == 'parent' else 'skip'], l))
+            if e is not None and e[2] >= th: ans.append(l); ok.append(e[1] == gp)
+        out.append(f"q {q:.2f}: answered {len(ans) / len(ANS9):.2f}, right {np.mean(ok) if ok else float('nan'):.2f}")
+    return f" | GATE CURVE on answerable true edits (kra64; n {len(ANS9)}): " + '; '.join(out)
+
+
 def _dkey(s, D=8192):
     """sparse unit key of a string: hashed byte 3- to 5-grams, L2-normalised (strings that share n-grams share features, so writes interfere)"""
     import zlib
@@ -538,7 +552,8 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
         if rec: ANS9[l] = (k, gp)                                              # 29 Nov kra63: ANSWERABLE - the new parent's own fact has been read
     d2t = (f" || SECOND HOP on true edits (n {len(d2)}; kra62n): the new parent's own record held {np.mean([x[0] for x in d2]):.2f}, holding the right grandparent {np.mean([x[1] for x in d2]):.2f} | "
            f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the 0.2 floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})"
-           + (f" | ANSWERABLE true edits (the new parent's own fact read; kra63) {sum(x[0] for x in d2)}: two hops NEW {np.mean([x[3] for x in d2 if x[0]]) if any(x[0] for x in d2) else float('nan'):.2f}")) if d2 else ''
+           + (f" | ANSWERABLE true edits (the new parent's own fact read; kra63) {sum(x[0] for x in d2)}: two hops NEW {np.mean([x[3] for x in d2 if x[0]]) if any(x[0] for x in d2) else float('nan'):.2f}")
+           + _gate_curve(DA, ANS9, m1s, rw)) if d2 else ''
     fs_ = lambda L, j: f"{np.mean([t[j] for t in L]):.2f}" if L else 'n/a'
     spl_t = ' || ORDER SPLIT: ' + ' | '.join(f"{nm} (n {len(L)}): one hop NEW {fs_(L, 0)} / OLD {fs_(L, 1)}, two hops NEW {fs_(L, 2)} / OLD {fs_(L, 3)}" for nm, L in
                                              (('OLD READ FIRST (a true edit)', spl['of']), ('NEW READ FIRST, old restated later', spl['nf']), ('old not yet read', spl['no'])))

@@ -262,6 +262,15 @@ def mq_jmem_readout_nl(J, cfg, vis, seen):
     f = lambda L_, j: f"{np.mean([r[j] for r in L_]):.2f}" if L_ else 'n/a'
     t = float(np.quantile([r[3] for r in rd], 0.5)) if rd else float('inf'); A = [r for r in rd if r[3] >= t]
     byh = ' | '.join(f"{h} hops (n {len(L_)}): NEW {f(L_, 1)} OLD {f(L_, 2)}" for h in (2, 3, 4) for L_ in [[r for r in rd if len(r[0]['T']) == h]] if L_)
+    wh = ''
+    if rd:                                                                     # 29 Nov kra64 WHERE THE HOPS FAIL: each hop of the NEW chain asked with the TRUE
+        try:                                                                   #   previous entity, split into the EDITED hop(s) and the unedited (world) hops
+            HQ = [(c['N'][h][0], c['tpn'][h], c['N'][h][2], (c['N'][h][0], c['N'][h][1]) in c['ek'], c['T'][h][2]) for c, *_ in rd for h in range(len(c['N']))]
+            a2, _ = _hop_tpl(J, [x[0] for x in HQ], [x[1] for x in HQ])
+            ed = [(_hit(y, {x[2].lower()}), _hit(y, {x[4].lower()})) for y, x in zip(a2, HQ) if x[3]]; wo = [_hit(y, {x[2].lower()}) for y, x in zip(a2, HQ) if not x[3]]
+            wh = (f" || WHERE THE HOPS FAIL (kra64; each hop given the true previous entity): EDITED hops (n {len(ed)}) NEW {np.mean([e[0] for e in ed]) if ed else float('nan'):.2f}, "
+                  f"OLD {np.mean([e[1] for e in ed]) if ed else float('nan'):.2f} | unedited hops (n {len(wo)}) right {np.mean(wo) if wo else float('nan'):.2f}")
+        except Exception as e_: wh = f" || WHERE THE HOPS FAIL unavailable ({type(e_).__name__})"
     print(f"  [MQuAKE, NO HARNESS | visit {vis + 1}] {len(CS)} cases read; the memory holds the OLD and NEW values of edited facts as read (nothing replaced), "
-          f"each hop asked by its cloze wording (no relation IDs) || EDIT READ (n {len(rd)}): MULTI-HOP NEW {f(rd, 1)}, OLD (stale) {f(rd, 2)} || {byh or 'no hops'} || "
+          f"each hop asked by its cloze wording (no relation IDs) || EDIT READ (n {len(rd)}): MULTI-HOP NEW {f(rd, 1)}, OLD (stale) {f(rd, 2)} || {byh or 'no hops'}{wh} || "
           f"its more confident half (margin >= {t:.3f}): NEW {f(A, 1)}, OLD {f(A, 2)} || EDIT NOT YET READ (control, n {len(ct)}): OLD {f(ct, 2)}, NEW {f(ct, 1)}", flush=True)
