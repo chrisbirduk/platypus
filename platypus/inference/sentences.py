@@ -25,6 +25,9 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         _UNITS['lex']=S_.setdefault('lex',set())
         if str(getattr(cfg,'inf_units_mode','rank'))=='all':
             _UNITS.update(all=True,df=S_['df'],mx=int(cfg.inf_df),rdem=bool(int(getattr(cfg,'inf_relword_demote',0))),slotc=S_.setdefault('slotc',{}))
+            if int(getattr(cfg,'inf_units_sticky',0)): _UNITS['sticky']=S_.setdefault('sticky',set())   # 29 Nov kra62l: entities stay entities once recorded (a family's middle names pass the
+                                                                                #   rarity limit inf_df as their children's premises are read, and later facts about them - an edit's
+                                                                                #   new parent - were no longer parsed: kra62k GPU visit 5, 12 of 13 new facts not recorded)
             if int(getattr(cfg,'inf_salience',0)):                              # SALIENCE MODE: entities, clause arguments and store admission by the model's
                 if mask is None: _units_update(model,cfg,X,S_)                  #   own surprise in context, not by rarity in the store
                 rv0_=S_.get('ures',[])
@@ -80,7 +83,9 @@ def inf_store_add(model,cfg,X,dom,mask=None):
                     for w4_ in _UWORD.findall(m4_.group(2)): c4_=_UNITS['slotc'].setdefault(w4_,[0,0]); c4_[1]+=1
             if int(getattr(cfg,'inf_audit',0)):                                 # EVIDENCE RECORD: subject-first triples (subject, relation, object)
                 m3_=_INF_TRIP.search(s_)
-                if m3_: S_.setdefault('rel',{}).setdefault((m3_.group(1),m3_.group(2)),{}).setdefault(m3_.group(3),[]).append(i_)
+                if m3_:
+                    S_.setdefault('rel',{}).setdefault((m3_.group(1),m3_.group(2)),{}).setdefault(m3_.group(3),[]).append(i_)
+                    if int(getattr(cfg,'inf_units_sticky',0)): S_.setdefault('sticky',set()).update((m3_.group(1),m3_.group(3)))
             for n_ in set(ns_): S_['idx'].setdefault(n_,[]).append(i_)
             if chk_:                                                            # its (filler, frame, filler) records: a SEPARATE evidence record
                 RC_=S_.setdefault('relc',{})

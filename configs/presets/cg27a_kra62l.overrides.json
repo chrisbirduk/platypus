@@ -420,5 +420,9 @@
  "inf_wordfree_router": 1,
  "_inf_wordfree_router": "kra62j READOUT: H-Net's router on the trunk's states, trained on the learned cut (local test 11o: F1 0.90 as read; boundaries without record edges at 2.6x chance)",
  "inf_jmem_edit_evid": 1,
- "_inf_jmem_edit_evid": "kra62l READOUT: are moved facts' sentences stored, and recorded? (kra62k visit 5: 12 of 13 new facts not in the records)"
+ "_inf_jmem_edit_evid": "kra62l READOUT: are moved facts' sentences stored, and recorded? (kra62k visit 5: 12 of 13 new facts not in the records)",
+ "inf_units_sticky": 1,
+ "_inf_units_sticky": "kra62l MODEL CHANGE: a word once recorded as a fact's argument stays an entity past the rarity limit (new parents are middle names read often)",
+ "inf_wordfree_router_white": 1,
+ "_inf_wordfree_router_white": "kra62l READOUT: the trunk router on centred, standardised states"
 }

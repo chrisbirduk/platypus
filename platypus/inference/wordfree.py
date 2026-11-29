@@ -197,6 +197,11 @@ def _router_readout(model, cfg, v_, D, T, seg):
         finally: model.train(was)
         return out
     HS = states(T); dm = HS[0].shape[-1]; dev = HS[0].device; H2 = len(T) // 2
+    WH = int(getattr(cfg, 'inf_wordfree_router_white', 0))                     # 29 Nov kra62l: CENTRE AND STANDARDISE the trunk's states before the router's cosine (the GPU latent
+    if WH:                                                                     #   readout: effective rank 3.8 of 1,088, the top direction 40% of the variance - a cosine on raw states
+        Hc = torch.cat(HS[:H2]); mu, sd = Hc.mean(0), Hc.std(0).clamp(min=1e-4)  #   is dominated by the shared direction); statistics from the training half
+        HS = [(h - mu) / sd for h in HS]
+    _states_raw = states; states = (lambda txts: [(h - mu) / sd for h in _states_raw(txts)]) if WH else states
     g = torch.Generator(device='cpu').manual_seed(7)
     Wq, Wk = nn.Linear(dm, 64).to(dev), nn.Linear(dm, 64).to(dev); op = torch.optim.Adam(list(Wq.parameters()) + list(Wk.parameters()), lr=1e-3)
     HC = torch.cat(HS[:H2]); base = np.cumsum([0] + [len(T[j]) for j in range(H2)])   # the first half's states in one tensor
@@ -220,6 +225,6 @@ def _router_readout(model, cfg, v_, D, T, seg):
         g2 = [(nxt(a), nxt(b)) for a, b in gn if nxt(a) < nxt(b)]; D2.append((s2, wb2, g2)); T2.append(s2)
     PR2 = probs(states(T2)); segr2 = [{t for t in range(1, len(s2)) if p[t] >= thr} for s2, p in zip(T2, PR2)]
     rnd2 = [{t for t in range(1, len(s2)) if rs.rand() < rate} for s2 in T2]
-    print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] H-Net's router on the TRUNK's own states (width {dm}), trained on the learned cut of {H2} sentences (BCE {float(l):.3f}, rate {rate:.3f}); "
+    print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] H-Net's router on the TRUNK's own states (width {dm}{', centred and standardised' if WH else ''}), trained on the learned cut of {H2} sentences (BCE {float(l):.3f}, rate {rate:.3f}); "
           f"the other {len(T) - H2}: (A) AS STORED: router {_score(D[H2:], segr[H2:])} || teacher cut {_score(D[H2:], seg[H2:])} || random {_score(D[H2:], rnd[H2:])} || "
           f"(B) EVERY NON-LETTER BYTE DELETED (no punctuation edge): router {_score(D2, segr2)} || random {_score(D2, rnd2)} ({time.time() - t1:.0f}s)", flush=True)

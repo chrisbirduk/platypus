@@ -586,4 +586,12 @@ def _edit_evidence(model, vis, W, seen, phk):
     print(f"  [EDIT EVIDENCE IN THE STORE | visit {vis + 1}] {len(MV)} moves whose new fact's domain was read: NEW fact - stored in a sentence {f([x > 0 for x in nw_s])} "
           f"(mean {np.mean(nw_s) if nw_s else 0:.1f} sentences), recorded in the evidence record {f(nw_r)}, stored but NOT recorded {f([s_ > 0 and not r_ for s_, r_ in zip(nw_s, nw_r)])} || "
           f"OLD fact (its domain read, n {len(od_r2)}) - stored {f([x > 0 for x in od_s2])} (mean {np.mean(od_s2) if od_s2 else 0:.1f}), recorded {f(od_r2)} || store: {len(it8)} sentences, "
-          f"{sum(1 for x in it8 if x.get('gone'))} evicted", flush=True)
+          f"{sum(1 for x in it8 if x.get('gone'))} evicted" + _df_note(S8, MV), flush=True)
+
+
+def _df_note(S8, MV):
+    """kra62l: window frequency (the reader's rarity count) of moved subjects' NEW and OLD parents - above inf_df (40) a word is no longer an argument"""
+    df = S8.get('df', {}); g = lambda w: df.get(w.encode('latin-1', 'replace'), df.get(w, 0))
+    nw = [g(mv['new']) for mv in MV.values()]; od = [g(mv['old']) for mv in MV.values()]; sb = [g(l) for l in MV]
+    m = lambda L: f"{np.median(L):.0f}" if L else 'n/a'; o = lambda L: f"{np.mean([x > 40 for x in L]):.2f}" if L else 'n/a'
+    return f" || window frequency (median; share above 40): NEW parent {m(nw)} ({o(nw)}), OLD parent {m(od)} ({o(od)}), subject {m(sb)} ({o(sb)})"

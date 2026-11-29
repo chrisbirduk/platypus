@@ -38,6 +38,7 @@ def _u_rare(w_):
     """'all' mode (the word-level inference layer): ANY word of 3+ letters whose window frequency so far is at most the rarity limit
     (relational-word demotion: a word seen mostly in the RELATION slot of fact records, rarely as an argument, is not an argument)"""
     if len(w_)<3: return False
+    if w_ in _UNITS.get('sticky', ()): return True                             # 29 Nov kra62l (inf_units_sticky): a word once recorded as a fact's argument stays an entity
     if _UNITS.get('sal_on'):                                                    # SALIENCE: an entity is a word the model finds surprising in context (mean bits
         sv_=_UNITS['sal'].get(w_)                                               #   per byte in the top share), however frequent it is
         if sv_ and sv_[1]>=_UNITS['sal_min']:
