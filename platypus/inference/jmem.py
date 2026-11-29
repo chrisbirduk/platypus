@@ -181,7 +181,7 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
     RW = model.__dict__.setdefault('_ra_written', {}); BR = model.__dict__.setdefault('_ra_bridge', {}); WRm = model.__dict__.setdefault('_rm_written', {})
     JW = model.__dict__.setdefault('_jw_written', {}); kp, rt, rc, nw, okn = [], [], [], 0, []
     EO = int(getattr(cfg, 'inf_jmem_edit_override', 0)); EDJ = (model.__dict__.get('_jm_edited') or {}) if EO else {}   # 25 Nov kra57 EDIT OVERRIDE
-    OVR = model.__dict__.setdefault('_jw_override', {}); eo_new, eo_rj, eo_ss = [], [], []
+    OVR = model.__dict__.setdefault('_jw_override', {}); eo_new, eo_rj, eo_ss, eo_ord = [], [], [], []
     MVt = W.get('moves') or {}; tr7 = lambda x: (MVt[x[3]]['C_new'] if x[3] in MVt and MVt[x[3]]['d2'] in seen else x[4])   # truth after an edit read (readout only)
     for key in list(JW):
         C0, v0, cf0 = JW[key]; a = ans.get(key); A = key[1]; rj = RJ9.get((A, key[0]))
@@ -217,7 +217,7 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
             else: eo_rj.append(c_ == tr7(x))
         SSW.pop(key, None) if SSW.get(key, (c,))[0] != c else None
         if key in JW: RW.pop((key[0], key[1], JW[key][0]), None)
-        RW[(key[0], key[1], c)] = vis; BR[(key[0], key[1], c)] = b; JW[key] = (c, vis, float(g)); OVR[key] = c; eo_new.append(c == tr7(x))
+        RW[(key[0], key[1], c)] = vis; BR[(key[0], key[1], c)] = b; JW[key] = (c, vis, float(g)); OVR[key] = c; eo_new.append(c == tr7(x)); eo_ord.append(_eo_order(model, MVt, seen, x[3], c))   # 29 Nov kra62m: split by reading order
     ER = int(getattr(cfg, 'inf_jmem_edit_retract', 0)) and EO; er_rt, er_ab = [], 0
     if ER:                                                                     # 25 Nov kra58 RETRACT ON EDIT: a subject whose first-hop premise the memory REPLACED has no
         tv9 = lambda A: (MVt[A]['C_new'] if A in MVt and MVt[A]['d2'] in seen else None)   #   grounded composite until the override writes one: every written composite of it
@@ -247,7 +247,7 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
         if grd: gw_ok.append(c == tr7(x))
     print(f"  [JEPA MEMORY WRITES | visit {vis + 1}] MODEL CHANGE: its gated two-hop answers written where route J and step by step abstained: NEW {nw} (right {pr9(okn)})" + (f", of them GROUNDED in premises it read, without the trunk's agreement (kra59) {len(gw_ok)} (right {pr9(gw_ok)})" if GW else "") + " | "
           f"earlier JEPA writes: KEPT {len(kp)} (right {pr9(kp)}), RETRACTED on re-derivation {len(rt)} (were right {pr9(rt)}), RETRACTED on route J's contradiction {len(rc)} (were right {pr9(rc)}) | "
-          f"{len(JW)} JEPA writes now" + (f" | held by hysteresis {model.__dict__.get('_jw_held', [0])[0]} in all" if int(getattr(cfg, 'inf_jmem_write_hyst', 0)) else "") + (" | written only where the trunk's step by step agrees" if int(getattr(cfg, 'inf_jmem_write_agree', 0)) else "") + (f" || EDIT OVERRIDE (kra57, gate t = {thp if np.isfinite(th) else float('inf'):.3f}): {len(EDJ)} (composite, subject) with an edited first-hop premise; written without the trunk's agreement NEW {len(eo_new)} (right {pr9(eo_new)}) | "
+          f"{len(JW)} JEPA writes now" + (f" | held by hysteresis {model.__dict__.get('_jw_held', [0])[0]} in all" if int(getattr(cfg, 'inf_jmem_write_hyst', 0)) else "") + (" | written only where the trunk's step by step agrees" if int(getattr(cfg, 'inf_jmem_write_agree', 0)) else "") + (f" || EDIT OVERRIDE (kra57, gate t = {thp if np.isfinite(th) else float('inf'):.3f}): {len(EDJ)} (composite, subject) with an edited first-hop premise; written without the trunk's agreement NEW {len(eo_new)} (right {pr9(eo_new)}){_eo_split(eo_ord)} | "
                                                                   f"contradicting route J writes RETRACTED {len(eo_rj)} (were right {pr9(eo_rj)}) | step writes RETRACTED {len(eo_ss)} (were right {pr9(eo_ss)}) | {sum(v_ is not None for v_ in OVR.values())} override writes now" + (f", hops from the delta-rule memory for {eo_del[0]} edited subjects (kra62h)" if DEL9 else "") + (f", {eo_ngc[0]} of the new ones below the gate, grounded (kra60)" if int(getattr(cfg, 'inf_jmem_edit_nogate', 0)) else "")
                                                                   + (" | not written: " + ', '.join(f"{k_} {v_}" for k_, v_ in eo_blk.most_common()) if eo_blk else "")
                                                                   + (f" || RETRACT ON EDIT (kra58): {len(er_rt)} written composites of edited subjects RETRACTED (were right {pr9(er_rt)}), {er_ab} newly abstaining, {sum(v_ is None for v_ in OVR.values())} abstaining now" + (f" | route J composites through the read edit KEPT (kra61) {len(er_kp)} (right {pr9(er_kp)})" if H1R9 else "") if ER else "") if EO else ""), flush=True)
@@ -454,6 +454,25 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
                 mq_jmem_readout(JQ if JQ is not None else J, cfg, vis, seen, {} if JQ is not None else {'taught real-text chains': t2, 'planted composites (write gate)': thw})   # kra62c: its own memory's gates are its own
     except Exception as e:
         print(f"  [JEPA MEMORY (parallel) | visit {vis + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
+
+
+def _eo_order(model, MVt, seen, A, c):
+    """29 Nov kra62m (readout): an override write's subject by reading order - 'of' the old fact's domain was read before the new one's (a true
+    edit), 'nf' the new fact was read first and the old one restated later (the model's latest reading is the OLD fact), 'no' the old fact's
+    domain not read, 'nm' not moved; with whether the written composite is the NEW one and whether it is the OLD (latest-read for 'nf') one"""
+    mv = MVt.get(A)
+    if mv is None: return ('nm', False, False)
+    vo = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}
+    o = 'no' if int(mv['d']) not in seen else ('of' if vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1) else 'nf')
+    return (o, c == mv.get('C_new'), c == mv.get('C_old'))
+
+
+def _eo_split(L):
+    if not L: return ''
+    f = lambda q: [t for t in L if t[0] == q]; m = lambda Q, j: f"{np.mean([t[j] for t in Q]):.2f}" if Q else 'n/a'
+    of, nf, no, nm = f('of'), f('nf'), f('no'), f('nm')
+    return (f" [BY READING ORDER (kra62m): OLD READ FIRST (a true edit) {len(of)}: NEW {m(of, 1)}, stale {m(of, 2)} | NEW READ FIRST, old restated later {len(nf)}: "
+            f"NEW {m(nf, 1)}, the later-read OLD {m(nf, 2)} | old not read {len(no)}: NEW {m(no, 1)} | not moved {len(nm)}]")
 
 
 def _dkey(s, D=8192):
