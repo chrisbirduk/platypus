@@ -283,6 +283,9 @@ def jmem_sleep(model, cfg, vis, W, seen, rw):
                         L8 = HI8.setdefault((ph9[str(e['r']).strip()], e['A']), [])                                                                           #   sleeps; a change of the
                         if not L8 or (L8[-1][1] != e['ans'] and not (int(getattr(cfg, 'inf_jmem_edit_detect', 0)) >= 4 and any(x[1] == e['ans'] for x in L8))):   #   recorded value = an edit
                             L8.append((len(L8) + 1000 * vis, e['ans']))           #   read (kra62i: a value already superseded in the history is not newer - no flip-flop)
+                    if int(getattr(cfg, 'inf_jmem_edit_detect', 0)) >= 5:         # 29 Nov kra62l: SEED the history from the store's evidence record (any sighting) for subjects the
+                        for k5, L5 in _store_records(model, cfg, ph9, seen, mins=1).items():   #   reader's record list never held (its capacity keeps the most-seen facts first:
+                            if k5 not in HI8: HI8[k5] = [(1000 * vis + i5, v5) for i5, (_, v5) in enumerate(sorted(L5))]   #   the local reader listed no rule-world fact at all)
                     if int(getattr(cfg, 'inf_jmem_edit_detect', 0)) >= 4:         # 28 Nov kra62i (kra62h GPU visit 4: of 8 true edits the reader's record had switched to the new
                         _store_newer(model, cfg, ph9, seen, HI8, vis)             #   value for 1 - it counts a value only once seen twice): a NEWER object the store holds for
                     byk8 = {k_: list(v_) for k_, v_ in HI8.items()}               #   the subject (first seen after the recorded value, once is enough) joins the history
@@ -508,13 +511,13 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
           f"OLD (stale) {f(st1)} | TWO HOPS NEW composite {f(nw2)}, OLD (stale) {f(st2)} || NOT MOVED (control) one hop right {f(ctl)} (n {len(ctl)})" + spl_t + f" ({time.time() - t0:.0f}s)", flush=True)
 
 
-def _store_records(model, cfg, ph9, seen):
+def _store_records(model, cfg, ph9, seen, mins=None):
     """28 Nov kra62g: every rule-world (relation, subject) -> [(first sighting, object)] in the store's evidence record (S_['rel']), which keeps every
     object read, where the reader's record list keeps only the newest introduced (inf_nm_update_first). An object counts once seen inf_nm_min_seen
     (2) times; its domain is that of its first sighting; the object introduced most recently is current."""
     from platypus.inference.sentences import _inf_store
     from platypus.inference.namemem import _nm_isname
-    S8 = _inf_store(model); it8 = S8.get('it', []); mins8 = max(1, int(getattr(cfg, 'inf_nm_min_seen', 2) or 2)); out = {}
+    S8 = _inf_store(model); it8 = S8.get('it', []); mins8 = max(1, int(mins if mins is not None else (getattr(cfg, 'inf_nm_min_seen', 2) or 2))); out = {}
     for (a8, r8), objs8 in S8.get('rel', {}).items():
         r8s = bytes(r8).decode('latin-1', 'replace').strip()
         if r8s not in ph9: continue
