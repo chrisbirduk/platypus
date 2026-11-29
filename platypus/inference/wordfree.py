@@ -85,9 +85,9 @@ def wordfree_readout(model, cfg, S_):
     if v_ % max(1, int(getattr(cfg, 'inf_wordfree_every', 1))): return
     t0 = time.time()
     try:
-        its = [x.get('s') for x in S_.get('it', []) if x.get('s') and not x.get('gone')][-int(getattr(cfg, 'inf_wordfree_n', 6000)):]
-        D = []
-        for s0 in its:
+        its = [(x.get('s'), x.get('d', -1)) for x in S_.get('it', []) if x.get('s') and not x.get('gone')][-int(getattr(cfg, 'inf_wordfree_n', 6000)):]
+        D = []; DOM = []
+        for s0, d0 in its:
             if isinstance(s0, (bytes, bytearray)): s0 = bytes(s0).decode('latin-1', 'replace')   # the store keeps sentences as bytes (kra62e GPU visit 1)
             s0 = s0.encode('ascii', 'replace').decode('ascii'); toks = s0.split()
             if len(toks) < 3: continue
@@ -101,7 +101,7 @@ def wordfree_readout(model, cfg, S_):
                     while j + 1 < len(toks) and toks[j + 1][:1].isupper(): j += 1
                     g.append((st[i], st[j] + len(toks[j]))); i = j + 1
                 else: i += 1
-            D.append((''.join(toks).lower(), set(st[1:]), g))
+            D.append((''.join(toks).lower(), set(st[1:]), g)); DOM.append(d0)
         if len(D) < 200:
             print(f"  [WORD-FREE READOUT | visit {v_ + 1}] {len(D)} usable stored sentences: too few", flush=True); return
         T = [s for s, _, _ in D]; FR = _cands(T); BYTES = {w for w in FR if len(w) == 1}; EU = _edge(T)
@@ -123,6 +123,12 @@ def wordfree_readout(model, cfg, S_):
         print(f"  [WORD-FREE READOUT | visit {v_ + 1}] {len(D)} stored sentences, spaces removed, lower-cased; no word boundary given: {len(EU)} edge units, "
               f"lexicon {len(lex)} units (MDL, {SPELL:g} bits a byte to spell) || LEARNED CUT: {_score(D, seg)} || RANDOM CUT, same rate: {_score(D, rnd)} || "
               f"names = runs of capitalised words (evaluation only) | longest-used units: {', '.join(top)} ({time.time() - t0:.0f}s)", flush=True)
+        if int(getattr(cfg, 'inf_wordfree_chunks', 0)):                     # 29 Nov kra62n: NAME CHUNKS (local test 12m)
+            try:
+                t1 = time.time(); sc_, nch = _chunks(T, seg, DOM)
+                print(f"  [WORD-FREE READOUT, NAME CHUNKS | visit {v_ + 1}] runs of 2-4 learned units that RECUR (in 2+ sentences of one domain, or 3+ of the store with "
+                      f"pointwise mutual information >= 4 bits a join) become one chunk; never starting or ending with one of the 300 commonest units ({nch} chunks): {_score(D, sc_)} ({time.time() - t1:.0f}s)", flush=True)
+            except Exception as e: print(f"  [WORD-FREE READOUT, NAME CHUNKS | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
         if int(getattr(cfg, 'inf_wordfree_bigram', 0)):                     # 28 Nov kra62j: the BIGRAM-COST CUT
             try:
                 t1 = time.time(); segb = _bigram(T, seg, lex, BYTES)
@@ -134,6 +140,31 @@ def wordfree_readout(model, cfg, S_):
             except Exception as e: print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
     except Exception as e:
         print(f"  [WORD-FREE READOUT | visit {v_ + 1}] unavailable ({type(e).__name__}: {str(e)[:160]})", flush=True)
+
+
+def _chunks(T, seg, DOM, nmax=4, PMI=4.0):
+    """29 Nov kra62n (local test 12m: names whole 0.298 -> 0.329, facts found +17%, the memory's retrieval on self-found units = gold words):
+    a second level of units above the learned cut - a run of 2-4 adjacent units is ONE chunk when it recurs in 2+ sentences of its domain
+    ('D') or in 3+ sentences of the store with PMI >= PMI bits a join ('G'); greedy, longest first; never starts or ends with a common unit"""
+    US = [_segs(s, cu) for s, cu in zip(T, seg)]; uni = collections.Counter(); glob = collections.Counter(); dc = collections.defaultdict(collections.Counter)
+    for ws, d in zip(US, DOM):
+        uni.update(ws); seen = {tuple(ws[i:i + n]) for n in range(2, nmax + 1) for i in range(len(ws) - n + 1)}; glob.update(seen); dc[d].update(seen)
+    common = {w for w, _ in uni.most_common(300)}; NU = sum(uni.values())
+    def ok(tp, d):
+        if tp[0] in common or tp[-1] in common or sum(map(len, tp)) < 5 or not all(w.isalpha() for w in tp): return False
+        if dc[d][tp] >= 2: return True
+        return glob[tp] >= 3 and math.log2(glob[tp] / NU) - sum(math.log2(uni[w] / NU) for w in tp) >= PMI * (len(tp) - 1)
+    out, nch = [], 0
+    for s, cu, ws, d in zip(T, seg, US, DOM):
+        b = [0] + sorted(cu) + [len(s)]; st = b[:-1]; c2 = set(cu); i = 0
+        while i < len(ws):
+            for n in range(min(nmax, len(ws) - i), 1, -1):
+                if ok(tuple(ws[i:i + n]), d):
+                    for k in range(i + 1, i + n): c2.discard(st[k])
+                    nch += 1; i += n; break
+            else: i += 1
+        out.append(c2)
+    return out, nch
 
 
 def _bigram(T, seg0, lex, BYTES, iters=3, alpha=50.0):
@@ -225,6 +256,31 @@ def _router_readout(model, cfg, v_, D, T, seg):
         g2 = [(nxt(a), nxt(b)) for a, b in gn if nxt(a) < nxt(b)]; D2.append((s2, wb2, g2)); T2.append(s2)
     PR2 = probs(states(T2)); segr2 = [{t for t in range(1, len(s2)) if p[t] >= thr} for s2, p in zip(T2, PR2)]
     rnd2 = [{t for t in range(1, len(s2)) if rs.rand() < rate} for s2 in T2]
+    mlp_t = ''
+    if int(getattr(cfg, 'inf_wordfree_router_aug', 0)):                        # 29 Nov kra62n (local test 11r: separator-free F1 0.61 -> 0.83): an MLP on
+        try:                                                                   #   [h_t-1, h_t, h_t+1] trained on the first half AS STORED and ALSO with every
+            def strip(s, cu):                                                  #   non-letter byte deleted (the learned cut mapped onto the letters left)
+                keep = [i for i, ch in enumerate(s) if 'a' <= ch <= 'z']; nm = {o: n for n, o in enumerate(keep)}
+                nxt = lambda o: next((nm[x] for x in range(o, len(s)) if x in nm), len(keep))
+                return ''.join(s[i] for i in keep), {nxt(o) for o in cu} - {0, len(keep)}
+            TA, SA = zip(*[strip(T[j], seg[j]) for j in range(H2)])
+            HA = states(list(TA)); H2s = HS[:H2]
+            def trip(h): return torch.cat([h[:-2], h[1:-1], h[2:]], -1)          # position t = 1 .. len-2: [h_t-1, h_t, h_t+1]
+            XS = [trip(h) for h in list(H2s) + list(HA) if len(h) >= 3]
+            YS = [torch.tensor([float(t in cu) for t in range(1, len(s) - 1)], device=dev) for s, cu, h in zip(list(T[:H2]) + list(TA), list(seg[:H2]) + list(SA), list(H2s) + list(HA)) if len(h) >= 3]
+            XC, YC = torch.cat(XS), torch.cat(YS); ra2 = float(YC.mean())
+            MLP = nn.Sequential(nn.Linear(3 * dm, 256), nn.ReLU(), nn.Linear(256, 1)).to(dev); om = torch.optim.Adam(MLP.parameters(), lr=1e-3)
+            with torch.enable_grad():
+                for _ in range(int(getattr(cfg, 'inf_wordfree_router_steps', 3000))):
+                    ix = torch.randint(len(XC), (1024,), generator=g).to(dev); lm = F.binary_cross_entropy_with_logits(MLP(XC[ix])[:, 0], YC[ix]); om.zero_grad(); lm.backward(); om.step()
+            def mprob(Hs):
+                with torch.no_grad(): return [np.concatenate([[0.0], torch.sigmoid(MLP(trip(h))[:, 0]).cpu().numpy(), [0.0]]) if len(h) >= 3 else np.zeros(len(h)) for h in Hs]
+            PMa = mprob(HS[:H2]) + mprob(HA); thm = float(np.quantile(np.concatenate([p[1:-1] for p in PMa if len(p) > 2]), 1 - ra2))
+            PMs = mprob(HS[H2:]); segm = [{t for t in range(1, len(T[H2 + j]) - 1) if p[t] >= thm} for j, p in enumerate(PMs)]
+            PM2 = mprob(states(T2)); segm2 = [{t for t in range(1, len(s2) - 1) if p[t] >= thm} for s2, p in zip(T2, PM2)]
+            mlp_t = (f" || MLP ROUTER on [h_t-1, h_t, h_t+1], trained AS STORED AND WITH NON-LETTERS DELETED (kra62n; local 11r; BCE {float(lm):.3f}): (A) AS STORED {_score(D[H2:], segm)} | "
+                     f"(B) NON-LETTERS DELETED {_score(D2, segm2)}")
+        except Exception as e_: mlp_t = f" || MLP ROUTER unavailable ({type(e_).__name__}: {str(e_)[:120]})"
     print(f"  [WORD-FREE READOUT, ROUTER | visit {v_ + 1}] H-Net's router on the TRUNK's own states (width {dm}{', centred and standardised' if WH else ''}), trained on the learned cut of {H2} sentences (BCE {float(l):.3f}, rate {rate:.3f}); "
           f"the other {len(T) - H2}: (A) AS STORED: router {_score(D[H2:], segr[H2:])} || teacher cut {_score(D[H2:], seg[H2:])} || random {_score(D[H2:], rnd[H2:])} || "
-          f"(B) EVERY NON-LETTER BYTE DELETED (no punctuation edge): router {_score(D2, segr2)} || random {_score(D2, rnd2)} ({time.time() - t1:.0f}s)", flush=True)
+          f"(B) EVERY NON-LETTER BYTE DELETED (no punctuation edge): router {_score(D2, segr2)} || random {_score(D2, rnd2)}{mlp_t} ({time.time() - t1:.0f}s)", flush=True)

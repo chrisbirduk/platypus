@@ -201,7 +201,10 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
         if key not in EDJ: continue                                           #   was read; gate = the looser quantile gate thp (at th only 1 of ~10 NEW passed)
         r9 = 'parent' if x[2] == 'grand' else 'mgr'
         dl9 = bool(DEL9) and key in DA9                                       # 28 Nov kra62h (inf_jmem_edit_delta): for an EDITED subject the two hops come from the
-        if dl9: b, c = DA9[key]; g = float('inf'); eo_del[0] += 1             #   delta-rule memory (it overwrites on each new value; the JEPA memory kept old parents:
+        if dl9:
+            b, c, mg9 = DA9[key]; g = float('inf'); eo_del[0] += 1
+            th9 = model.__dict__.get('_jm_delta_thr')                         # 29 Nov kra62n: the delta memory's own MARGIN gate (inf_jmem_edit_delta_gate)
+            if th9 is not None and mg9 < th9: eo_blk["the delta memory's two-hop margin below its gate"] += 1; continue             #   delta-rule memory (it overwrites on each new value; the JEPA memory kept old parents:
         if not dl9 and not np.isfinite(th): eo_blk['precision gate closed'] += 1; continue   #   kra62f visit 4 gated stale 0.30); still grounded in both read premises below  # 25 Nov GPU v2, local v2: before th opens thp is ~0.01; the untrained memory wrote 1 and 6 overrides, all wrong
         if not c or c in (x[3], b): eo_blk['no answer'] += 1; continue
         if g < thp and not int(getattr(cfg, 'inf_jmem_edit_nogate', 0)): eo_blk['below the gate'] += 1; continue   # kra60: grounded answers need no gate (both hops
@@ -501,9 +504,11 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
     for _, k, A, v in wr:
         M = MM[k]; ix, kv = key(A); pred = M[:, ix] @ kv; tgt = np.zeros(len(names), dtype=np.float32); tgt[NI[v]] = 1.0
         M[:, ix] += np.outer(tgt - pred, kv)
-    def hop(k, A):
+    MG = {}                                                                    # 29 Nov kra62n: each hop's MARGIN (top-1 minus top-2 score; local 11s: the second hop
+    def hop(k, A):                                                             #   fails where its margin is small - gated at a quantile, two hops right 0.92)
         if A not in NI and A not in KC and not A: return None
-        ix, kv = key(A); s_ = MM[k][:, ix] @ kv; j = int(np.argmax(s_)); return names[j] if s_[j] > 0.2 else None
+        ix, kv = key(A); s_ = MM[k][:, ix] @ kv; j = int(np.argmax(s_))
+        MG[(k, A)] = float(s_[j] - (np.partition(s_, -2)[-2] if len(s_) > 1 else 0.0)); return names[j] if s_[j] > 0.2 else None
     MV = {l: mv for l, mv in (W.get('moves') or {}).items() if mv['d2'] in seen and l in NI}
     vo = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}
     nw1, st1, nw2, st2 = [], [], [], []; spl = {'of': [], 'nf': [], 'no': []}
@@ -513,9 +518,12 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
         o_ = 'no' if int(mv['d']) not in seen else ('of' if vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1) else 'nf')   # kra62h order split
         spl[o_].append((b == mv['new'], b == mv['old'], c is not None and c == mv.get('C_new'), c is not None and c == mv.get('C_old')))
     DA = model.__dict__.setdefault('_jm_delta_ans', {}); DA.clear()             # kra62h (inf_jmem_edit_delta): its two hops for every subject, for the edit override
+    m1s = []
     for (k, A) in byk8:
-        b = hop(k, A); c = hop(k, b) if b else None
-        if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c)
+        b = hop(k, A); m1 = MG.get((k, A), 0.0); m1s.append(m1); c = hop(k, b) if b else None
+        if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c, min(m1, MG.get((k, b), 0.0)))
+    q9 = float(getattr(cfg, 'inf_jmem_edit_delta_gate', 0.0))                  # kra62n: the gate = a quantile of ALL subjects' one-hop margins (label-free)
+    model.__dict__['_jm_delta_thr'] = float(np.quantile(m1s, q9)) if (q9 > 0 and m1s) else None
     fs_ = lambda L, j: f"{np.mean([t[j] for t in L]):.2f}" if L else 'n/a'
     spl_t = ' || ORDER SPLIT: ' + ' | '.join(f"{nm} (n {len(L)}): one hop NEW {fs_(L, 0)} / OLD {fs_(L, 1)}, two hops NEW {fs_(L, 2)} / OLD {fs_(L, 3)}" for nm, L in
                                              (('OLD READ FIRST (a true edit)', spl['of']), ('NEW READ FIRST, old restated later', spl['nf']), ('old not yet read', spl['no'])))

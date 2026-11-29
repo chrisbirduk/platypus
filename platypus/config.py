@@ -860,6 +860,9 @@ class Config:
     inf_wordfree_router_n=1500      #   sentences for the router readout (the newest)
     inf_wordfree_router_steps=3000  #   its training steps
     inf_wordfree_router_white=0     #   29 Nov kra62l: the router readout on centred, standardised trunk states (the trunk's states are nearly collapsed)
+    inf_wordfree_chunks=0           #   29 Nov kra62n: word-free readout of NAME CHUNKS (runs of 2-4 learned units that recur, local test 12m)
+    inf_wordfree_router_aug=0       #   29 Nov kra62n: an MLP router on [h_t-1, h_t, h_t+1] trained also on the non-letter-deleted text (local test 11r)
+    inf_jmem_edit_delta_gate=0.0    #   29 Nov kra62n: the edit override's delta-memory hops only where both hops' margin is above this quantile of all one-hop margins (local 11s)
     inf_jmem_warm=0                 #   24 Nov kra51: the JEPA memory's learning-rate warm-up steps
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep
