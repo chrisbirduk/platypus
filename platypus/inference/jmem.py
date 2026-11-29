@@ -221,6 +221,10 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
         SSW.pop(key, None) if SSW.get(key, (c,))[0] != c else None
         if key in JW: RW.pop((key[0], key[1], JW[key][0]), None)
         RW[(key[0], key[1], c)] = vis; BR[(key[0], key[1], c)] = b; JW[key] = (c, vis, float(g)); OVR[key] = c; eo_new.append(c == tr7(x)); eo_ord.append(_eo_order(model, MVt, seen, x[3], c))   # 29 Nov kra62m: split by reading order
+    AN9 = model.__dict__.get('_jm_answerable') or {}                           # 29 Nov kra63: the override on ANSWERABLE true edits (the new parent's own fact read):
+    an_w = [l for l in AN9 if any(k_[1] == l for k_ in OVR)]                   #   how many have an override answer (coverage) and how many of those are NEW
+    an_ok = [l for l in an_w if any(k_[1] == l and v_ == AN9[l][1] for k_, v_ in OVR.items())]
+    eo_ans = f" | ANSWERABLE true edits (kra63) {len(AN9)}: an override answer for {len(an_w)} ({len(an_w) / max(1, len(AN9)):.2f}), NEW {len(an_ok) / max(1, len(an_w)) if an_w else float('nan'):.2f}" if AN9 else ''
     ER = int(getattr(cfg, 'inf_jmem_edit_retract', 0)) and EO; er_rt, er_ab = [], 0
     if ER:                                                                     # 25 Nov kra58 RETRACT ON EDIT: a subject whose first-hop premise the memory REPLACED has no
         tv9 = lambda A: (MVt[A]['C_new'] if A in MVt and MVt[A]['d2'] in seen else None)   #   grounded composite until the override writes one: every written composite of it
@@ -250,7 +254,7 @@ def _jmem_answer(model, cfg, vis, W, seen, rw, J, th, up, pure):
         if grd: gw_ok.append(c == tr7(x))
     print(f"  [JEPA MEMORY WRITES | visit {vis + 1}] MODEL CHANGE: its gated two-hop answers written where route J and step by step abstained: NEW {nw} (right {pr9(okn)})" + (f", of them GROUNDED in premises it read, without the trunk's agreement (kra59) {len(gw_ok)} (right {pr9(gw_ok)})" if GW else "") + " | "
           f"earlier JEPA writes: KEPT {len(kp)} (right {pr9(kp)}), RETRACTED on re-derivation {len(rt)} (were right {pr9(rt)}), RETRACTED on route J's contradiction {len(rc)} (were right {pr9(rc)}) | "
-          f"{len(JW)} JEPA writes now" + (f" | held by hysteresis {model.__dict__.get('_jw_held', [0])[0]} in all" if int(getattr(cfg, 'inf_jmem_write_hyst', 0)) else "") + (" | written only where the trunk's step by step agrees" if int(getattr(cfg, 'inf_jmem_write_agree', 0)) else "") + (f" || EDIT OVERRIDE (kra57, gate t = {thp if np.isfinite(th) else float('inf'):.3f}): {len(EDJ)} (composite, subject) with an edited first-hop premise; written without the trunk's agreement NEW {len(eo_new)} (right {pr9(eo_new)}){_eo_split(eo_ord)} | "
+          f"{len(JW)} JEPA writes now" + (f" | held by hysteresis {model.__dict__.get('_jw_held', [0])[0]} in all" if int(getattr(cfg, 'inf_jmem_write_hyst', 0)) else "") + (" | written only where the trunk's step by step agrees" if int(getattr(cfg, 'inf_jmem_write_agree', 0)) else "") + (f" || EDIT OVERRIDE (kra57, gate t = {thp if np.isfinite(th) else float('inf'):.3f}): {len(EDJ)} (composite, subject) with an edited first-hop premise; written without the trunk's agreement NEW {len(eo_new)} (right {pr9(eo_new)}){_eo_split(eo_ord)}{eo_ans} | "
                                                                   f"contradicting route J writes RETRACTED {len(eo_rj)} (were right {pr9(eo_rj)}) | step writes RETRACTED {len(eo_ss)} (were right {pr9(eo_ss)}) | {sum(v_ is not None for v_ in OVR.values())} override writes now" + (f", hops from the delta-rule memory for {eo_del[0]} edited subjects (kra62h)" if DEL9 else "") + (f", {eo_ngc[0]} of the new ones below the gate, grounded (kra60)" if int(getattr(cfg, 'inf_jmem_edit_nogate', 0)) else "")
                                                                   + (" | not written: " + ', '.join(f"{k_} {v_}" for k_, v_ in eo_blk.most_common()) if eo_blk else "")
                                                                   + (f" || RETRACT ON EDIT (kra58): {len(er_rt)} written composites of edited subjects RETRACTED (were right {pr9(er_rt)}), {er_ab} newly abstaining, {sum(v_ is None for v_ in OVR.values())} abstaining now" + (f" | route J composites through the read edit KEPT (kra61) {len(er_kp)} (right {pr9(er_kp)})" if H1R9 else "") if ER else "") if EO else ""), flush=True)
@@ -524,14 +528,17 @@ def _delta_edit_readout(model, cfg, vis, W, seen, rw, byk8):
         if b and c: DA[(rw['grand' if k == 'parent' else 'skip'], A)] = (b, c, min(m1, MG.get((k, b), 0.0)))
     q9 = float(getattr(cfg, 'inf_jmem_edit_delta_gate', 0.0))                  # kra62n: the gate = a quantile of ALL subjects' one-hop margins (label-free)
     model.__dict__['_jm_delta_thr'] = float(np.quantile(m1s, q9)) if (q9 > 0 and m1s) else None
+    ANS9 = model.__dict__.setdefault('_jm_answerable', {}); ANS9.clear()
     d2 = []                                                                    # 29 Nov kra62n SECOND-HOP DIAGNOSTIC on true edits (GPU kra62m visit 3: one hop NEW 1.00,
     for l, mv in MV.items():                                                   #   two hops 0.00 on 5 true edits, so the override had no delta answer)
         if int(mv['d']) not in seen or not (vo.get(int(mv['d']), -1) < vo.get(int(mv['d2']), -1)): continue
         k = mv['kind']; nb = mv['new']; rec = byk8.get((k, nb)) or []; gp = mv.get('C_new')
         hop(k, nb); top, sc = TS.get((k, nb), (None, 0.0))
         d2.append((bool(rec), any(v == gp for _, v in rec), sc > 0.2, top == gp, sc))
+        if rec: ANS9[l] = (k, gp)                                              # 29 Nov kra63: ANSWERABLE - the new parent's own fact has been read
     d2t = (f" || SECOND HOP on true edits (n {len(d2)}; kra62n): the new parent's own record held {np.mean([x[0] for x in d2]):.2f}, holding the right grandparent {np.mean([x[1] for x in d2]):.2f} | "
-           f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the 0.2 floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})") if d2 else ''
+           f"its top answer the right grandparent {np.mean([x[3] for x in d2]):.2f}, above the 0.2 floor {np.mean([x[2] for x in d2]):.2f} (median top score {float(np.median([x[4] for x in d2])):.2f})"
+           + (f" | ANSWERABLE true edits (the new parent's own fact read; kra63) {sum(x[0] for x in d2)}: two hops NEW {np.mean([x[3] for x in d2 if x[0]]) if any(x[0] for x in d2) else float('nan'):.2f}")) if d2 else ''
     fs_ = lambda L, j: f"{np.mean([t[j] for t in L]):.2f}" if L else 'n/a'
     spl_t = ' || ORDER SPLIT: ' + ' | '.join(f"{nm} (n {len(L)}): one hop NEW {fs_(L, 0)} / OLD {fs_(L, 1)}, two hops NEW {fs_(L, 2)} / OLD {fs_(L, 3)}" for nm, L in
                                              (('OLD READ FIRST (a true edit)', spl['of']), ('NEW READ FIRST, old restated later', spl['nf']), ('old not yet read', spl['no'])))
