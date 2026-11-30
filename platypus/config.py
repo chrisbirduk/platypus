@@ -849,6 +849,11 @@ class Config:
     inf_jmem_edit_delta=0           #   28 Nov kra62h: for EDITED subjects the edit override takes its two hops from the delta-rule memory (needs inf_jmem_delta), still grounded in the read premises
     inf_jmem_edit_evid=0            #   28 Nov kra62l READOUT: for moved facts, are the new and old sentences STORED (any wording) and RECORDED in the evidence record?
     inf_units_sticky=0              #   29 Nov kra62l MODEL CHANGE: a word once recorded as a fact's argument stays an entity (past the rarity limit inf_df)
+    inf_bytes_refresh=1500          #   1 Dec kra66-B (inf_units_mode='bytes', inference.bytenames): BYTE NAMES - the lexicon is relearned at a sleep once this many
+                                    #     sentences have been read since the last one (lower-cased, spaces removed); a name = a run of 1-3 rare units, a fact = a
+                                    #     clause's two rarest names with the 1-40 bytes between them as the relation; no capital letter, space or word rule
+    inf_bytes_common=300            #   1 Dec kra66-B: units found in the most sentences that never form a name
+    inf_bytes_iters=6               #   1 Dec kra66-B: hard-EM iterations of the lexicon
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed
                                     #     (edge units + an MDL lexicon), scored against the removed spaces and runs of capitalised words

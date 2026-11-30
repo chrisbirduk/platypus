@@ -16,7 +16,9 @@ def _inf_phrase(t): return t.split('{a} ')[1].split(' {b}')[0]
 def inf_probes(cfg):
     """the probe chains (cached): list of dicts {names:[A,B,C(,D)], rels:[phrase...], doms:[dX,dY(,dZ)], facts:[(dom, sentence)]}"""
     if _INF['probes'] is not None: return _INF['probes']
-    if _units_on(cfg):                                                          # cg20s: RULE-FREE: names and facts come from the learned lexicon
+    if _units_on(cfg) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes':   # 1 Dec kra66-B: byte names (inference.bytenames)
+        from platypus.inference.bytenames import by_install; by_install(); _UNITS['on']=True
+    elif _units_on(cfg):                                                        # cg20s: RULE-FREE: names and facts come from the learned lexicon
         _set_global('_INF_NAME',_UnitName()); _set_global('_INF_TRIP',_UnitTrip()); _UNITS['on']=True
     elif int(getattr(cfg,'inf_name_strict',0)):                                 # cg20i: a name never touches a letter or a non-ASCII byte (no 'Katar' out of 'Katariny')
         _set_global('_INF_NAME',_re_inf.compile(rb'(?<![A-Za-z\x80-\xff])[A-Z][a-z]{3,11}(?![A-Za-z\x80-\xff])'))

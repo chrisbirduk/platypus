@@ -20,7 +20,10 @@ def inf_store_add(model,cfg,X,dom,mask=None):
     """add windows X (rows of bytes, CPU-converted here) to the sentence store; mask (same shape as X[:,1:]): verified positions only"""
     _inf_sync(cfg,'store add, before ('+('closed loop' if mask is not None else 'real text')+')')
     S_=_inf_store(model)
-    if _units_on(cfg):
+    _byt_=_units_on(cfg) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes'   # 1 Dec kra66-B: BYTE NAMES (inference.bytenames) replace the word units
+    if _byt_:
+        from platypus.inference.bytenames import by_install; by_install(S_); _UNITS['on']=True
+    elif _units_on(cfg):
         if not isinstance(_INF_NAME,_UnitName): _set_global('_INF_NAME',_UnitName()); _set_global('_INF_TRIP',_UnitTrip()); _UNITS['on']=True   # (also after a checkpoint restore)
         _UNITS['lex']=S_.setdefault('lex',set())
         if str(getattr(cfg,'inf_units_mode','rank'))=='all':
@@ -63,6 +66,9 @@ def inf_store_add(model,cfg,X,dom,mask=None):
             ss_=ss_[1:] if not w2_[:1].isupper() else ss_                       #   ('Anrisul is a partner ' with its object cut off): never stored
             if ss_ and not _re_inf.search(rb'[.!?]["\')]?\s*$',ss_[-1]): ss_=ss_[:-1]
         cd_=[]
+        if _byt_:
+            from platypus.inference.bytenames import by_note
+            for s_ in ss_: by_note(s_)
         for s_ in ss_:
             ns_=_INF_NAME.findall(s_)
             if _RDR.get('on') and len(set(ns_))==1 and pv_ is not None and len(pv_)+len(s_)<300:   # MDL READER: a one-name sentence is stored with the
