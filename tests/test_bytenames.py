@@ -11,14 +11,14 @@ class Cfg: inf_bytes_refresh = 1500; inf_bytes_common = 300; inf_bytes_iters = 6
 def main():
     t0 = time.time(); rs = random.Random(0); sents = []
     if len(sys.argv) > 1:
-        docs = json.load(gzip.open(sys.argv[1]))[:400]
+        docs = json.load(gzip.open(sys.argv[1]))[:int(os.environ.get('BN_DOCS', 400))]
         for d in docs:
             for s in d['sents']: sents.append(' '.join(s).encode('latin-1', 'replace'))
-    syl = ['ka', 'to', 'mi', 'ra', 've', 'lo', 'du', 'sen', 'tar', 'bel', 'nor', 'qui']
-    names = list({(rs.choice(syl) + rs.choice(syl) + rs.choice(syl)).capitalize() for _ in range(300)})
+    syl = ['ka','to','mi','ra','ve','lo','du','sen','tar','bel','nor','qui','fa','zo','pel','dra','mon','ris','tev','gal','hun','cor','vin','sal','bri','ed','an','ul','or','is']
+    names = list({''.join(rs.choice(syl) for _ in range(rs.choice((2, 3)))).capitalize() for _ in range(int(os.environ.get('BN_NAMES', 150)))})
     fam = []
-    for i in range(1500):
-        a, b = rs.sample(names, 2); r = rs.choice(['is a child of', 'reports to', 'works with'])
+    for i in range(int(os.environ.get('BN_FAM', 400))):              # a SMALL share of what is read, as in a run (the rule world beside real text)
+        a, b = rs.sample(names, 2); r = rs.choice(['is a child of', 'is a grandchild of', 'is supervised by', 'is overseen by'])
         fam.append(f"{a} {r} {b}.".encode())
     for s in sents + fam: bn.by_note(s)
     bn.by_refresh(Cfg, 0, force=True)
