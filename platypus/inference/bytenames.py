@@ -230,13 +230,15 @@ def _ents_tok(s):
     separator between them that were read together 3+ times ('North Korea', 'World War II'); clause and token breaks are learned bytes."""
     SEP, IN, EB, TC, TP = _BY['SEP'], _BY['INNER'], _BY.get('EB') or set(), _BY.get('TCOM') or set(), _BY.get('TPAIR') or {}
     toks = _tokens(s, SEP, IN, EB); out = []; i = 0; n = len(toks)
+    df = _BY.get('df') or {}; mx = _BY.get('mx', 10 ** 9); st = _BY.get('sticky') or ()   # as the word reader: a name is RARE in the windows read
+    rare = lambda w: w.encode('latin-1') in st or (w not in TC and df.get(w.encode('latin-1'), 0) <= mx)   #   (inf_df), or once a fact's argument
     while i < n:
         a, b, _ = toks[i]; w = s[a:b]
-        if w in TC or b - a < 3: i += 1; continue
+        if b - a < 3 or not rare(w): i += 1; continue
         j = i + 1; last = w
         while j < n and j - i < 4:
             a2, b2, g2 = toks[j]; w2 = s[a2:b2]
-            if g2 == 'inner' and w2 not in TC and TP.get((last, w2), 0) >= 3: b = b2; last = w2; j += 1; continue
+            if g2 == 'inner' and rare(w2) and TP.get((last, w2), 0) >= 3: b = b2; last = w2; j += 1; continue
             break
         out.append((a, b)); i = j
     return out
@@ -345,11 +347,12 @@ class ByRel:
         return True if (1 <= len(r.strip()) <= 40 and not re.search(r'[.!?\n]', r)) else None
 
 
-def by_install(S_=None):
+def by_install(S_=None, cfg=None):
     """switch the memory path to byte names (idempotent)"""
     from platypus.common import _set_global
     if not _BY['on']:
         _set_global('_INF_NAME', ByName()); _set_global('_INF_TRIP', ByTrip())
         _set_global('_nm_isname', by_isname); _set_global('_NM_REL', ByRel()); _set_global('_NM_WORD', ByName())
         _BY['on'] = True
-    if S_ is not None: _BY['df'] = S_.setdefault('df', {})
+    if S_ is not None: _BY['df'] = S_.setdefault('df', {}); _BY['sticky'] = S_.get('sticky')
+    if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40))

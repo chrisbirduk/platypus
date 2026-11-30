@@ -22,7 +22,7 @@ def inf_store_add(model,cfg,X,dom,mask=None):
     S_=_inf_store(model)
     _byt_=_units_on(cfg) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes'   # 1 Dec kra66-B: BYTE NAMES (inference.bytenames) replace the word units
     if _byt_:
-        from platypus.inference.bytenames import by_install; by_install(S_); _UNITS['on']=True
+        from platypus.inference.bytenames import by_install; by_install(S_,cfg); _UNITS['on']=True
     elif _units_on(cfg):
         if not isinstance(_INF_NAME,_UnitName): _set_global('_INF_NAME',_UnitName()); _set_global('_INF_TRIP',_UnitTrip()); _UNITS['on']=True   # (also after a checkpoint restore)
         _UNITS['lex']=S_.setdefault('lex',set())
