@@ -143,7 +143,7 @@ def _nm_material(model, cfg, S_, nmax=None):
         if k in seen: continue
         seen.add(k); out.append(dict(key=k, A=c['A'], r='is connected to', ans=c['C'], d=c['d'], pfs=[w.format(A=c['A']) for w in _CONC_CF[:nw]], src=tuple(c.get('src', ()) or ())))
         if len(out) >= nmax // 2: break
-    fx = []; mins = int(getattr(cfg, 'inf_nm_min_seen', 2))
+    fx = []; mins = int(getattr(cfg, 'inf_nm_min_seen', 2)); asc_ = float(getattr(cfg, 'inf_nm_assoc', 0.0)); df_ = S_.get('df') or {}; nwin_ = float(sum((S_.get('resn') or {}).values())); nas_ = 0
     for (a, r), objs in S_.get('rel', {}).items():
         a = bytes(a); r = bytes(r).decode('latin-1', 'replace').strip()
         if not _nm_isname(a) or not _NM_REL.match(r): continue
@@ -157,10 +157,13 @@ def _nm_material(model, cfg, S_, nmax=None):
           for o, ix in objs.items():
             o = bytes(o)
             if _nm_isname(o) and ix and ix[-1] < len(it) and (best is None or ix[-1] > best[1]): best = (o, ix[-1], len(set(ix)))
+        if best is not None and best[2] >= mins and asc_ > 0:                # 1 Dec kra67 ASSOCIATION TEST (inf_nm_assoc): a fact is evidence only if its two names are
+            ea_ = df_.get(a, 0) * df_.get(bytes(best[0]), 0) / max(1.0, nwin_)   #   seen together far more often than their window counts predict by chance
+            if best[2] < asc_ * ea_: nas_ += 1; continue                       #   (kra66-B GPU: 'Australia'-'Company' pairs filled the name memory to its cap)
         if best is not None and best[2] >= mins: fx.append((best[2], best[1], a.decode('latin-1'), r, best[0].decode('latin-1'), it[best[1]]['d']))
     for n9, ix9, A, r, o, d in sorted(fx, reverse=True)[:max(0, nmax - len(out))]:   # MOST SEEN first, then newest (10 Nov, GPU: the newest
         out.append(dict(key=('fact', A, r, o), A=A, r=r, ans=o, d=d, pfs=[f"{A} {r} "], seen=n9, src=(ix9,)))   #   were prose co-occurrences seen once)
-    if nmax == int(getattr(cfg, 'inf_nm_max', 384)): model.__dict__['_nm_cand'] = (len(fx), sum(1 for x in fx if x[0] >= 3))
+    if nmax == int(getattr(cfg, 'inf_nm_max', 384)): model.__dict__['_nm_cand'] = (len(fx), sum(1 for x in fx if x[0] >= 3)); model.__dict__['_nm_assoc_cut'] = (nas_, nwin_)
     return out
 
 
@@ -361,7 +364,8 @@ def nm_sleep(model, cfg, S_, S_slot):
             pl9 = f"; planted probe subject and answer: facts {np.mean([e['A'] in pn9 and e['ans'] in pn9 for e in ents if e['key'][0] == 'fact'] or [np.nan]):.2f}, conclusions {np.mean([e['A'] in pn9 and e['ans'] in pn9 for e in ents if e['key'][0] == 'conclusion'] or [np.nan]):.2f} (readout)"
         except Exception: pl9 = ""
         cnt9 = (f"facts chosen by sightings (at least {int(getattr(cfg, 'inf_nm_min_seen', 2))}; {cd9[0]} candidates, {cd9[1]} seen 3+ times): sightings median "
-                f"{np.median(sn9) if sn9 else float('nan'):.0f}, min {min(sn9) if sn9 else 0}{pl9}; ")
+                f"{np.median(sn9) if sn9 else float('nan'):.0f}, min {min(sn9) if sn9 else 0}{pl9}"
+                + (f" | ASSOCIATION TEST (x{float(getattr(cfg, 'inf_nm_assoc', 0.0)):g} chance): {model.__dict__.get('_nm_assoc_cut', (0, 0))[0]} facts cut as chance co-occurrence over {model.__dict__.get('_nm_assoc_cut', (0, 0))[1]:.0f} windows" if float(getattr(cfg, 'inf_nm_assoc', 0.0)) > 0 else "") + "; ")
         print(f"  [NAME MEMORY | visit {int(model.__dict__.get('_visit', 0)) + 1}] {len(ents)} entries ({nf} recorded facts, {len(ents) - nf} conclusions); {cnt9}"
               f"keys re-read from the current weights; " + ("value: the answer bytes, boosted at the output (nothing fitted); " if lgt else
               f"values fitted {len(nfit)} ({nnew} new, {len(nfit) - nnew} refitted because they no longer produced their answer), kept {len(ents) - len(nfit)}; ")

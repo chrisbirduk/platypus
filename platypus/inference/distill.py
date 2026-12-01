@@ -1314,7 +1314,10 @@ def _rm_fit(rows, N, R, steps, seed, D=64, ortho=()):
     with torch.no_grad(): return F.normalize(E.detach(), dim=-1), P.detach()
 
 
-def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xself=True, ortho=True, derived=None, guards=True):
+_RM_OPT = {}
+
+
+def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xself=True, ortho=True, derived=None, guards=True, hubguard=None):
     """THE RELATIONAL MODULE'S MINER (11 Nov; used by _dw_relmod and tools/relmod_hard.py). pairs = {relation phrase: set of (a, b)}.
     The fixes from the failure analysis, each switchable for the comparison: MERGE - relation phrases whose objects agree on 80%+ of 3+
     shared subjects are one relation (a paraphrase split halves each one's facts and hides rules that cross the two phrasings);
@@ -1344,10 +1347,21 @@ def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xs
         while par[r] != r: r = par[r]
         return r
     if merge:
+        def _mt(r, r2):
+            sh = [a for a in sub0[r2] if a in sub0[r]]
+            return len(sh) >= 3 and sum(1 for a in sh if sub0[r][a] & sub0[r2][a]) >= 0.8 * len(sh)
+        hub = set()
+        if hubguard is None: hubguard = bool(_RM_OPT.get('hubguard'))
+        if hubguard:                                                           # 1 Dec kra67 HUB GUARD: a relation that 'matches' two relations which do
+            M_ = {r: [r2 for r2 in rels0 if r2 != r and _mt(r, r2) or r2 != r and _mt(r2, r)] for r in rels0}   #   not match each other is a generic connector
+            for r in rels0:                                                    #   (kra66-B GPU: '>' from 'B > C' chain rows matched both 'is a child of'
+                ms = M_[r]                                                     #   and 'is supervised by' and merged them into one class, so no rule was
+                if any(not (_mt(x, y) or _mt(y, x)) for i9, x in enumerate(ms) for y in ms[i9 + 1:]): hub.add(r)   #   found); hubs are never merged
+            out['hubs'] = sorted(hub)
         for i, r in enumerate(rels0):
             for r2 in rels0[i + 1:]:
-                sh = [a for a in sub0[r2] if a in sub0[r]]
-                if len(sh) >= 3 and sum(1 for a in sh if sub0[r][a] & sub0[r2][a]) >= 0.8 * len(sh) and find(r) != find(r2):
+                if r in hub or r2 in hub: continue
+                if _mt(r, r2) and find(r) != find(r2):
                     par[find(r2)] = find(r); out['merged'].append((r2, r))
     cls = {}; cla = {}
     for r in rels0: cls.setdefault(find(r), set()).update(pairs[r]); cla.setdefault(find(r), set()).update(allp[r])
@@ -1458,6 +1472,7 @@ def _dw_relmod(model, cfg, ents, held, vis):
             if e['key'][0] == 'fact' and 'chain' not in e: pairs.setdefault(str(e['r']).strip(), set()).add((e['A'], e['ans']))
         WR = model.__dict__.setdefault('_rm_written', {})                     # STEP 4 (inf_distill_relmod_write): facts written at earlier sleeps -
         for (r9, a9, c9) in WR: pairs.setdefault(r9, set()).add((a9, c9))      #   hops for later chains, never evidence (provenance)
+        _RM_OPT['hubguard'] = int(getattr(cfg, 'inf_rm_hubguard', 0))
         R = _rm_mine(pairs, steps, int(cfg.seed) * 100 + 917, hist=model.__dict__.setdefault('_rm_hist', {}), derived=set(WR))
         model.__dict__['_rm_rules'] = [tuple(str(x).strip() for x in t[:3]) for t in R['rules']]   # 17 Nov: for the composing writes (inf_kmc_compose_rule)
         rels = R['rels']; mg9 = model.__dict__.setdefault('_rm_merged', set())   # 12 Nov: the paraphrase merges, kept across sleeps (paraphrase alignment)
@@ -1538,6 +1553,7 @@ def _dw_relmod_real(model, cfg, S_, vis):
             if r not in top or a not in keep: continue
             for b in ob:
                 if b in keep and b != a and nf < 20000: pairs.setdefault(dec(r), set()).add((dec(a), dec(b))); nf += 1
+        _RM_OPT['hubguard'] = int(getattr(cfg, 'inf_rm_hubguard', 0))
         R = _rm_mine(pairs, min(800, int(getattr(cfg, 'inf_distill_relmod', 800))), int(cfg.seed) * 100 + 919, hist=model.__dict__.setdefault('_rm_hist_real', {}))
         model.__dict__['_rm_rules_real'] = [tuple(str(x).strip() for x in t[:3]) for t in R['rules']]
         G = _bench(cfg); t2e = G['_t2e']; gold = {(min(h, t), max(h, t)) for h, t, _, _ in G['rel']}
