@@ -1365,7 +1365,9 @@ def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xs
                     par[find(r2)] = find(r); out['merged'].append((r2, r))
     cls = {}; cla = {}
     for r in rels0: cls.setdefault(find(r), set()).update(pairs[r]); cla.setdefault(find(r), set()).update(allp[r])
-    rels = [r for _, r in sorted(((len(v), r) for r, v in cls.items() if len(v) >= 4), key=lambda x: (-x[0], x[1]))[:24]]
+    rk9 = sorted(((len(v), r) for r, v in cls.items() if len(v) >= 4), key=lambda x: (-x[0], x[1])); mr9 = int(_RM_OPT.get('maxrel') or 24)   # 1 Dec kra67b: inf_rm_maxrel
+    rels = [r for _, r in rk9[:mr9]]
+    if _RM_OPT.get('relreadout'): out['relcut'] = (len(rk9), mr9, [(r, n) for n, r in rk9[mr9:mr9 + 8]], [(r, n) for n, r in rk9[:mr9] if n <= 30][:8])
     out['rels'] = rels
     if len(rels) < 2: return out
     sub = {r: {} for r in rels}; obj = {r: {} for r in rels}; suba = {r: {} for r in rels}
@@ -1473,6 +1475,7 @@ def _dw_relmod(model, cfg, ents, held, vis):
         WR = model.__dict__.setdefault('_rm_written', {})                     # STEP 4 (inf_distill_relmod_write): facts written at earlier sleeps -
         for (r9, a9, c9) in WR: pairs.setdefault(r9, set()).add((a9, c9))      #   hops for later chains, never evidence (provenance)
         _RM_OPT['hubguard'] = int(getattr(cfg, 'inf_rm_hubguard', 0))
+        _RM_OPT['maxrel'] = int(getattr(cfg, 'inf_rm_maxrel', 24)); _RM_OPT['relreadout'] = 1
         R = _rm_mine(pairs, steps, int(cfg.seed) * 100 + 917, hist=model.__dict__.setdefault('_rm_hist', {}), derived=set(WR))
         model.__dict__['_rm_rules'] = [tuple(str(x).strip() for x in t[:3]) for t in R['rules']]   # 17 Nov: for the composing writes (inf_kmc_compose_rule)
         rels = R['rels']; mg9 = model.__dict__.setdefault('_rm_merged', set())   # 12 Nov: the paraphrase merges, kept across sleeps (paraphrase alignment)
@@ -1515,6 +1518,7 @@ def _dw_relmod(model, cfg, ents, held, vis):
                 WR[(r9, a9, c9)] = dict(d=emA[a9]['d'], src=tuple(emA[a9].get('src') or ()), vis=vis); nw9 += 1
         print(f"  [RELATIONAL MODULE | visit {vis + 1}] {R['N']} names, {len(rels)} relations, {R['nfacts']} facts read by the store's reader"
               + (f" (paraphrases merged: {'; '.join(f'{a} = {b}' for a, b in R['merged'][:4])})" if R['merged'] else "")
+              + (f" [RELATIONS KEPT {min(R['relcut'][0], R['relcut'][1])} of {R['relcut'][0]} with 4+ facts (cap {R['relcut'][1]}); small kept {R['relcut'][3]}; first cut {R['relcut'][2]}]" if R.get('relcut') else "")
               + f"; codes 64-d, {steps} steps, one-hop on its facts {R['one']:.2f} || RULES ({R['npairs']} ordered pairs; {R['cand']} beat 3 shuffled-fact nulls on the "
               f"subjects' codes [{R['cand_alt']} over the whole matrix], kept if the chain also predicts >= 0.5 of 3+ recorded composite facts, Wilson 95% lower bound >= 0.5): {len(R['rules'])} found, {nf} FALSE"
               + (f" | true rules NOT found: {'; '.join(f'{a} o {b} -> {c}' for a, b, c in miss)}" if miss else "") + " | "
@@ -1554,6 +1558,7 @@ def _dw_relmod_real(model, cfg, S_, vis):
             for b in ob:
                 if b in keep and b != a and nf < 20000: pairs.setdefault(dec(r), set()).add((dec(a), dec(b))); nf += 1
         _RM_OPT['hubguard'] = int(getattr(cfg, 'inf_rm_hubguard', 0))
+        _RM_OPT['maxrel'] = int(getattr(cfg, 'inf_rm_maxrel', 24)); _RM_OPT['relreadout'] = 1
         R = _rm_mine(pairs, min(800, int(getattr(cfg, 'inf_distill_relmod', 800))), int(cfg.seed) * 100 + 919, hist=model.__dict__.setdefault('_rm_hist_real', {}))
         model.__dict__['_rm_rules_real'] = [tuple(str(x).strip() for x in t[:3]) for t in R['rules']]
         G = _bench(cfg); t2e = G['_t2e']; gold = {(min(h, t), max(h, t)) for h, t, _, _ in G['rel']}
@@ -1569,6 +1574,7 @@ def _dw_relmod_real(model, cfg, S_, vis):
         g1 = [isgold(a, c) for a, r, c in pr]; g1 = [x for x in g1 if x is not None]; g2 = [isgold(a, c) for a, r, c in wr]; g2 = [x for x in g2 if x is not None]
         print(f"  [RELATIONAL MODULE, REAL TEXT | visit {vis + 1}] {len(RC)} fast-channel record keys; mined {R['nfacts']} facts, {R['N']} fillers, {len(R['rels'])} frames"
               + (f" (paraphrases merged: {'; '.join(f'{a} = {b}' for a, b in R['merged'][:4])})" if R['merged'] else "")
+              + (f" [RELATIONS KEPT {min(R['relcut'][0], R['relcut'][1])} of {R['relcut'][0]} with 4+ facts (cap {R['relcut'][1]}); small kept {R['relcut'][3]}; first cut {R['relcut'][2]}]" if R.get('relcut') else "")
               + f" | RULES {len(R['rules'])} ({R['cand']} beat the null): " + (" | ".join(f"'{t[0]}' o '{t[1]}' -> '{t[2]}' predicts {t[6]:.2f} of {t[7]}" for t in R['rules'][:6]) or "none")
               + f" || PROPOSALS {len(pr)}, on benchmark entities {len(g1)}, GOLD {np.mean(g1) if g1 else float('nan'):.2f} | would be written {len(wr)}, on benchmark entities {len(g2)}, "
               f"GOLD {np.mean(g2) if g2 else float('nan'):.2f} (nothing written) | {time.time() - t0:.0f}s", flush=True)

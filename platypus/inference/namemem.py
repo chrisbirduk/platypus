@@ -27,6 +27,7 @@ READ, at every byte: SUBJECT REGISTER = the latest name-like word ending before 
 READOUT each sleep: held-out recall with the memory off and on (conclusions in the standard held-out wordings; facts in a new frame
   and with a paraphrased relation), and MISFIRES: firing rate and BPC change on text that names stored subjects without asking about them,
   and on ordinary text."""
+import collections
 import re
 import time
 import numpy as np
@@ -164,6 +165,28 @@ def _nm_material(model, cfg, S_, nmax=None):
     for n9, ix9, A, r, o, d in sorted(fx, reverse=True)[:max(0, nmax - len(out))]:   # MOST SEEN first, then newest (10 Nov, GPU: the newest
         out.append(dict(key=('fact', A, r, o), A=A, r=r, ans=o, d=d, pfs=[f"{A} {r} "], seen=n9, src=(ix9,)))   #   were prose co-occurrences seen once)
     if nmax == int(getattr(cfg, 'inf_nm_max', 384)): model.__dict__['_nm_cand'] = (len(fx), sum(1 for x in fx if x[0] >= 3)); model.__dict__['_nm_assoc_cut'] = (nas_, nwin_)
+    if nmax == int(getattr(cfg, 'inf_nm_max', 384)) and int(getattr(cfg, 'inf_nm_trace', 0)):   # 1 Dec kra67b READOUT: where a planted probe fact drops out of the name memory
+        try:
+            from platypus.inference.probes import inf_probes
+            pp_ = {(q_['names'][i_], q_['names'][i_ + 1]) for q_ in inf_probes(cfg) for i_ in range(len(q_['names']) - 1)}
+            ps_ = {a_.encode('latin-1') for a_, _ in pp_}; byA_ = {}
+            for (a, r), objs in S_.get('rel', {}).items():
+                if bytes(a) in ps_: byA_.setdefault(bytes(a), []).append((r, objs))
+            kept_ = {(e['A'], e['ans']) for e in out if e['key'][0] == 'fact'}; tr_ = collections.Counter(); sg_ = []; cut9 = sorted(fx, reverse=True)[max(0, nmax - len(out)) - 1][0] if len(fx) > max(0, nmax - len(out)) > 0 else 0
+            for A, B in pp_:
+                hit_ = [(bytes(r).decode('latin-1', 'replace').strip(), objs[B.encode('latin-1')]) for r, objs in byA_.get(A.encode('latin-1'), []) if B.encode('latin-1') in objs]
+                if not hit_: tr_['not recorded as A r B'] += 1; continue
+                r, ix = max(hit_, key=lambda t: len(set(t[1]))); n_ = len(set(x for x in ix if x < len(it))); sg_.append(n_)
+                if (A, B) in kept_: tr_['KEPT'] += 1
+                elif not _nm_isname(A.encode('latin-1')) or not _nm_isname(B.encode('latin-1')): tr_['a name rejected'] += 1
+                elif not _NM_REL.match(r): tr_['relation rejected'] += 1
+                elif n_ < mins: tr_[f'seen < {mins}'] += 1
+                elif asc_ > 0 and n_ < asc_ * df_.get(A.encode('latin-1'), 0) * df_.get(B.encode('latin-1'), 0) / max(1.0, nwin_): tr_['cut by association'] += 1
+                elif cut9 and n_ < cut9: tr_[f'outranked (cap needs {cut9}+ sightings)'] += 1
+                else: tr_['another object or relation chosen'] += 1
+            model.__dict__['_nm_trace'] = f" | PROBE TRACE ({len(pp_)} planted pairs): " + ', '.join(f"{k} {v}" for k, v in tr_.most_common()) + (f"; their sightings median {np.median(sg_):.0f}" if sg_ else "")
+        except Exception as e9:
+            model.__dict__['_nm_trace'] = f" | PROBE TRACE unavailable ({type(e9).__name__}: {e9})"[:160]
     return out
 
 
@@ -365,7 +388,7 @@ def nm_sleep(model, cfg, S_, S_slot):
         except Exception: pl9 = ""
         cnt9 = (f"facts chosen by sightings (at least {int(getattr(cfg, 'inf_nm_min_seen', 2))}; {cd9[0]} candidates, {cd9[1]} seen 3+ times): sightings median "
                 f"{np.median(sn9) if sn9 else float('nan'):.0f}, min {min(sn9) if sn9 else 0}{pl9}"
-                + (f" | ASSOCIATION TEST (x{float(getattr(cfg, 'inf_nm_assoc', 0.0)):g} chance): {model.__dict__.get('_nm_assoc_cut', (0, 0))[0]} facts cut as chance co-occurrence over {model.__dict__.get('_nm_assoc_cut', (0, 0))[1]:.0f} windows" if float(getattr(cfg, 'inf_nm_assoc', 0.0)) > 0 else "") + "; ")
+                + (f" | ASSOCIATION TEST (x{float(getattr(cfg, 'inf_nm_assoc', 0.0)):g} chance): {model.__dict__.get('_nm_assoc_cut', (0, 0))[0]} facts cut as chance co-occurrence over {model.__dict__.get('_nm_assoc_cut', (0, 0))[1]:.0f} windows" if float(getattr(cfg, 'inf_nm_assoc', 0.0)) > 0 else "") + str(model.__dict__.pop('_nm_trace', '')) + "; ")
         print(f"  [NAME MEMORY | visit {int(model.__dict__.get('_visit', 0)) + 1}] {len(ents)} entries ({nf} recorded facts, {len(ents) - nf} conclusions); {cnt9}"
               f"keys re-read from the current weights; " + ("value: the answer bytes, boosted at the output (nothing fitted); " if lgt else
               f"values fitted {len(nfit)} ({nnew} new, {len(nfit) - nnew} refitted because they no longer produced their answer), kept {len(ents) - len(nfit)}; ")

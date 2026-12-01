@@ -515,6 +515,7 @@ class Config:
     inf_nm_selfc=1.0                #   name memory: self-contrast weight when fitting values
     inf_nm_min_seen=2               #   name memory: a recorded fact must have been seen in at least this many sentences (most seen first)
     inf_nm_assoc=0.0                #   1 Dec kra67: >0 = a name-memory / question-pool fact must be seen together >= this x the chance count df(A) df(B) / windows read
+    inf_nm_trace=0                  #   1 Dec kra67b READOUT: where each planted probe fact drops out of the name memory (not recorded / name or relation rejected / too few sightings / association / outranked at the cap)
     inf_nm_min_entries=32           #   name memory: stays off until it holds this many facts (its slot gate needs material)
     inf_nm_value='hidden'           #   name memory: 'hidden' (default) = a fitted change to the edited layer's output; 'logit' = the stored answer
                                     #   byte raised to beat the best other byte by inf_nm_margin nats, nothing fitted (local full run, 10 Nov: recall
@@ -561,6 +562,7 @@ class Config:
     inf_distill_opalg=0             # 11 Nov READOUT: OPERATOR ALGEBRA on the rule world - relation operators on the trunk's name codes compose? discover the rules (vs a shuffled null)?
     inf_distill_relmod=0            # 11 Nov READOUT (step 3): RELATIONAL MODULE - N training steps of free name codes + relation operators on the reader's facts; rules vs a shuffled null, proposed composite facts scored (nothing written)
     inf_rm_hubguard=0               # 1 Dec kra67: the relational module never merges a HUB relation (one that matches two relations that do not match each other; kra66-B GPU merged child-of and supervised-by into '>')
+    inf_rm_maxrel=24                # 1 Dec kra67b: the relational module keeps this many relations (largest first; kra66-B / kra67a GPU hit 24 with byte names and learned no rules)
     inf_distill_relmod_write=0      # 11 Nov STEP 4 (ONE MODEL CHANGE): 1 = the relational module's written facts (rule verified 0.9+, stored premises) join the question pool; a fifth held back
     inf_reader_chunk=0              # 11 Nov FAST SEQUENCE CHANNEL READER: 1 = online counts of the text read; frames = common word sequences, fillers = what varies;
                                     #   (filler, frame, filler) records into a SEPARATE evidence record S_['relc'] (readouts: [READER vs GOLD], relational module on real text)
