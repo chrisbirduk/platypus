@@ -78,8 +78,11 @@ def by_refresh(cfg, vis, force=False):
         for x, y in zip(b, b[1:]):
             for i in range(x, y): occ[s[i]] += 1; edg[s[i]] += (i == x or i == y - 1)
     tot_ = max(1, sum(occ.values()))                                           #   (a byte of 0.4%+ of the text at a unit edge 75%+ of the time;
-    SEP = {c for c, n_ in occ.items() if n_ >= max(50, 0.004 * tot_) and edg[c] / n_ >= float(getattr(cfg, 'inf_bytes_sep', 0.75))}   #   letters sit at edges 25-45%)
-    INNER = max(SEP, key=lambda c: occ[c]) if SEP else None
+    SEP0 = _BY.get('SEP') or set(); kp_ = float(getattr(cfg, 'inf_bytes_sep_keep', 0.6))   # HYSTERESIS (1 Dec): a separator learned before stays one while
+    SEP = {c for c, n_ in occ.items() if n_ >= max(50, 0.004 * tot_) and edg[c] / n_ >= (kp_ if c in SEP0 else float(getattr(cfg, 'inf_bytes_sep', 0.75)))}   #   its edge
+    _BY['erate'] = {c: round(edg[c] / occ[c], 2) for c, _ in occ.most_common(6)}   #   rate stays above inf_bytes_sep_keep (a lexicon of phrases on LaTeX-heavy text
+    INNER = max(SEP, key=lambda c: occ[c]) if SEP else None                    #   once took the space out: kra66-B safety run, visit 3); edge rates printed
+    if _BY.get('INNER') in SEP: INNER = _BY['INNER']                           #   the byte inside names stays the same while it is still a separator
     PAIR = collections.Counter()                                               # NAME PAIRS: two units read either side of one inner separator
     if INNER is not None:                                                      #   ('North' ' ' 'Korea'), counted to decide when a name spans it
         for s in T:
@@ -127,7 +130,7 @@ def by_refresh(cfg, vis, force=False):
         if t_ is not None and (t_.group(1), t_.group(2), t_.group(3)) == (mm.group(1), mm.group(2), mm.group(3)): ok_ += 1
         elif len(bad_) < 4: bad_.append((o.decode('latin-1'), tuple(x.decode('latin-1') for x in (t_.group(1), t_.group(2), t_.group(3))) if t_ else None))
     print(f"  [BYTE NAMES | visit {vis + 1}] lexicon {len(lex)} units learned on {len(T)} sentences read ({'raw bytes' if _BY['raw'] else 'lower-cased, spaces removed'}; refresh {_BY['nref']}) | "
-          f"learned separators {sorted(repr(c) for c in SEP)}, inside names {INNER!r}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
+          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
 

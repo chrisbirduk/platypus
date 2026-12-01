@@ -75,6 +75,9 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         if _byt_:
             from platypus.inference.bytenames import by_note
             for s_ in ss_: by_note(s_)
+            from platypus.inference.bytenames import _BY as _BY_, by_refresh   # COLD START (1 Dec): the first lexicon is learned during the first reading,
+            if _BY_['C'] is None and len(_BY_['res'])>=int(getattr(cfg,'inf_bytes_first',1000)):   #   once enough sentences are held (before: only at the
+                by_refresh(cfg,int(model.__dict__.get('_visit',0)),force=True)   #   first sleep, so nothing read on visit 1 was stored)
         for s_ in ss_:
             ns_=_INF_NAME.findall(s_)
             if _RDR.get('on') and len(set(ns_))==1 and pv_ is not None and len(pv_)+len(s_)<300:   # MDL READER: a one-name sentence is stored with the
