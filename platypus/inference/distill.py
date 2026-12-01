@@ -1365,7 +1365,7 @@ def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xs
                     par[find(r2)] = find(r); out['merged'].append((r2, r))
     cls = {}; cla = {}
     for r in rels0: cls.setdefault(find(r), set()).update(pairs[r]); cla.setdefault(find(r), set()).update(allp[r])
-    rk9 = sorted(((len(v), r) for r, v in cls.items() if len(v) >= 4), key=lambda x: (-x[0], x[1])); mr9 = int(_RM_OPT.get('maxrel') or 24)   # 1 Dec kra67b: inf_rm_maxrel
+    rk9 = sorted(((len(v), r) for r, v in cls.items() if len(v) >= 4 and not (int(_RM_OPT.get('hubguard') or 0) >= 2 and r in out.get('hubs', ()))), key=lambda x: (-x[0], x[1])); mr9 = int(_RM_OPT.get('maxrel') or 24)   # 1 Dec kra67b: inf_rm_maxrel; kra67c: inf_rm_hubguard 2 drops hub relations ('>' from 'B > C' rows was the nearest target of every composite product, so no rule passed the check)
     rels = [r for _, r in rk9[:mr9]]
     if _RM_OPT.get('relreadout'): out['relcut'] = (len(rk9), mr9, [(r, n) for n, r in rk9[mr9:mr9 + 8]], [(r, n) for n, r in rk9[:mr9] if n <= 30][:8])
     out['rels'] = rels
