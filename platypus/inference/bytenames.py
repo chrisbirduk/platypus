@@ -106,6 +106,11 @@ def by_refresh(cfg, vis, force=False):
             for (a1, b1, g1), (a2, b2, g2) in zip(toks, toks[1:]):
                 if g2 == 'inner': TPAIR[(s[a1:b1], s[a2:b2])] += 1
         TCOM = {w for w, _ in TOKC.most_common(int(getattr(cfg, 'inf_bytes_common', 300)))} | {w for w, c in TOKC.items() if c > thr}
+        df_ = _BY.get('df')                                                    # window counts: read before the first lexicon they were not
+        if df_ is not None:                                                    #   counted, so each token's count is at least its sentence count
+            for w, c in TOKC.items():                                          #   in the reservoir
+                k_ = w.encode('latin-1')
+                if df_.get(k_, 0) < c: df_[k_] = c
     else: TCOM = set()
     _BY.update(C=C, unk=unk, common=common, n_ref=_BY['n_add'], FR=FR, thr=thr, SEP=SEP, INNER=INNER, PAIR=PAIR, EB=EB, TCOM=TCOM, TPAIR=TPAIR); _BY['cache'].clear(); _BY['nref'] += 1
     ex = []; ne = 0; nm = 0
@@ -223,6 +228,13 @@ def _tokens(s, SEP, IN, EB):
         while j < n and s[j] not in SEP and s[j] not in EB: j += 1
         out.append((i, j, gap if out else 'break')); gap = 'break'; i = j
     return out
+
+
+def by_alltokens(o):
+    """every token of a window (learned separators and edge bytes), for the window counts the rarity limit reads - as the word reader counts
+    every word, not only names (kra66-B local: counting names only left common words 'rare' and wrote 885 junk conclusions)"""
+    if _BY.get('INNER') is None or not _BY.get('raw', True): return ByName().findall(o)
+    s = bytes(o).decode('latin-1'); return [s[a:b].encode('latin-1') for a, b, _ in _tokens(s, _BY['SEP'], _BY['INNER'], _BY.get('EB') or set()) if b - a >= 3]
 
 
 def _ents_tok(s):

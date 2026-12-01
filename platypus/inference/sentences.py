@@ -56,7 +56,11 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         else:
             j0_=np.random.randint(S_['resn'][int(dom)])
             if j0_<64: rv_[j0_]=w_
-        for n_ in set((_UWORD.findall(w_) if _UNITS.get('all') else _INF_NAME.findall(w_))): S_['df'][n_]=S_['df'].get(n_,0)+1
+        if _byt_:                                                               # 1 Dec kra66-B: every token counts (as every word does below)
+            from platypus.inference.bytenames import by_alltokens
+            for n_ in set(by_alltokens(w_)): S_['df'][n_]=S_['df'].get(n_,0)+1
+        else:
+            for n_ in set((_UWORD.findall(w_) if _UNITS.get('all') else _INF_NAME.findall(w_))): S_['df'][n_]=S_['df'].get(n_,0)+1
         if S_.get('strict'): S_['lw'].update(_re_inf.findall(rb'(?<![A-Za-z])[a-z]{4,12}(?![A-Za-z])',w_))   # lower-case words seen (a capitalised common word is not a name)
         w2_=_re_inf.sub(rb'^[A-Za-z]*',b'',w_[1:] if mask is not None else w_)   # a word cut by the window start is not a name
         w2_=_re_inf.sub(rb'[A-Za-z]*$',b'',w2_)                                       #   nor one cut by the window end
