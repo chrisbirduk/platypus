@@ -11,8 +11,10 @@ The memory path (sentence store, evidence record, name memory, JEPA / delta memo
     arguments, the bytes between them (1-40, stripped) the relation - no word list, no capital letter, no space rule;
   - before the first lexicon (the first sleep) no name is found, so nothing is stored.
 Replaces, through _set_global, the store's _INF_NAME / _INF_TRIP and the name memory's _nm_isname / _NM_REL / _NM_WORD. Still word-based
-(not switched here): the JEPA dream-pair selection (inference.mixing), the JEPA readouts (inference.jepa), self-taught questions and the
-merged memory - they keep their own capital-letter heuristics.
+(not switched here): the JEPA dream-pair selection (inference.mixing), the JEPA readouts (inference.jepa), self-taught questions, the
+merged memory and the fast store's bank keys (inference.store, word events) - they keep their own word or capital-letter heuristics; the
+store's window-edge rule (a word cut by the window start or end) also stays. The word-level layer's inference settings (graph linking,
+fact bridges, conclusion refresh) stay on: only the reader changes.
 """
 import re
 import time

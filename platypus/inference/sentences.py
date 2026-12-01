@@ -23,6 +23,8 @@ def inf_store_add(model,cfg,X,dom,mask=None):
     _byt_=_units_on(cfg) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes'   # 1 Dec kra66-B: BYTE NAMES (inference.bytenames) replace the word units
     if _byt_:
         from platypus.inference.bytenames import by_install; by_install(S_,cfg); _UNITS['on']=True
+        _UNITS.update(all=True,df=S_['df'],mx=int(cfg.inf_df),rdem=bool(int(getattr(cfg,'inf_relword_demote',0))),slotc=S_.setdefault('slotc',{}))   # the word-level layer's
+        if int(getattr(cfg,'inf_units_sticky',0)): _UNITS['sticky']=S_.setdefault('sticky',set())   #   inference settings stay on (graph linking, fact bridges) - only the reader changes
     elif _units_on(cfg):
         if not isinstance(_INF_NAME,_UnitName): _set_global('_INF_NAME',_UnitName()); _set_global('_INF_TRIP',_UnitTrip()); _UNITS['on']=True   # (also after a checkpoint restore)
         _UNITS['lex']=S_.setdefault('lex',set())
