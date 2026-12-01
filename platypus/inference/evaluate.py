@@ -44,6 +44,13 @@ def inf_eval(model,cfg,S_,tag):
         try:
             r_=_inf_eval1(model,cfg,S_,tag+" | WITH THE FAST STORE"); d_=_INFM['dbg']; _inf_sync(cfg,'eval with the store')
             print(f"  [inference eval | fast store use] {d_[1]}/{d_[0]} probe positions store-keyed, mean max |logit correction| there {d_[2]/max(1,d_[1]):.3f} | names in the store {len(_INFM.get('names',{}))}",flush=True)
+            try:                                                                # 1 Dec readout: which names hold the banks (byte names vs word names)
+                nmd_=_INFM.get('names',{}); pn_=set(x_.encode('latin-1') for q_ in inf_probes(cfg) for x_ in q_['names']); df_=S_.get('df') or {}
+                Mn_=_INFM['M'].norm(dim=-1)
+                ex_=sorted(nmd_,key=lambda n_: -df_.get(n_,0))[:8]
+                print(f"  [inference eval | fast store names] probe names in the store {len(pn_&set(nmd_))}/{len(pn_)} | lower-case names {sum(1 for n_ in nmd_ if n_[:1].islower())}/{len(nmd_)} | "
+                      f"commonest store names (window count) {[(n_.decode('latin-1','replace'),df_.get(n_,0)) for n_ in ex_]} | mean |M| row norm, whole store {float(Mn_.mean()):.4f}",flush=True)
+            except Exception as e8_: print(f"  [inference eval | fast store names] unavailable ({type(e8_).__name__}: {e8_})"[:200],flush=True)
             if int(getattr(cfg,'inf_cue_repair',0)):
                 try: _cue_readout(model,cfg,S_)
                 except Exception as e9_: _fail('inference.evaluate:48'); print(f"  [inference CUE REPAIR] readout unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)

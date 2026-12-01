@@ -1734,6 +1734,31 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
     print(f"  [RULE WORLD, THE TRUNK'S OWN CHAIN | visit {vis + 1}] greedy answer to 'A <composite relation> ' (store and memory off), parsed 'B > C': PLANTED (taught by reading) "
           f"{f(pl)} || HELD BACK, NEVER PLANTED, NEVER WRITTEN BY ROUTE J {f(rn)} || PURE FAMILIES, NEVER WRITTEN {f(rp)}", flush=True)
     if rp: print("      PURE FAMILIES, e.g. " + " | ".join(x[6] for x in rp[:4]), flush=True)
+    if int(getattr(cfg, 'inf_edit_consol', 0)):                               # 29 Nov kra65 READOUT: EDIT CONSOLIDATION - the TRUNK ALONE (store and memory off) on the
+        try:                                                                   #   composite of each TRUE edit (old fact read first, the new one since), greedy 'A <composite
+            import zlib                                                        #   relation> ' parsed 'B > C': NEW vs STALE, by whether the override's NEW conclusion is
+            MV9 = W.get('moves') or {}; vo9 = {int(k_): i_ for i_, k_ in enumerate((model.__dict__.get('_t2s') or {}).keys())}   #   taught (in the written pool, not held
+            OV9 = model.__dict__.get('_jw_override') or {}; WRm9 = model.__dict__.get('_rm_written') or {}; wc9 = float(getattr(cfg, 'inf_distill_relmod_write_ctl', 0.0))   #   back), held back (its control), or not written
+            grp = {'taught': [], 'held back': [], 'no override answer': []}; was9 = model.training; model.eval()
+            try:
+                for l9, mv9 in MV9.items():
+                    if not (seen and int(mv9['d']) in seen and int(mv9['d2']) in seen and vo9.get(int(mv9['d']), -1) < vo9.get(int(mv9['d2']), -1)): continue
+                    r2 = 'grand' if mv9['kind'] == 'parent' else 'skip'; rr9 = rw.get(r2); cn9, co9 = mv9.get('C_new'), mv9.get('C_old')
+                    if not rr9 or not cn9: continue
+                    ov9 = OV9.get((rr9, l9))
+                    if ov9 is None: g9 = 'no override answer'
+                    else:
+                        hk9 = (repr((rr9, ov9)) if int(getattr(cfg, 'inf_distill_relmod_ctl_tail', 0)) else repr(('fact', l9, rr9, ov9))) + '|w'
+                        held9 = wc9 > 0 and zlib.crc32(hk9.encode()) % 1000 < wc9 * 1000
+                        g9 = 'held back' if held9 or (rr9, l9, ov9) not in WRm9 else 'taught'
+                    gg = _dw_greedy(model, f"{l9} {rr9} ".encode('latin-1', 'replace'), int(S_slot(mv9['d2'])), 40); pt9 = [x.strip(' .') for x in gg.split('.')[0].split('>')]
+                    c9 = pt9[-1] if pt9 else ''; grp[g9].append((c9 == cn9, c9 == co9))
+            finally: model.train(was9)
+            fq = lambda L: f"n {len(L)}: NEW {np.mean([x[0] for x in L]):.2f}, STALE {np.mean([x[1] for x in L]):.2f}" if L else "n 0"
+            print(f"  [EDIT CONSOLIDATION, THE TRUNK ALONE | visit {vis + 1}] true edits (old fact read first), greedy 'A <composite relation> ' with store and memory off "
+                  f"(kra65): the override's NEW conclusion TAUGHT {fq(grp['taught'])} || HELD BACK (its control) {fq(grp['held back'])} || NO OVERRIDE ANSWER (not yet "
+                  f"answerable) {fq(grp['no override answer'])}", flush=True)
+        except Exception as e9: print(f"  [EDIT CONSOLIDATION, THE TRUNK ALONE | visit {vis + 1}] unavailable ({type(e9).__name__}: {str(e9)[:160]})", flush=True)
     if int(getattr(cfg, 'inf_rule_steps', 0)):                                # 23 Nov kra45 STEP BY STEP ANSWERING on the rule world (the combined design: ROUTE J PLANS,
         try:                                                                   #   THE TRUNK ANSWERS EACH STEP, THE GATE CHECKS): a composite question 'A r3 ?' is answered
             from platypus.inference.realchain import _greedy_batch            #   with the relational module's LEARNED rule r3 = r1 o r2 (no rule given), hop 1 'A r1 ' by

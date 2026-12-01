@@ -20,7 +20,12 @@ def inf_store_add(model,cfg,X,dom,mask=None):
     """add windows X (rows of bytes, CPU-converted here) to the sentence store; mask (same shape as X[:,1:]): verified positions only"""
     _inf_sync(cfg,'store add, before ('+('closed loop' if mask is not None else 'real text')+')')
     S_=_inf_store(model)
-    if _units_on(cfg):
+    _byt_=_units_on(cfg) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes'   # 1 Dec kra66-B: BYTE NAMES (inference.bytenames) replace the word units
+    if _byt_:
+        from platypus.inference.bytenames import by_install; by_install(S_,cfg); _UNITS['on']=True
+        _UNITS.update(all=True,df=S_['df'],mx=int(cfg.inf_df),rdem=bool(int(getattr(cfg,'inf_relword_demote',0))),slotc=S_.setdefault('slotc',{}))   # the word-level layer's
+        if int(getattr(cfg,'inf_units_sticky',0)): _UNITS['sticky']=S_.setdefault('sticky',set())   #   inference settings stay on (graph linking, fact bridges) - only the reader changes
+    elif _units_on(cfg):
         if not isinstance(_INF_NAME,_UnitName): _set_global('_INF_NAME',_UnitName()); _set_global('_INF_TRIP',_UnitTrip()); _UNITS['on']=True   # (also after a checkpoint restore)
         _UNITS['lex']=S_.setdefault('lex',set())
         if str(getattr(cfg,'inf_units_mode','rank'))=='all':
@@ -53,7 +58,11 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         else:
             j0_=np.random.randint(S_['resn'][int(dom)])
             if j0_<64: rv_[j0_]=w_
-        for n_ in set((_UWORD.findall(w_) if _UNITS.get('all') else _INF_NAME.findall(w_))): S_['df'][n_]=S_['df'].get(n_,0)+1
+        if _byt_:                                                               # 1 Dec kra66-B: every token counts (as every word does below)
+            from platypus.inference.bytenames import by_alltokens
+            for n_ in set(by_alltokens(w_)): S_['df'][n_]=S_['df'].get(n_,0)+1
+        else:
+            for n_ in set((_UWORD.findall(w_) if _UNITS.get('all') else _INF_NAME.findall(w_))): S_['df'][n_]=S_['df'].get(n_,0)+1
         if S_.get('strict'): S_['lw'].update(_re_inf.findall(rb'(?<![A-Za-z])[a-z]{4,12}(?![A-Za-z])',w_))   # lower-case words seen (a capitalised common word is not a name)
         w2_=_re_inf.sub(rb'^[A-Za-z]*',b'',w_[1:] if mask is not None else w_)   # a word cut by the window start is not a name
         w2_=_re_inf.sub(rb'[A-Za-z]*$',b'',w2_)                                       #   nor one cut by the window end
@@ -63,6 +72,12 @@ def inf_store_add(model,cfg,X,dom,mask=None):
             ss_=ss_[1:] if not w2_[:1].isupper() else ss_                       #   ('Anrisul is a partner ' with its object cut off): never stored
             if ss_ and not _re_inf.search(rb'[.!?]["\')]?\s*$',ss_[-1]): ss_=ss_[:-1]
         cd_=[]
+        if _byt_:
+            from platypus.inference.bytenames import by_note
+            for s_ in ss_: by_note(s_)
+            from platypus.inference.bytenames import _BY as _BY_, by_refresh   # COLD START (1 Dec): the first lexicon is learned during the first reading,
+            if _BY_['C'] is None and len(_BY_['res'])>=int(getattr(cfg,'inf_bytes_first',1000)):   #   once enough sentences are held (before: only at the
+                by_refresh(cfg,int(model.__dict__.get('_visit',0)),force=True)   #   first sleep, so nothing read on visit 1 was stored)
         for s_ in ss_:
             ns_=_INF_NAME.findall(s_)
             if _RDR.get('on') and len(set(ns_))==1 and pv_ is not None and len(pv_)+len(s_)<300:   # MDL READER: a one-name sentence is stored with the

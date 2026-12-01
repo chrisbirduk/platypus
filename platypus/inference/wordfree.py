@@ -77,10 +77,12 @@ def _score(D, seg):
         c['exact'] += sum((a == 0 or a in pb) and (b == len(s) or b in pb) and not any(a < i < b for i in pb) for a, b in g); c['n'] += len(g)
         c['inside'] += sum(len([i for i in pb if a < i < b]) for a, b in g)
         for a, b in g:                                                         # kra64: RECURRING names (the name string in 2+ stored sentences)
-            if _NREC.get(s[a:b], 0) >= 2: c['rn'] += 1; c['rx'] += (a == 0 or a in pb) and (b == len(s) or b in pb) and not any(a < i < b for i in pb)
+            if _NREC.get(s[a:b], 0) >= 2:
+                ok_ = (a == 0 or a in pb) and (b == len(s) or b in pb) and not any(a < i < b for i in pb); mw_ = any(a < w < b for w in wb)   # kra65: one word / several
+                c['rn'] += 1; c['rx'] += ok_; c['rm' if mw_ else 'r1'] += 1; c['rmx' if mw_ else 'r1x'] += ok_
     pr = c['tp'] / max(1, c['tp'] + c['fp']); rc = c['tp'] / max(1, c['tp'] + c['fn']); f1 = 2 * pr * rc / max(1e-9, pr + rc)
     return (f"boundaries P/R/F1 {pr:.3f}/{rc:.3f}/{f1:.3f} | name starts / ends found {c['ns'] / max(1, c['nsn']):.2f} / {c['ne'] / max(1, c['nen']):.2f} | "
-            f"cuts inside names {c['inside'] / max(1, c['n']):.2f} a name | names cut EXACTLY as one unit {c['exact'] / max(1, c['n']):.3f} (n {c['n']})" + (f" | RECURRING names whole {c['rx'] / max(1, c['rn']):.3f} (n {c['rn']})" if c['rn'] else ''))
+            f"cuts inside names {c['inside'] / max(1, c['n']):.2f} a name | names cut EXACTLY as one unit {c['exact'] / max(1, c['n']):.3f} (n {c['n']})" + (f" | RECURRING names whole {c['rx'] / max(1, c['rn']):.3f} (n {c['rn']}; one word {c['r1x'] / max(1, c['r1']):.3f} of {c['r1']}, several words {c['rmx'] / max(1, c['rm']):.3f} of {c['rm']})" if c['rn'] else ''))
 
 
 def wordfree_readout(model, cfg, S_):

@@ -849,6 +849,14 @@ class Config:
     inf_jmem_edit_delta=0           #   28 Nov kra62h: for EDITED subjects the edit override takes its two hops from the delta-rule memory (needs inf_jmem_delta), still grounded in the read premises
     inf_jmem_edit_evid=0            #   28 Nov kra62l READOUT: for moved facts, are the new and old sentences STORED (any wording) and RECORDED in the evidence record?
     inf_units_sticky=0              #   29 Nov kra62l MODEL CHANGE: a word once recorded as a fact's argument stays an entity (past the rarity limit inf_df)
+    inf_bytes_refresh=1500          #   1 Dec kra66-B (inf_units_mode='bytes', inference.bytenames): BYTE NAMES - the lexicon is relearned at a sleep once this many
+                                    #     sentences have been read since the last one (lower-cased, spaces removed); a name = a run of 1-3 rare units, a fact = a
+                                    #     clause's two rarest names with the 1-40 bytes between them as the relation; no capital letter, space or word rule
+    inf_bytes_common=300            #   1 Dec kra66-B: units found in the most sentences that never form a name
+    inf_bytes_iters=6               #   1 Dec kra66-B: hard-EM iterations of the lexicon
+    inf_bytes_sep=0.75              #   1 Dec kra66-B: a byte is a learned separator when it is >= 0.4% of bytes and sits at a unit edge this often
+    inf_bytes_sep_keep=0.6          #   1 Dec kra66-B: a separator learned before stays one while its edge rate is at least this (hysteresis)
+    inf_bytes_first=1000            #   1 Dec kra66-B: the first lexicon is learned during the first reading once this many sentences are held
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed
                                     #     (edge units + an MDL lexicon), scored against the removed spaces and runs of capitalised words
@@ -865,6 +873,7 @@ class Config:
     inf_wordfree_reader=0           #   29 Nov kra62o: READOUT - the reader's base scheme on learned units (and name chunks) against the same reading on words
     inf_wordfree_levels=0           #   29 Nov kra64: READOUT - a fast (next-state error) and a slow (state change across ~8 bytes) level on the trunk's states, inside names and at their edges
     inf_wordfree_reltype=0          #   29 Nov kra64: READOUT - relation types from the trunk's states between the arguments of word-read records (k-means vs the relation phrase)
+    inf_edit_consol=0               #   29 Nov kra65: READOUT - the trunk alone on true edits' composites, by whether the override's new conclusion is taught, held back or not written
     inf_jmem_edit_delta_gate=0.0    #   29 Nov kra62n: the edit override's delta-memory hops only where both hops' margin is above this quantile of all one-hop margins (local 11s)
     inf_jmem_warm=0                 #   24 Nov kra51: the JEPA memory's learning-rate warm-up steps
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
