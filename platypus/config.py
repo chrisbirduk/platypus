@@ -854,6 +854,9 @@ class Config:
                                     #     clause's two rarest names with the 1-40 bytes between them as the relation; no capital letter, space or word rule
     inf_bytes_common=300            #   1 Dec kra66-B: units found in the most sentences that never form a name
     inf_bytes_iters=6               #   1 Dec kra66-B: hard-EM iterations of the lexicon
+    inf_bytes_sep=0.75              #   1 Dec kra66-B: a byte is a learned separator when it is >= 0.4% of bytes and sits at a unit edge this often
+    inf_bytes_sep_keep=0.6          #   1 Dec kra66-B: a separator learned before stays one while its edge rate is at least this (hysteresis)
+    inf_bytes_first=1000            #   1 Dec kra66-B: the first lexicon is learned during the first reading once this many sentences are held
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed
                                     #     (edge units + an MDL lexicon), scored against the removed spaces and runs of capitalised words
