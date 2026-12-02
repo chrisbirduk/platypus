@@ -1327,7 +1327,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         out9 = []                                              #   is run through route J's operators (bridge snapped) and the best on the examples kept;
                         RL9 = [r for r in OP]                                  #   found program = the learned rule? and its answers on the targets
                         ad9 = int(getattr(cfg, 'inf_kmc_rulej_adopt', 0)); RJ9 = model.__dict__.setdefault('_rj_rules', {}); nad9 = []   # 2 Dec kra69 ADOPTION
-                        if ad9 >= 2: cand9 = [(r3_, rules.get(r3_, ('none', 'none'))) for r3_ in RL9]   #   2 = every relation with 5+ recorded facts is a candidate composite
+                        if ad9 >= 2: cand9 = list(rules.items()) + [(r3_, ('none', 'none')) for r3_ in RL9 if r3_ not in rules]   #   2 = ALSO every relation with 5+ recorded facts is a candidate
                         else: cand9 = list(rules.items()) + [(r3_, ('none', 'none')) for r3_ in (ph['grand'], ph['skip']) if ad9 and r3_ not in rules]   #   (no oracle list)
                         for r3, (r1g, r2g) in cand9:
                             ex = [(a, b) for a, b in rel9.get(r3, []) if a in NI and b in DP][:60]
