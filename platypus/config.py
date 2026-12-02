@@ -630,6 +630,7 @@ class Config:
                                     #     ALIGNED too (question -> declaration, no answer label); the other half stays the pure control
     inf_distill_align_para=0        #   12 Nov PARAPHRASE ALIGNMENT (toy: never-taught facts asked in a paraphrase 0.61 -> 0.82): 1 = taught facts also asked with
                                     #     each paraphrase of their relation the relational module merged from the text, aligned to the stored declaration (no labels)
+    inf_distill_multiphrase=0       #   2 Dec MULTI-PHRASING: > 1 = each fact's distillation wordings spread over up to this many phrasings of its relation (the relational module's merges; test paraphrases never taught)
     inf_distill_false_probe=1       #   12 Nov READOUT: FALSE MEMORY PROBE - questions about facts never read (fresh names; known subjects with a relation they lack)
     inf_distill_false_probe_n=64    #     questions per group (fresh names / missing relations / known facts; 32 before 12 Nov, 23:00); + the ABSTENTION readout
                                     #     (risk-coverage of the trunk's confidence, explicit refusals)

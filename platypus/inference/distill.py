@@ -2108,14 +2108,35 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                   f"{sum(1 for v in decl9.values() if v[2] == 'src')} from the stored source sentence ({len(FORMS9)} question wordings)", flush=True)
         elif len(FORMS9) != len(_DT_FORMS):
             print(f"  [DISTILLATION, WORDINGS | visit {vis + 1}] {len(FORMS9)} self-written question wordings", flush=True)
+        mp9 = int(getattr(cfg, 'inf_distill_multiphrase', 0)); alt9 = {}         # 2 Dec MULTI-PHRASING (local synthetic world: six stem-free phrasings carry an edit
+        if mp9 >= 1:                                                           #   to never-taught wordings 0.45 vs 0.12 for three): each fact's question wordings are
+            eqm = {}                                                           #   spread over its relation AND the phrasings the relational module merged with it
+            for a9, b9 in (model.__dict__.get('_rm_merged') or ()):            #   from the text (same rows per fact, so no extra weight); the test paraphrases
+                a9, b9 = str(a9).strip(), str(b9).strip(); eqm.setdefault(a9, {a9}).add(b9); eqm.setdefault(b9, {b9}).add(a9)   #   (_DT_PARA) are never taught
+            for _ in range(3):
+                for r9 in list(eqm): eqm[r9] = eqm[r9].union(*[eqm.get(x, set()) for x in eqm[r9]])
+            tp9 = set(_DT_PARA.values())
+            for e in ents:
+                r9 = str(e['r']).strip(); al_ = sorted(x for x in eqm.get(r9, ()) if x != r9 and x not in tp9)[:mp9 - 1]
+                if al_: alt9[repr(e['key'])] = [e['r']] + al_
+            try:
+                hasa = lambda e: any(x != str(e['r']).strip() and x not in tp9 for x in eqm.get(str(e['r']).strip(), ()))
+                ra9 = [_dt_recall_para(model, S_slot, L) for L in ([e for e in ents if hasa(e)], [e for e in ents if not hasa(e)], [e for e in held if hasa(e)], [e for e in held if not hasa(e)])]
+                fr9 = lambda x: f"{x[0]:.2f} ({x[1]})"
+                print(f"  [DISTILLATION, MULTI-PHRASING | visit {vis + 1}] {len(alt9)} of {len(ents)} facts and conclusions taught in up to {mp9} phrasings of their relation "
+                      f"(merged by the relational module; e.g. {sorted({' / '.join(v) for v in alt9.values()})[:3]}) | FROM THE TRUNK, the never-taught test paraphrase "
+                      f"('A is managed by'): taught, relation HAS merged phrasings {fr9(ra9[0])}, has none {fr9(ra9[1])} || never taught: has {fr9(ra9[2])}, none {fr9(ra9[3])}", flush=True)
+            except Exception as e9:
+                _fail('inference.distill:multiphrase'); print(f"  [DISTILLATION, MULTI-PHRASING] readout unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         for e in ents:
             k_ = repr(e['key']); sl = int(S_slot(e['d']))
             own9 = f"{e['A']} {e['r']} {e['ans']}.".encode('latin-1', 'replace')   #   (never the row's own fact as its descriptor)
             d1 = [d for d in brd.get(e['ans'], []) if d != own9] if e['key'][0] == 'fact' else None
             d2 = [d for d in brd.get(e['A'], []) if d != own9] if e['key'][0] == 'fact' else None
             nfc9 = int(getattr(cfg, 'inf_distill_forms_conc', 0))           # 17 Nov (queue 50): conclusions (no source sentences) taught in FEWER wordings
+            ph9 = alt9.get(k_)
             for j9, fm in enumerate(FORMS9[:nfc9] if (nfc9 > 0 and e['key'][0] != 'fact') else FORMS9):
-                pb = fm.format(A=e['A'], r=e['r']).encode('latin-1', 'replace'); ab = (e['ans'] + '.').encode('latin-1', 'replace'); tl = None
+                pb = fm.format(A=e['A'], r=(ph9[j9 % len(ph9)] if ph9 else e['r'])).encode('latin-1', 'replace'); ab = (e['ans'] + '.').encode('latin-1', 'replace'); tl = None
                 if d2:                                                         #   BRIDGE ANCHORING: the bridge as SUBJECT - its descriptor before the question,
                     rm9 = L09 - 1 - len(pb) - len(ab) - 1                          #   trimmed from the left to keep the answer in the window
                     if rm9 >= 8: pb = d2[j9 % len(d2)][-rm9:] + b' ' + pb
