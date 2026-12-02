@@ -1208,6 +1208,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         return not (rd9 is not None and rd9 == bridge)
                     return True
                 def comp(A, r3, O):
+                    if r3 not in rules: return None                            # 2 Dec kra69: learned-only rules may lack a composite (readouts ask ph['grand'] directly)
                     r1, r2 = rules[r3]
                     if r1 not in O or r2 not in O: return None
                     with torch.no_grad():
