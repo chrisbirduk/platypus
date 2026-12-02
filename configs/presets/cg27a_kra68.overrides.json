@@ -453,7 +453,7 @@
  "inf_nm_pairseen": 1,
  "_inf_nm_pairseen": "kra67d: name-memory facts ranked by the sightings of the name pair over every relation phrase linking them (kra67b GPU: planted facts had 4-5 sightings per phrase against a cut of 6-10, so the cap of 1024 kept only real-text pairs; 2 planted facts kept at visit 4)",
  "inf_nm_rank_oe": 1,
- "_inf_nm_rank_oe": "kra68: name-memory facts ranked by sightings / (1 + the sightings expected by chance from the two names' window counts) (kra67d GPU: pair sightings raised the cut to 27 for real-text pairs of common names such as University - State; planted facts, median 5 sightings, all lost by visit 4)",
+ "_inf_nm_rank_oe": "kra68: name-memory facts ranked by sightings / (c + the sightings expected by chance from the two names window counts; c = the median chance level of all candidates) (kra67d GPU: pair sightings raised the cut to 27 for real-text pairs of common names such as University - State; planted facts, median 5 sightings, all lost by visit 4)",
  "inf_distill_multiphrase": 6,
  "_inf_distill_multiphrase": "kra68: each fact's distillation question wordings spread over up to 6 phrasings of its relation (its own + those the relational module merged from the text; test paraphrases never taught). Local synthetic world: six phrasings carry an edit to never-taught wordings 0.45 vs 0.12 for three"
 }
