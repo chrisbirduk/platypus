@@ -517,6 +517,7 @@ class Config:
     inf_nm_assoc=0.0                #   1 Dec kra67: >0 = a name-memory / question-pool fact must be seen together >= this x the chance count df(A) df(B) / windows read
     inf_nm_trace=0                  #   1 Dec kra67b READOUT: where each planted probe fact drops out of the name memory (not recorded / name or relation rejected / too few sightings / association / outranked at the cap)
     inf_nm_pairseen=0               #   1 Dec kra67d: rank name-memory facts by the sightings of the name PAIR over every relation phrase linking them (a planted fact read in several wordings split its count)
+    inf_nm_rank_oe=0                #   2 Dec kra68: 1 = name-memory facts ranked by sightings / (1 + chance sightings from the names' window counts), not raw sightings
     inf_nm_min_entries=32           #   name memory: stays off until it holds this many facts (its slot gate needs material)
     inf_nm_value='hidden'           #   name memory: 'hidden' (default) = a fitted change to the edited layer's output; 'logit' = the stored answer
                                     #   byte raised to beat the best other byte by inf_nm_margin nats, nothing fitted (local full run, 10 Nov: recall
