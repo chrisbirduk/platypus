@@ -338,14 +338,16 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
     share that is a STORED name (a confabulation drawn from memory), for (b) also the share that is the subject's object for ANOTHER
     relation (leakage across relations), and the mean probability of the answer's first byte (confidence)."""
     from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.jepa import cfg_seq_
     rs = np.random.RandomState(int(cfg.seed) + 4343 + vis); fs = [e for e in ents + held if e['key'][0] == 'fact']
     if len(fs) < 8: return
     known = set(e['A'] for e in fs) | set(e['ans'] for e in fs); rels = sorted(set(e['r'] for e in fs)); bysub = collections.defaultdict(dict)
     for e in fs: bysub[e['A']][e['r']] = e['ans']
     def ask(A, r, d):
         sl = int(S_slot(d)); pb = f"It is on record that {A} {r} ".encode('latin-1', 'replace'); a = _dw_greedy(model, pb, sl, 20)
-        X, _ = _ws_batch(model, [pb + b'x'])
-        with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pb) - 1].float()
+        pc = pb[-(max(2, int(cfg_seq_(model))) - 1):]                       # 2 Dec: keep the prompt's END inside the window (local seq 64: long relations crashed visit 3+)
+        X, _ = _ws_batch(model, [pc + b'x'])
+        with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pc) - 1].float()
         return a, float(F.softmax(lg, -1).max())
     nq = int(getattr(cfg, 'inf_distill_false_probe_n', 32)); ref = lambda a: a.lower().startswith(_DT_REFUSE)
     A_ = []; Aa = []                                                          # (answer strings kept for the ABSTENTION readout below)
