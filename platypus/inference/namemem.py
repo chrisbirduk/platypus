@@ -145,6 +145,11 @@ def _nm_material(model, cfg, S_, nmax=None):
         seen.add(k); out.append(dict(key=k, A=c['A'], r='is connected to', ans=c['C'], d=c['d'], pfs=[w.format(A=c['A']) for w in _CONC_CF[:nw]], src=tuple(c.get('src', ()) or ())))
         if len(out) >= nmax // 2: break
     fx = []; mins = int(getattr(cfg, 'inf_nm_min_seen', 2)); asc_ = float(getattr(cfg, 'inf_nm_assoc', 0.0)); df_ = S_.get('df') or {}; nwin_ = float(sum((S_.get('resn') or {}).values())); nas_ = 0
+    pn_ = None                                                                 # 1 Dec kra67d PAIR EVIDENCE (inf_nm_pairseen): a fact's sightings counted over EVERY relation phrase
+    if int(getattr(cfg, 'inf_nm_pairseen', 0)):                                #   linking its two names (kra67b GPU: a planted fact read in several wordings and the
+        pn_ = {}                                                               #   'A > B' frame had 4-5 sightings per phrase against 10-20 for real-text pairs read in
+        for (a9, _r9), objs9 in S_.get('rel', {}).items():                     #   one phrasing, so the cap of 1024 kept the real-text pairs)
+            for o9, ix9 in objs9.items(): pn_.setdefault((bytes(a9), bytes(o9)), set()).update(x for x in ix9 if x < len(it))
     for (a, r), objs in S_.get('rel', {}).items():
         a = bytes(a); r = bytes(r).decode('latin-1', 'replace').strip()
         if not _nm_isname(a) or not _NM_REL.match(r): continue
@@ -161,7 +166,7 @@ def _nm_material(model, cfg, S_, nmax=None):
         if best is not None and best[2] >= mins and asc_ > 0:                # 1 Dec kra67 ASSOCIATION TEST (inf_nm_assoc): a fact is evidence only if its two names are
             ea_ = df_.get(a, 0) * df_.get(bytes(best[0]), 0) / max(1.0, nwin_)   #   seen together far more often than their window counts predict by chance
             if best[2] < asc_ * ea_: nas_ += 1; continue                       #   (kra66-B GPU: 'Australia'-'Company' pairs filled the name memory to its cap)
-        if best is not None and best[2] >= mins: fx.append((best[2], best[1], a.decode('latin-1'), r, best[0].decode('latin-1'), it[best[1]]['d']))
+        if best is not None and best[2] >= mins: fx.append(((len(pn_.get((a, bytes(best[0])), ())) if pn_ is not None else best[2]), best[1], a.decode('latin-1'), r, best[0].decode('latin-1'), it[best[1]]['d']))
     for n9, ix9, A, r, o, d in sorted(fx, reverse=True)[:max(0, nmax - len(out))]:   # MOST SEEN first, then newest (10 Nov, GPU: the newest
         out.append(dict(key=('fact', A, r, o), A=A, r=r, ans=o, d=d, pfs=[f"{A} {r} "], seen=n9, src=(ix9,)))   #   were prose co-occurrences seen once)
     if nmax == int(getattr(cfg, 'inf_nm_max', 384)): model.__dict__['_nm_cand'] = (len(fx), sum(1 for x in fx if x[0] >= 3)); model.__dict__['_nm_assoc_cut'] = (nas_, nwin_)
@@ -172,17 +177,17 @@ def _nm_material(model, cfg, S_, nmax=None):
             ps_ = {a_.encode('latin-1') for a_, _ in pp_}; byA_ = {}
             for (a, r), objs in S_.get('rel', {}).items():
                 if bytes(a) in ps_: byA_.setdefault(bytes(a), []).append((r, objs))
-            kept_ = {(e['A'], e['ans']) for e in out if e['key'][0] == 'fact'}; tr_ = collections.Counter(); sg_ = []; cut9 = sorted(fx, reverse=True)[max(0, nmax - len(out)) - 1][0] if len(fx) > max(0, nmax - len(out)) > 0 else 0
+            kept_ = {(e['A'], e['ans']) for e in out if e['key'][0] == 'fact'}; tr_ = collections.Counter(); sg_ = []; cut9 = (min(e['seen'] for e in out if e['key'][0] == 'fact') if len(out) >= nmax and any(e['key'][0] == 'fact' for e in out) else 0)   # the ranking key of the last fact kept (0 = the cap was not reached)
             for A, B in pp_:
                 hit_ = [(bytes(r).decode('latin-1', 'replace').strip(), objs[B.encode('latin-1')]) for r, objs in byA_.get(A.encode('latin-1'), []) if B.encode('latin-1') in objs]
                 if not hit_: tr_['not recorded as A r B'] += 1; continue
-                r, ix = max(hit_, key=lambda t: len(set(t[1]))); n_ = len(set(x for x in ix if x < len(it))); sg_.append(n_)
+                r, ix = max(hit_, key=lambda t: len(set(t[1]))); n_ = len(set(x for x in ix if x < len(it))); nk_ = len(pn_.get((A.encode('latin-1'), B.encode('latin-1')), ())) if pn_ is not None else n_; sg_.append(nk_)
                 if (A, B) in kept_: tr_['KEPT'] += 1
                 elif not _nm_isname(A.encode('latin-1')) or not _nm_isname(B.encode('latin-1')): tr_['a name rejected'] += 1
                 elif not _NM_REL.match(r): tr_['relation rejected'] += 1
                 elif n_ < mins: tr_[f'seen < {mins}'] += 1
                 elif asc_ > 0 and n_ < asc_ * df_.get(A.encode('latin-1'), 0) * df_.get(B.encode('latin-1'), 0) / max(1.0, nwin_): tr_['cut by association'] += 1
-                elif cut9 and n_ < cut9: tr_[f'outranked (cap needs {cut9}+ sightings)'] += 1
+                elif cut9 and nk_ <= cut9: tr_[f'outranked at the cap (needs {cut9}+ sightings)'] += 1
                 else: tr_['another object or relation chosen'] += 1
             model.__dict__['_nm_trace'] = f" | PROBE TRACE ({len(pp_)} planted pairs): " + ', '.join(f"{k} {v}" for k, v in tr_.most_common()) + (f"; their sightings median {np.median(sg_):.0f}" if sg_ else "")
         except Exception as e9:
