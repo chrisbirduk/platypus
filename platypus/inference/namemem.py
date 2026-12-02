@@ -168,8 +168,12 @@ def _nm_material(model, cfg, S_, nmax=None):
             if best[2] < asc_ * ea_: nas_ += 1; continue                       #   (kra66-B GPU: 'Australia'-'Company' pairs filled the name memory to its cap)
         if best is not None and best[2] >= mins:
             n9 = (len(pn_.get((a, bytes(best[0])), ())) if pn_ is not None else best[2])
-            rk9 = n9 / (1.0 + df_.get(a, 0) * df_.get(bytes(best[0]), 0) / max(1.0, nwin_)) if rko_ else n9   # 2 Dec kra68 OBSERVED / EXPECTED ranking (inf_nm_rank_oe):
-            fx.append((rk9, best[1], a.decode('latin-1'), r, best[0].decode('latin-1'), it[best[1]]['d'], n9))   #   sightings over (1 + chance sightings from the two names'
+            rk9 = df_.get(a, 0) * df_.get(bytes(best[0]), 0) / max(1.0, nwin_) if rko_ else n9   # 2 Dec kra68 OBSERVED / EXPECTED ranking (inf_nm_rank_oe): sightings
+            fx.append((rk9, best[1], a.decode('latin-1'), r, best[0].decode('latin-1'), it[best[1]]['d'], n9))   #   over (c + the sightings expected by chance from the two names'
+    oec_ = 0.0                                                                 #   window counts), c = the median chance level over all candidates (scale-free): pairs
+    if rko_ and fx:                                                            #   of rarer-than-typical names rank by their count, pairs of common names are discounted
+        oec_ = max(1e-9, float(np.median([x[0] for x in fx]))); fx = [(x[6] / (oec_ + x[0]),) + x[1:] for x in fx]
+    model.__dict__['_nm_oec'] = oec_
     for rk9, ix9, A, r, o, d, n9 in sorted(fx, reverse=True)[:max(0, nmax - len(out))]:   # MOST SEEN first, then newest (10 Nov, GPU: the newest   window counts): rare pairs
         out.append(dict(key=('fact', A, r, o), A=A, r=r, ans=o, d=d, pfs=[f"{A} {r} "], seen=n9, rk=rk9, src=(ix9,)))   #   were prose co-occurrences seen once)   keep their count, pairs of common names
     if nmax == int(getattr(cfg, 'inf_nm_max', 384)): model.__dict__['_nm_cand'] = (len(fx), sum(1 for x in fx if x[0] >= 3)); model.__dict__['_nm_assoc_cut'] = (nas_, nwin_)
@@ -180,12 +184,12 @@ def _nm_material(model, cfg, S_, nmax=None):
             ps_ = {a_.encode('latin-1') for a_, _ in pp_}; byA_ = {}
             for (a, r), objs in S_.get('rel', {}).items():
                 if bytes(a) in ps_: byA_.setdefault(bytes(a), []).append((r, objs))
-            kept_ = {(e['A'], e['ans']) for e in out if e['key'][0] == 'fact'}; tr_ = collections.Counter(); sg_ = []; cut9 = (min(e.get('rk', e['seen']) for e in out if e['key'][0] == 'fact') if len(out) >= nmax and any(e['key'][0] == 'fact' for e in out) else 0)   # the ranking key of the last fact kept (0 = the cap was not reached)
+            kept_ = {(e['A'], e['ans']) for e in out if e['key'][0] == 'fact'}; tr_ = collections.Counter(); sg_ = []; eg_ = []; cut9 = (min(e.get('rk', e['seen']) for e in out if e['key'][0] == 'fact') if len(out) >= nmax and any(e['key'][0] == 'fact' for e in out) else 0)   # the ranking key of the last fact kept (0 = the cap was not reached)
             for A, B in pp_:
                 hit_ = [(bytes(r).decode('latin-1', 'replace').strip(), objs[B.encode('latin-1')]) for r, objs in byA_.get(A.encode('latin-1'), []) if B.encode('latin-1') in objs]
                 if not hit_: tr_['not recorded as A r B'] += 1; continue
                 r, ix = max(hit_, key=lambda t: len(set(t[1]))); n_ = len(set(x for x in ix if x < len(it))); nk_ = len(pn_.get((A.encode('latin-1'), B.encode('latin-1')), ())) if pn_ is not None else n_; sg_.append(nk_)
-                if rko_: nk_ = nk_ / (1.0 + df_.get(A.encode('latin-1'), 0) * df_.get(B.encode('latin-1'), 0) / max(1.0, nwin_))
+                if rko_: ek_ = df_.get(A.encode('latin-1'), 0) * df_.get(B.encode('latin-1'), 0) / max(1.0, nwin_); eg_.append(ek_); nk_ = nk_ / (oec_ + ek_)
                 if (A, B) in kept_: tr_['KEPT'] += 1
                 elif not _nm_isname(A.encode('latin-1')) or not _nm_isname(B.encode('latin-1')): tr_['a name rejected'] += 1
                 elif not _NM_REL.match(r): tr_['relation rejected'] += 1
@@ -193,7 +197,7 @@ def _nm_material(model, cfg, S_, nmax=None):
                 elif asc_ > 0 and n_ < asc_ * df_.get(A.encode('latin-1'), 0) * df_.get(B.encode('latin-1'), 0) / max(1.0, nwin_): tr_['cut by association'] += 1
                 elif cut9 and nk_ <= cut9: tr_[f'outranked at the cap (needs {cut9:.3g}+ {"observed/expected" if rko_ else "sightings"})'] += 1
                 else: tr_['another object or relation chosen'] += 1
-            model.__dict__['_nm_trace'] = f" | PROBE TRACE ({len(pp_)} planted pairs): " + ', '.join(f"{k} {v}" for k, v in tr_.most_common()) + (f"; their {'observed/expected' if rko_ else 'sightings'} median {np.median(sg_):.3g}" if sg_ else "")
+            model.__dict__['_nm_trace'] = f" | PROBE TRACE ({len(pp_)} planted pairs): " + ', '.join(f"{k} {v}" for k, v in tr_.most_common()) + (f"; their {'observed/expected' if rko_ else 'sightings'} median {np.median(sg_):.3g}" if sg_ else "") + (f"; chance sightings: planted median {np.median(eg_):.3g}, all candidates median {oec_:.3g}" if rko_ and eg_ else "")
         except Exception as e9:
             model.__dict__['_nm_trace'] = f" | PROBE TRACE unavailable ({type(e9).__name__}: {e9})"[:160]
     return out
