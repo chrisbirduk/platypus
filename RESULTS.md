@@ -6835,6 +6835,32 @@ Two readout faults found and fixed on the way (no model change): the ensemble re
 - **No harm:** per-domain BPC at visit 5 within seed noise of kra67d (-0.012 to +0.013); one-hop recall 0.03-0.05 lower at visit 5 (about one standard error at n 125).
 - **False memories unchanged** (0.68 at visit 5); the trunk's confidence separates known-right answers from never-read questions (AUC 0.97 at visit 5), and kra70's familiarity gate takes them to 0.00 (separate branch).
 
+**kra70 on the GPU: one attention block in the trunk and a familiarity gate (seed 5, against kra69; stopped by the author after the visit 4 sleep).**
+
+kra70 = kra69 + block 2 of 4 as sliding-window softmax attention with a separate query (`lattn_blocks [2]`, `lattn_query 1`, `lattn_window 128`) + the familiarity gate (`inf_fm_gate 1`: answer (A, r) only if the fast store has read A and the name memory holds a fact of relation r for A, else 'unknown') + the in-context copying readout (`inf_copy_probe 1`). The recurrent sampler keeps the attention ring in place, so dreams still run in the CUDA graph (self-check bit-identical).
+
+| GPU, seed 5 | kra69 | kra70 |
+|---|---|---|
+| False memories (fresh name / known subject, missing relation), ungated, visits 1-4 | 0.11 / 0.43 / 0.42 / 0.50 (fresh names) | 0.47 / 0.53 / 0.53 / 0.63 and 0.02 / 0.25 / 0.20 / 0.19 |
+| **The same with the familiarity gate, visits 1-4** | - | **0.00 / 0.00 at every visit**; known facts answered 1.00 (they come from the name memory, so they pass by construction) |
+| Fact stated in the window vs another fact (answer bits a byte), visits 1-4 | - | 6.79 vs 7.13 / 7.97 vs 8.60 / 5.00 vs 5.45 / **6.85 vs 7.61** |
+| Random string, 1st -> 2nd copy, visits 1-4 | - | 13.25 -> 12.16 / 12.73 -> 12.17 / 8.28 -> 7.64 / 11.74 -> 11.30 |
+| Rules adopted | the exact rules from visit 4 | **the exact rules from visit 2** (grandchild 0.95-0.97, overseen 1.00) |
+| Writes from learned rules, visits 3 / 4 (precision) | 195 (0.95) / 232 (0.95) | 187 (0.95) / 88 (0.95); re-derived and kept 271 (1.00) |
+| Planted facts kept, visits 1-4 | 34 / 68 / 58 / 19 | 34 / 68 / 57 / **38** |
+| Taught facts recalled from the trunk in the test wording, visit 4 (never-taught control) | 0.79 | **0.84** (0.39) |
+| **Never-taught paraphrase: several phrasings vs one, visits 3 / 4** | **0.32 vs 0.05 / 0.46 vs 0.17** | 0.07 vs 0.04 / 0.16 vs 0.12 |
+| One-hop from the weights / with the store, visit 4 | 0.34 / 0.40 | 0.32 / 0.40 |
+| Held-out BPC at visit 4: Gutenberg / Wikipedia / ArXiv / PubMed | 1.983 / 2.087 / 2.070 / 1.716 | 2.013 / 2.074 / 2.090 / 1.721 |
+| Training step (visit 2, with dreams) / sleep time (visit 1) | 1161 ms / 1155 s | 1179 ms / 1113 s |
+| Tracebacks | 0 | 0 |
+
+- **The familiarity gate works on the GPU (recall route):** no never-read question got a stored name at any visit, against 0.47-0.63 without it. Its cost on facts read but never recorded is not measured by this probe, and the probe's made-up names partly collide with names actually read (0.08-0.14 counted as read); both are fixed in kra71's readout.
+- **The attention block copies from context on the GPU** (a fact in the window lowers its answer by 0.34-0.77 bits a byte, without any copy curriculum) at no speed cost, and the learned rules work beside it.
+- **But it helps verbatim recall and costs generalisation (consolidation):** facts are recalled more in their own wording (0.84 against 0.79) and more planted facts are kept (38 against 19), while the gain from teaching several phrasings almost disappears (0.04 against 0.29 at visit 4) and BPC is +0.005 to +0.030 on three of four domains. Reading (one seed): with a copying path the trunk leans on the exact wording instead of learning the fact more generally.
+- Locally (five-domain harness, 3 layers, seed 5): the hybrid against the same model without attention, BPC 2.627 against 2.669 at visit 3; gate 0.00 in both; no copying at local training length. A 10% copy curriculum does not make the small hybrid copy within 2,500 steps (it copies only when every row carries a repeat).
+- **Consequence:** kra71 keeps the gate and leaves the attention block out of the main line; the attention block is to be fixed separately before it returns.
+
 **Copying from context (local stand-in model; tools outside the package).** A 4-block byte LM (D 192, Wikipedia, seed 0), every training row carrying a repeated random string of 8-100 letters; INDUCTION = bits a byte on the second copy of a 32-letter string against the first.
 
 | Mixer, 10,000 steps | Random string, 1st -> 2nd copy | Fact earlier in the window vs control | Recurring names, first -> repeated | Held-out bits/byte |
