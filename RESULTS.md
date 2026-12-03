@@ -4,7 +4,7 @@ Results go here as they come, with the conditions that limit them; negatives sta
 without an explicit seed are seed 0; local recall differences under about 0.15 are seed noise). GPU = Colab, 130 probes, pass 1 (10 visits).
 "Shadow" = a readout that fits a variant on one sleep's conclusions alone, applies it to the pre-edit weights, measures and removes it.
 
-**Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
+**Latest:** "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself" (learned rules write at 0.95 on the GPU). **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
 
 ## Words used carefully
 
@@ -6759,6 +6759,91 @@ Recall and consolidation are reported separately, as for seed 5.
 - **Rule-world edits through chains fell: COMBINED NEW 0.51 / stale 0.01 at visit 10 (n 98; kra61 seed 5: 0.76 / 0.00).** Correctness is kept (stale 0.00-0.01, written composites 544 / 548 right, route J precision 1.00, combined gated answers 0.95-0.97 right) but coverage fell: 0.48 answer neither (kra61: 0.24). Cause: the JEPA memory now holds the MQuAKE facts too - 2,873 premise sentences and 4,186 slots at visit 10 (kra61: 2,032 / 3,305) with the same 3,000 steps a sleep. Its dreams are less precise (0.81 right against 0.93), its gate threshold is higher (0.141 against 0.126) and its gated NEW on the rule-world edits halves (0.21 against 0.43).
 - Unchanged: weights 1 / 2 / 3 hops 0.93 / 0.55 / 0.14, store 0.98 / 0.95 / 0.35 at visit 10; facts known per fact read 1.27; route D two-step 0.82 (kra61: 0.82); the trunk's gate at visit 10 right when answered 0.88, never-read answered 0.06.
 - **Next: kra62b** = kra62 with the JEPA memory's steps scaled to its larger load (inf_jmem_steps 4200, about kra61's steps per premise), on seed 4: the second seed for MQuAKE, the safety comparison against kra61 seed 4 (1.796) and whether the rule-world edit coverage comes back.
+
+## 30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself (kra65 to kra69) - LEARNED RULES WRITE AT 0.95 ON THE GPU
+
+Recall (the memory route answering) and consolidation (the trunk answering alone) are kept apart. Route J's writes and the step-by-step writes are **inferences written into the question pool** (scored against the rule world's truth); whether the trunk then answers them alone is consolidation and is reported separately where measured. GPU runs are pass 1, seed 5, one run per build; local runs are the five-domain harness.
+
+**Builds** (each off by default, on in its preset)
+- kra65: readout of the trunk alone on true edits' composites (`inf_edit_consol`).
+- kra66-B: **byte names** in the memory path (`inf_units_mode 'bytes'`): a lexicon learned by minimum description length on the sentences read, separators learned from it, names as rare units; no capital-letter, space or word rule in the reader, the name memory or the store's fact pattern.
+- kra67a: an association test for remembered facts (two names seen together at least 8 x chance, `inf_nm_assoc 8`) and a hub guard on relation merges (`inf_rm_hubguard 1`).
+- kra67b: the relational module keeps 48 relations (24 before) and a trace of where planted facts leave the name memory (`inf_nm_trace`).
+- kra67c: hub relations dropped from the rule search (`inf_rm_hubguard 2`).
+- kra67d: name-memory facts ranked by the sightings of the name pair over every relation phrase (`inf_nm_pairseen`).
+- kra68: name-memory facts ranked by sightings / (c + sightings expected by chance) (`inf_nm_rank_oe`), and each fact's distillation questions spread over up to 6 phrasings of its relation (`inf_distill_multiphrase 6`).
+- kra69: rules found by route J's latent program search are **adopted** (right on at least 0.8 of the composite's recorded examples, 3 x the shuffled null, 0.2 above every single relation; `inf_kmc_rulej_adopt 2`, every relation with 5+ recorded facts searched, no oracle list) and used from the next sleep by route J's writes, the composing writes and step-by-step answers.
+
+**Byte names on the GPU (kra65 word rules against kra66-B and kra67a, seed 5).**
+
+| GPU, seed 5 | kra65 (word rules) | kra66-B (byte names) | kra67a |
+|---|---|---|---|
+| One-hop with the fast store, visits 1-4 | 0.12 / 0.23 / 0.30 / 0.36 | 0.14 / 0.27 / 0.29 / - | 0.10 / 0.22 / 0.31 / 0.38 |
+| Two-hop with the fast store, visit 3 / 4 | 0.10 / 0.14 | 0.07 / - | 0.09 / 0.10 |
+| Edits read, visit 4: one hop new, two hops new | 0.76, 0.36 | - | 0.76, 0.37 |
+| False memories (never-read name answered with a stored name), visits 1-4 | 0.55 / 0.73 / 0.84 / 0.72 | 0.19 / 0.41 / 0.53 / - | 0.47 / 0.43 / 0.42 / 0.58 |
+| Held-out BPC at visit 3: Gutenberg / Wikipedia / ArXiv | 1.963 / 2.101 / 2.084 | 1.970 / 2.100 / 2.074 | 1.977 / 2.096 / 2.087 |
+| Rules learned / step-by-step writes | 2 / 19 | 0 / 0 | 0 / 0 |
+| Name memory: entries, planted share, visit 3 | 807, 14% | 1024 (cap), 3% | 1024 (cap), 3% |
+
+- **Reading names from raw bytes works at GPU scale**: recall, edits and BPC match the word rules; the learned separators (space, comma, full stop) held on every domain.
+- **Word rules were also a filter.** Without capital-letter names the memory sees about 9 names a sentence on real text; its fixed caps (1024 name-memory entries, 24 relations) fill with real-text associations, planted facts are pushed out, and small composite relations are cut, so no rule is learned.
+- The byte reader read the rule world's chain marker '>' (from 'B > C' rows) as a relation and merged 'is a child of' and 'is supervised by' into it; the hub guard (kra67a) stops the merges, and dropping hub relations from the rule search (kra67c/d) gives the first step-by-step writes on byte names (kra67d: 1 at visit 3, 5 at visit 4, precision 0.80), but the relational module still learns no rule.
+- **Route J's latent program search found both true rules on its own** (kra67b at visit 3, before going wrong at visit 4 with '>' o '>'; kra67d at visit 5: 0.96 on recorded examples, null 0.10) while the relational module found none - the basis for kra69.
+- Ranking by raw counts loses planted facts: kra67b kept 2 at visit 4; kra67d (pair sightings over all phrasings) kept 34 / 63 / 19 / 0 at visits 1-4 - common real-text pairs gather sightings through 'of the' and ', the', so the cut rose to 27 against a median of 5 for planted facts.
+
+**Memory selection by evidence above chance (local, seed 5, name memory capped at 128 entries to force the choice).**
+
+| Local, seed 5, cap 128 | Planted facts kept, visits 2-4 | Planted recall | Final BPC |
+|---|---|---|---|
+| kra67b (count) | 2 / 2 / 1 | 0.04 / 0.02 / 0.01 | 2.608 |
+| kra67d (pair sightings) | 2 / 0 / 0 | 0.04 / 0.00 / 0.00 | 2.609 |
+| kra68 (sightings / chance) | 2 / 6 / 5 | 0.04 / 0.05 / 0.04 | 2.609 |
+
+Ranking by evidence above chance keeps planted facts where counts lose them, at no BPC cost. Locally 272 of 352 planted pairs are never recorded at all, so the numbers are small; the GPU decides (kra69 below).
+
+**kra69, local (five-domain harness, 4 visits, adoption bar 0.3 locally to exercise the path; three seeds).**
+
+| Local | Rules adopted (all true in the rule world) | Writes from learned rules: new composites, precision | Post-train BPC by visit | Tracebacks |
+|---|---|---|---|---|
+| Seed 5 | 'is overseen by' (0.33, null 0.04); grandchild held back (0.39, null 0.22) | visit 3: 21, 0.96; visit 4: 99, 0.92 | 2.972 / 2.690 / 2.609 / 2.562 | 0 |
+| Seed 6 | grandchild (0.56, null 0.06); 'is overseen by' (0.31 -> 0.40) | visit 3: 117, 0.98 | 3.000 / 2.687 / 2.654 (stopped by a container restart in visit 4) | 0 |
+| Seed 7 | grandchild (0.31 -> 0.37) | visit 3: 20, 0.93; visit 4: 29, 0.90 | 3.014 / 2.667 / 2.695 / 2.616 | 0 |
+
+Two readout faults found and fixed on the way (no model change): the ensemble readout asked for a composite with no learned rule (KeyError, `kma_rule_compose`), and the false-memory probe's prompt overran the local 64-byte window at visit 3+ (it now keeps the prompt's end).
+
+**kra69 on the GPU (seed 5, against kra67d; log to the visit 3 sleep, the run continuing).**
+
+| GPU, seed 5 | kra67d | kra69 |
+|---|---|---|
+| Rules adopted (rule-world truth) | 0 | visit 2: grandchild = '>' o 'is a child of' (0.89, null 0.17), overseen = '>' o 'is supervised by' (1.00, null 0.07), **both true**; visit 3: grandchild = '>' o '>' (0.94), overseen held (1.00) |
+| Route J writes from LEARNED rules, visit 3 | 0 | **195 new composites (229 so far), precision 0.95 (n 223)**; refused: margin 400, the bridge's second fact not recorded 142 |
+| Step-by-step writes where route J abstained, visit 3 | 0 | **28, right 1.00** |
+| Never-taught test paraphrase ('A is managed by'), from the trunk: relation taught in several phrasings vs one, visits 2 / 3 | - | 0.21 (14) vs 0.07 (40) / **0.32 (31) vs 0.05 (55)** |
+| One-hop from the weights, visits 1-3 | 0.06 / 0.18 / 0.26 | 0.06 / 0.15 / 0.29 |
+| One-hop with the fast store, visits 1-3 | 0.11 / 0.26 / 0.30 | 0.13 / 0.23 / 0.32 |
+| Planted facts kept in the name memory, visits 1-2 | 34 / 63 | 34 / 68 |
+| False memories (fresh name answered with a stored name), visits 1-3 | 0.50 / 0.46 / 0.49 | 0.11 / 0.43 / 0.42 |
+| Post-train BPC, visits 1-2 | 2.028 / 2.099 | 2.030 / 2.101 |
+| Tracebacks | - | 0 |
+
+- **Recall/inference:** for the first time the rules that drive the writes are the model's own, found from facts it read from raw bytes, checked against shuffled nulls; the writes are 0.95 right, the same as the three local seeds (0.90-0.98). No false rule was adopted on any run.
+- **Consolidation:** the multi-phrasing readout is from the trunk alone: a relation taught in several phrasings carries to a never-taught paraphrase six times as often (0.32 against 0.05 at visit 3; small n). Whether the trunk recalls route J's learned-rule writes alone is measured from visit 4 (taught vs held back).
+- Unchanged so far: one-hop recall and BPC are within noise of kra67d. False memories are not addressed by kra69 (0.42-0.43 at visits 2-3). The trunk's confidence separates known-right answers from never-read questions (AUC 0.89 at visit 2); a threshold keeping 75% of right answers lets 0.05 of never-read questions through but answers only 0.41 of known facts.
+- **Pending:** visits 4-5 - writes re-derived (kept / retracted), planted facts kept at visits 3-4 (kra67d: 19 / 0), the trunk's recall of taught learned-rule writes against the held-back control, forgetting and final BPC.
+
+**Copying from context (local stand-in model; tools outside the package).** A 4-block byte LM (D 192, Wikipedia, seed 0), every training row carrying a repeated random string of 8-100 letters; INDUCTION = bits a byte on the second copy of a 32-letter string against the first.
+
+| Mixer, 10,000 steps | Random string, 1st -> 2nd copy | Fact earlier in the window vs control | Recurring names, first -> repeated | Held-out bits/byte |
+|---|---|---|---|---|
+| Tied delta rule (the GPU trunk's mixer) | no copying (training loss flat at 3.1-3.4; run stopped at step 9,500) | - | - | - |
+| Softmax attention | 4.82 -> **0.13** | **0.87** vs 4.18 | 2.25 -> 1.36 | 1.917 |
+| 3 tied delta blocks + 1 attention block | 4.81 -> **0.15** | **0.76** vs 4.30 | 2.10 -> **1.06** | **1.816** |
+
+- At 2,500 steps no mixer copies, attention included (the earlier "no arm copies" results were a limit of the test); at 6,000 steps attention begins at the very end (0.81). Attention's copying switches on suddenly (loss 3.25 -> 2.56 between steps 3,000 and 3,500); the hybrid's at about step 2,000.
+- A separate query with a short convolution (DeltaNet-style) showed no loss drop through 5,500 steps (checkpointed; the 10,000-step result is pending), with a one-head variant queued.
+- The delta-rule maths of the separate-query path was checked by hand; this is not a bug. The likely limit is memory per head (four 48 x 48 states absorbing about 256 writes a window).
+- Consequence: copy data alone does not give the tied delta trunk copying; one attention block does, and models held-out text better. Built as kra70 (block 2 of 4 attention with a separate query; on its own branch).
 
 ## 29 November: edits detected from reading on the GPU (kra62j to kra62n) - GOAL 7 ON THE GPU WITHOUT THE HARNESS; TWO HOPS LIMITED BY WHAT HAS BEEN READ
 
