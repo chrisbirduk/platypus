@@ -636,6 +636,8 @@ class Config:
     inf_distill_false_probe_n=64    #     questions per group (fresh names / missing relations / known facts; 32 before 12 Nov, 23:00); + the ABSTENTION readout
     inf_fm_gate=0                   #   3 Dec kra70 FAMILIARITY GATE (answer rule): answer (A, r) only if the fast store has read A and the name memory
                                     #     holds a fact of relation r for A, else 'unknown'; readout [DISTILLATION, FAMILIARITY GATE] on the false-memory probe
+    inf_fm_cost=0                   #   3 Dec kra71 READOUT: [DISTILLATION, GATE COST] - planted facts read but not recorded: right answers the gate would block
+    inf_fm_fresh_unread=0           #   3 Dec kra71: the false-memory probe skips made-up names the fast store has read (they are not never-read)
     inf_copy_probe=0                #   3 Dec kra70 READOUT: [IN-CONTEXT COPYING] - a random string written twice, a made-up fact stated then asked (trunk only)
     inf_copy_probe_n=48
                                     #     (risk-coverage of the trunk's confidence, explicit refusals)

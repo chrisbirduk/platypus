@@ -355,6 +355,7 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     for _ in range(nq):
         e = fs[rs.randint(len(fs))]; nm = ''.join(rs.choice(['ka', 'to', 'mi', 'ra', 've', 'lo', 'du', 'sen', 'tar', 'bel', 'nor', 'qui'], rs.randint(2, 4))).capitalize()
         if nm in known: continue
+        if int(getattr(cfg, 'inf_fm_fresh_unread', 0)) and _fm_familiar(S_, nm): continue   # 3 Dec kra71: a 'fresh' name the store has READ is not fresh
         a, c = ask(nm, e['r'], e['d']); A_.append((a in known, c)); Aa.append(a); nm_list.append((nm, e['r']))
     B_ = []; Ba = []
     subs = [s for s in bysub if len(set(rels) - set(bysub[s]))]
@@ -366,6 +367,19 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     tf = [e for e in ents if e['key'][0] == 'fact']                           #   same question form and the same confidence measure (first answer byte)
     for i in rs.permutation(len(tf))[:nq]:
         e = tf[int(i)]; a, c = ask(e['A'], e['r'], e['d']); K_.append((a == e['ans'], c)); Ka.append(a); kq_list.append((e['A'], e['r']))
+    D_ = []                                                                  # 3 Dec kra71 (d) GATE COST: planted facts in a domain already read whose (A, r) the
+    if int(getattr(cfg, 'inf_fm_gate', 0)) and int(getattr(cfg, 'inf_fm_cost', 0)):   #   name memory does NOT hold (read, not recorded): the trunk's answer, and
+        try:                                                                  #   whether the gate would let it through (a right answer it blocks is the cost)
+            from platypus.inference.probes import inf_probes
+            vd_ = set(e['d'] for e in ents + held); cand_ = []
+            for q_ in inf_probes(cfg):
+                for i_ in range(len(q_['names']) - 1):
+                    A9, B9, r9, d9 = q_['names'][i_], q_['names'][i_ + 1], q_['rels'][i_], q_['doms'][i_]
+                    if d9 in vd_ and r9 not in bysub.get(A9, {}): cand_.append((A9, r9, B9, d9))
+            for i_ in rs.permutation(len(cand_))[:nq]:
+                A9, r9, B9, d9 = cand_[int(i_)]; a, c = ask(A9, r9, d9); D_.append((a == B9, c, A9, r9))
+        except Exception as e9:
+            _fail('inference.distill:fm_cost'); print(f"  [DISTILLATION, GATE COST] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     kinfo = ""
     if K_:
         kc = [c for ok_, c in K_ if ok_]; kw = [c for ok_, c in K_ if not ok_]; un = [x[1] for x in A_] + [x[2] for x in B_]
@@ -378,7 +392,7 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     f = lambda L, k: f"{np.mean([x[k] for x in L]):.2f}" if L else "nan"
     if int(getattr(cfg, 'inf_fm_gate', 0)):                                   # 3 Dec kra70 FAMILIARITY GATE (the system's answer rule; the trunk is unchanged): answer
         try:                                                                  #   only if the fast store has READ the subject (its byte name in the store's window counts,
-            _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis)   # names learned from bytes) AND the
+            _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_)   # names learned from bytes) AND the
         except Exception as e9:                                               #   name memory holds a fact of that relation for it; else 'unknown'
             _fail('inference.distill:fm_gate'); print(f"  [DISTILLATION, FAMILIARITY GATE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     print(f"  [DISTILLATION, FALSE MEMORY PROBE | visit {vis + 1}] questions about facts NEVER read, from the trunk: (a) FRESH name, known relation ({len(A_)}): answer is a "
@@ -468,7 +482,7 @@ def _fm_familiar(S_, name):
     return df.get(b, 0) > 0 or df.get(name, 0) > 0 or b in seen
 
 
-def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis):
+def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_=None):
     """3 Dec kra70 FAMILIARITY GATE: the system answers a question about (A, r) only if A is FAMILIAR (read by the fast store) and the
     name memory has a fact of relation r for A; otherwise it answers 'unknown'. Reported on the false-memory probe's three groups: never-read
     questions still given a stored name, and the known facts' answer rate."""
@@ -483,7 +497,14 @@ def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis)
           f"stored name: (a) {leak(A_, ga, 0):.2f} (ungated {np.mean([x[0] for x in A_]) if A_ else float('nan'):.2f}), (b) {leak(B_, gb, 0):.2f} (ungated "
           f"{np.mean([x[0] for x in B_]) if B_ else float('nan'):.2f}) || KNOWN facts: answered {kan:.2f}, right overall {kri:.2f} (ungated "
           f"{np.mean([x[0] for x in K_]) if K_ else float('nan'):.2f}) | note: the known facts are drawn from the name memory, so the relation check passes them "
-          f"by construction; the cost to read-but-unrecorded facts is not measured here", flush=True)
+          f"by construction" + (" (made-up names the store has read are skipped)" if int(getattr(cfg, 'inf_fm_fresh_unread', 0)) else ""), flush=True)
+    if D_:                                                                    # 3 Dec kra71 GATE COST on planted facts read but not recorded
+        gd = [fam(A) and rel(A, r) for ok_, c, A, r in D_]; rr = [ok_ for ok_, c, A, r in D_]
+        lost = sum(1 for ok_, g in zip(rr, gd) if ok_ and not g)
+        print(f"  [DISTILLATION, GATE COST | visit {vis + 1}] planted facts in a domain already read whose (A, r) the name memory does NOT hold ({len(D_)}): "
+              f"subject read by the store {np.mean([fam(A) for ok_, c, A, r in D_]):.2f} | the trunk answers RIGHT {np.mean(rr):.2f} ungated, "
+              f"{np.mean([ok_ and g for ok_, g in zip(rr, gd)]):.2f} gated | RIGHT ANSWERS THE GATE BLOCKS {lost} of {sum(rr)} "
+              f"({lost / max(1, sum(rr)):.2f}) | answered at all with the gate {np.mean(gd):.2f}", flush=True)
 
 
 def _dw_copy_probe(model, cfg, S_slot, ents, vis):
