@@ -752,7 +752,7 @@ def kma_compose_write(model, cfg, K, S_slot, fs, vis):
         return r
     RM = {}
     if 'rules' in rmode:
-        for r1_, r2_, r3_ in list(model.__dict__.get('_rm_rules') or []) + list(model.__dict__.get('_rm_rules_real') or []): RM[(canon(r1_), canon(r2_))] = r3_
+        for r1_, r2_, r3_ in list(rm_rules_all(model)) + list(model.__dict__.get('_rm_rules_real') or []): RM[(canon(r1_), canon(r2_))] = r3_
     def rule3(r1, r2):
         if rmode == 'any': return r2
         c1, c2 = canon(r1), canon(r2)
@@ -894,6 +894,16 @@ def kma_probe_twohop(model, cfg, K, S_slot, fs, vis):
           f"{np.mean(cov):.2f}; C first on those {np.mean(okc) if okc else float('nan'):.2f} (n {len(okc)}) | compare 'inference eval' two-hop FROM THE WEIGHTS", flush=True)
 
 
+def rm_rules_all(model):
+    """2 Dec kra69: the relational module's rules + the rules ADOPTED from route J's latent program search (inf_kmc_rulej_adopt; a composite
+    relation r3 = r1 o r2 found on its recorded examples, kept while it holds); the module's rule wins for the same r3"""
+    out, seen = [], set()
+    for t in (model.__dict__.get('_rm_rules') or []): out.append(tuple(t[:3])); seen.add(str(t[2]).strip())
+    for r3, v in (model.__dict__.get('_rj_rules') or {}).items():
+        if r3 not in seen: out.append((v[0], v[1], r3))
+    return out
+
+
 def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
     """18 Nov READOUT, ROUTE A (inf_kmc_rulecomp; PREDICTION-TIME, nothing trained): COMPOSITION INSIDE THE MODEL through the key-returning
     memory - a question with a composite relation ('A is a grandchild of') is answered by TWO READS of the memory: the relational module's
@@ -905,8 +915,8 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
     W = inf_rule_world(cfg)
     if not W.get('held'): return
     ph = {k: v.split('{a} ')[1].split(' {b}')[0] for k, v in _RW_REL.items()}
-    rules = {str(t[2]).strip(): (str(t[0]).strip(), str(t[1]).strip()) for t in (model.__dict__.get('_rm_rules') or [])}
-    src = 'LEARNED rules' if rules else 'ORACLE rules (none learned yet)'
+    rules = {str(t[2]).strip(): (str(t[0]).strip(), str(t[1]).strip()) for t in rm_rules_all(model)}
+    src = ('LEARNED rules' + (' (incl. latent search)' if model.__dict__.get('_rj_rules') else '')) if rules else 'ORACLE rules (none learned yet)'
     if not rules: rules = {ph['grand']: (ph['parent'], ph['parent']), ph['skip']: (ph['mgr'], ph['mgr'])}
     te = lambda A, r: f"It is on record that {A} {r} ".encode('latin-1', 'replace')
     by_d = {}; seen = set(int(k) for k in (model.__dict__.get('_t2s') or {}).keys()); fs = [e for e in fs if 'chain' not in e]; fs0 = list(fs)   # 19 Nov: chain-form written composites are not recorded facts
@@ -1198,6 +1208,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         return not (rd9 is not None and rd9 == bridge)
                     return True
                 def comp(A, r3, O):
+                    if r3 not in rules: return None                            # 2 Dec kra69: learned-only rules may lack a composite (readouts ask ph['grand'] directly)
                     r1, r2 = rules[r3]
                     if r1 not in O or r2 not in O: return None
                     with torch.no_grad():
@@ -1316,14 +1327,17 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                     try:                                                       #   for each composite relation with recorded examples, every program of 1-2 OTHER relations
                         out9 = []                                              #   is run through route J's operators (bridge snapped) and the best on the examples kept;
                         RL9 = [r for r in OP]                                  #   found program = the learned rule? and its answers on the targets
-                        for r3, (r1g, r2g) in rules.items():
+                        ad9 = int(getattr(cfg, 'inf_kmc_rulej_adopt', 0)); RJ9 = model.__dict__.setdefault('_rj_rules', {}); nad9 = []   # 2 Dec kra69 ADOPTION
+                        if ad9 >= 2: cand9 = list(rules.items()) + [(r3_, ('none', 'none')) for r3_ in RL9 if r3_ not in rules]   #   2 = ALSO every relation with 5+ recorded facts is a candidate
+                        else: cand9 = list(rules.items()) + [(r3_, ('none', 'none')) for r3_ in (ph['grand'], ph['skip']) if ad9 and r3_ not in rules]   #   (no oracle list)
+                        for r3, (r1g, r2g) in cand9:
                             ex = [(a, b) for a, b in rel9.get(r3, []) if a in NI and b in DP][:60]
                             if len(ex) < 5 and int(getattr(cfg, 'inf_kmc_rulej_search', 0)) >= 2:   # 23 Nov kra45: the composites PLANTED in the domains read (kra44 local:
                                 kq = [k for k, v in ph.items() if v == r3]                         #   the reader records none under the rule's relation)
                                 ex = [(a_, b_) for (d_, s_, k_, a_, b_) in W['planted'] if k_ in kq and int(d_) in seen and a_ in NI and b_ in DP][:60]
                             if len(ex) < 5: continue
                             hs = torch.tensor([NI[a] for a, b in ex], device=Z.device); ans = [b for a, b in ex]; sh = list(np.random.RandomState(3).permutation(ans))
-                            best = None; bn = 0.0; n9 = 0
+                            best = None; bn = 0.0; n9 = 0; b19 = 0.0
                             with torch.no_grad():
                                 for ra in RL9:
                                     if ra == r3: continue
@@ -1334,16 +1348,33 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                         o9 = [DN[int(i)] for i in ii.tolist()]; n9 += 1
                                         acc = np.mean([o == a for o, a in zip(o9, ans)]); bn = max(bn, np.mean([o == a for o, a in zip(o9, sh)]))
                                         if best is None or acc > best[0]: best = (acc, prog)
+                                        if len(prog) == 1: b19 = max(b19, acc)
                             tg3 = [(l, C) for (d, l, r3_, C) in tg if r3_ == r3 and l in NI]; rt9 = []
                             if tg3 and len(best[1]) == 2:
                                 with torch.no_grad():
                                     v = Z[torch.tensor([NI[l] for l, C in tg3], device=Z.device)]
                                     for r_ in best[1]: v = Z[DI][(F.normalize(app(OP[r_], v), dim=-1) @ Z[DI].t()).argmax(-1)]
                                     rt9 = [DN[int(i)] == C for i, (l, C) in zip((F.normalize(v, dim=-1) @ Z[DI].t()).argmax(-1).tolist(), tg3)]
-                            out9.append(f"'{r3}': found {' o '.join(best[1])} (right on {len(ex)} recorded examples {best[0]:.2f}, shuffled null {bn:.2f}, {n9} programs) "
+                            if ad9:                                            #   ADOPT a 2-relation program as the rule for r3 if it is right on 0.8+ of the recorded
+                                ok9 = len(best[1]) == 2 and best[0] >= float(getattr(cfg, 'inf_kmc_rulej_adopt_min', 0.8)) and best[0] >= 3 * max(bn, 0.05) and best[0] >= b19 + 0.2   #   examples, 3x the shuffled
+                                if ok9: RJ9[r3] = (best[1][0], best[1][1], float(best[0]), vis); nad9.append(r3)   #   null and 0.2 above every single relation (a paraphrase
+                                elif r3 in RJ9: RJ9.pop(r3)                    #   is not a rule); dropped when it no longer holds. Used from the next sleep on
+                            if ad9 >= 2 and r3 not in rules and r3 not in nad9: continue   #   (route J writes, composing writes, step-by-step answers)
+                            out9.append(f"'{r3}': found {' o '.join(best[1])} (right on {len(ex)} recorded examples {best[0]:.2f}, shuffled null {bn:.2f}, best single relation {b19:.2f}, {n9} programs) "
                                         f"{'= the learned rule' if tuple(best[1]) == (r1g, r2g) else '!= the learned rule ' + r1g + ' o ' + r2g} | on the targets {m(rt9)}")
                         print(f"  [ROUTE J, LATENT PROGRAM SEARCH | visit {vis + 1}] programs of 1-2 relations searched over route J's operators from each composite's recorded examples (no rule given) || "
                               + (" || ".join(out9) if out9 else "no composite relation with 5+ recorded examples"), flush=True)
+                        if ad9:
+                            tr9 = {ph['grand']: {(ph['parent'], ph['parent'])}, ph['skip']: {(ph['mgr'], ph['mgr'])}}
+                            par9 = {str(a_).strip(): str(b_).strip() for a_, b_ in (model.__dict__.get('_rm_merged') or ())}
+                            cn9 = lambda r_: par9.get(r_, r_)
+                            def ok_(r3_, v_):                                  #   rule-world truth: grand = parent o parent, skip = mgr o mgr; '>' is the planted
+                                if r3_ not in (ph['grand'], ph['skip']): return 'unknown'   #   arrow frame of BOTH premises (A > B), so '> o >' is right within a family
+                                h_ = ph['parent'] if r3_ == ph['grand'] else ph['mgr']
+                                return 'TRUE' if all(cn9(x) in (h_, '>') or x in (h_, '>') for x in v_[:2]) else 'FALSE'
+                            print(f"  [ROUTE J, RULES ADOPTED | visit {vis + 1}] {'every relation with 5+ recorded facts searched' if ad9 >= 2 else 'the composite relations searched'}; "
+                                  f"adopted now {len(nad9)}, held {len(RJ9)}: " + (" | ".join(f"'{r3_}' = '{v_[0]}' o '{v_[1]}' (right {v_[2]:.2f}, since visit {v_[3] + 1}; rule-world truth {ok_(r3_, v_)})" for r3_, v_ in RJ9.items()) or "none")
+                                  + " | used from the next sleep by route J's writes, the composing writes and step-by-step answers", flush=True)
                     except Exception as e9: print(f"  [ROUTE J, LATENT PROGRAM SEARCH | visit {vis + 1}] unavailable ({type(e9).__name__}: {str(e9)[:100]})", flush=True)
                 if int(getattr(cfg, 'inf_kmc_rulej_write', 0)) and (src.startswith('LEARNED') or int(getattr(cfg, 'inf_kmc_rulecomp_oracle_write', 0))):
                     hasr = {(e['A'], str(e['r']).strip()) for e in fs0}; RW = model.__dict__.setdefault('_ra_written', {}); nw = 0; ok_ = []; why = {'margin': 0, 'same name': 0, 'B has no recorded r2 fact': 0}

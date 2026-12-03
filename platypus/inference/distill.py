@@ -338,14 +338,16 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
     share that is a STORED name (a confabulation drawn from memory), for (b) also the share that is the subject's object for ANOTHER
     relation (leakage across relations), and the mean probability of the answer's first byte (confidence)."""
     from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.jepa import cfg_seq_
     rs = np.random.RandomState(int(cfg.seed) + 4343 + vis); fs = [e for e in ents + held if e['key'][0] == 'fact']
     if len(fs) < 8: return
     known = set(e['A'] for e in fs) | set(e['ans'] for e in fs); rels = sorted(set(e['r'] for e in fs)); bysub = collections.defaultdict(dict)
     for e in fs: bysub[e['A']][e['r']] = e['ans']
     def ask(A, r, d):
         sl = int(S_slot(d)); pb = f"It is on record that {A} {r} ".encode('latin-1', 'replace'); a = _dw_greedy(model, pb, sl, 20)
-        X, _ = _ws_batch(model, [pb + b'x'])
-        with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pb) - 1].float()
+        pc = pb[-(max(2, int(cfg_seq_(model))) - 1):]                       # 2 Dec: keep the prompt's END inside the window (local seq 64: long relations crashed visit 3+)
+        X, _ = _ws_batch(model, [pc + b'x'])
+        with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pc) - 1].float()
         return a, float(F.softmax(lg, -1).max())
     nq = int(getattr(cfg, 'inf_distill_false_probe_n', 32)); ref = lambda a: a.lower().startswith(_DT_REFUSE)
     A_ = []; Aa = []                                                          # (answer strings kept for the ABSTENTION readout below)
@@ -1314,7 +1316,10 @@ def _rm_fit(rows, N, R, steps, seed, D=64, ortho=()):
     with torch.no_grad(): return F.normalize(E.detach(), dim=-1), P.detach()
 
 
-def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xself=True, ortho=True, derived=None, guards=True):
+_RM_OPT = {}
+
+
+def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xself=True, ortho=True, derived=None, guards=True, hubguard=None):
     """THE RELATIONAL MODULE'S MINER (11 Nov; used by _dw_relmod and tools/relmod_hard.py). pairs = {relation phrase: set of (a, b)}.
     The fixes from the failure analysis, each switchable for the comparison: MERGE - relation phrases whose objects agree on 80%+ of 3+
     shared subjects are one relation (a paraphrase split halves each one's facts and hides rules that cross the two phrasings);
@@ -1344,14 +1349,27 @@ def _rm_mine(pairs, steps, seed, D=64, hist=None, merge=True, data_dist=True, xs
         while par[r] != r: r = par[r]
         return r
     if merge:
+        def _mt(r, r2):
+            sh = [a for a in sub0[r2] if a in sub0[r]]
+            return len(sh) >= 3 and sum(1 for a in sh if sub0[r][a] & sub0[r2][a]) >= 0.8 * len(sh)
+        hub = set()
+        if hubguard is None: hubguard = bool(_RM_OPT.get('hubguard'))
+        if hubguard:                                                           # 1 Dec kra67 HUB GUARD: a relation that 'matches' two relations which do
+            M_ = {r: [r2 for r2 in rels0 if r2 != r and _mt(r, r2) or r2 != r and _mt(r2, r)] for r in rels0}   #   not match each other is a generic connector
+            for r in rels0:                                                    #   (kra66-B GPU: '>' from 'B > C' chain rows matched both 'is a child of'
+                ms = M_[r]                                                     #   and 'is supervised by' and merged them into one class, so no rule was
+                if any(not (_mt(x, y) or _mt(y, x)) for i9, x in enumerate(ms) for y in ms[i9 + 1:]): hub.add(r)   #   found); hubs are never merged
+            out['hubs'] = sorted(hub)
         for i, r in enumerate(rels0):
             for r2 in rels0[i + 1:]:
-                sh = [a for a in sub0[r2] if a in sub0[r]]
-                if len(sh) >= 3 and sum(1 for a in sh if sub0[r][a] & sub0[r2][a]) >= 0.8 * len(sh) and find(r) != find(r2):
+                if r in hub or r2 in hub: continue
+                if _mt(r, r2) and find(r) != find(r2):
                     par[find(r2)] = find(r); out['merged'].append((r2, r))
     cls = {}; cla = {}
     for r in rels0: cls.setdefault(find(r), set()).update(pairs[r]); cla.setdefault(find(r), set()).update(allp[r])
-    rels = [r for _, r in sorted(((len(v), r) for r, v in cls.items() if len(v) >= 4), key=lambda x: (-x[0], x[1]))[:24]]
+    rk9 = sorted(((len(v), r) for r, v in cls.items() if len(v) >= 4 and not (int(_RM_OPT.get('hubguard') or 0) >= 2 and r in out.get('hubs', ()))), key=lambda x: (-x[0], x[1])); mr9 = int(_RM_OPT.get('maxrel') or 24)   # 1 Dec kra67b: inf_rm_maxrel; kra67c: inf_rm_hubguard 2 drops hub relations ('>' from 'B > C' rows was the nearest target of every composite product, so no rule passed the check)
+    rels = [r for _, r in rk9[:mr9]]
+    if _RM_OPT.get('relreadout'): out['relcut'] = (len(rk9), mr9, [(r, n) for n, r in rk9[mr9:mr9 + 8]], [(r, n) for n, r in rk9[:mr9] if n <= 30][:8])
     out['rels'] = rels
     if len(rels) < 2: return out
     sub = {r: {} for r in rels}; obj = {r: {} for r in rels}; suba = {r: {} for r in rels}
@@ -1458,6 +1476,8 @@ def _dw_relmod(model, cfg, ents, held, vis):
             if e['key'][0] == 'fact' and 'chain' not in e: pairs.setdefault(str(e['r']).strip(), set()).add((e['A'], e['ans']))
         WR = model.__dict__.setdefault('_rm_written', {})                     # STEP 4 (inf_distill_relmod_write): facts written at earlier sleeps -
         for (r9, a9, c9) in WR: pairs.setdefault(r9, set()).add((a9, c9))      #   hops for later chains, never evidence (provenance)
+        _RM_OPT['hubguard'] = int(getattr(cfg, 'inf_rm_hubguard', 0))
+        _RM_OPT['maxrel'] = int(getattr(cfg, 'inf_rm_maxrel', 24)); _RM_OPT['relreadout'] = 1
         R = _rm_mine(pairs, steps, int(cfg.seed) * 100 + 917, hist=model.__dict__.setdefault('_rm_hist', {}), derived=set(WR))
         model.__dict__['_rm_rules'] = [tuple(str(x).strip() for x in t[:3]) for t in R['rules']]   # 17 Nov: for the composing writes (inf_kmc_compose_rule)
         rels = R['rels']; mg9 = model.__dict__.setdefault('_rm_merged', set())   # 12 Nov: the paraphrase merges, kept across sleeps (paraphrase alignment)
@@ -1500,6 +1520,7 @@ def _dw_relmod(model, cfg, ents, held, vis):
                 WR[(r9, a9, c9)] = dict(d=emA[a9]['d'], src=tuple(emA[a9].get('src') or ()), vis=vis); nw9 += 1
         print(f"  [RELATIONAL MODULE | visit {vis + 1}] {R['N']} names, {len(rels)} relations, {R['nfacts']} facts read by the store's reader"
               + (f" (paraphrases merged: {'; '.join(f'{a} = {b}' for a, b in R['merged'][:4])})" if R['merged'] else "")
+              + (f" [RELATIONS KEPT {min(R['relcut'][0], R['relcut'][1])} of {R['relcut'][0]} with 4+ facts (cap {R['relcut'][1]}); small kept {R['relcut'][3]}; first cut {R['relcut'][2]}]" if R.get('relcut') else "")
               + f"; codes 64-d, {steps} steps, one-hop on its facts {R['one']:.2f} || RULES ({R['npairs']} ordered pairs; {R['cand']} beat 3 shuffled-fact nulls on the "
               f"subjects' codes [{R['cand_alt']} over the whole matrix], kept if the chain also predicts >= 0.5 of 3+ recorded composite facts, Wilson 95% lower bound >= 0.5): {len(R['rules'])} found, {nf} FALSE"
               + (f" | true rules NOT found: {'; '.join(f'{a} o {b} -> {c}' for a, b, c in miss)}" if miss else "") + " | "
@@ -1538,6 +1559,8 @@ def _dw_relmod_real(model, cfg, S_, vis):
             if r not in top or a not in keep: continue
             for b in ob:
                 if b in keep and b != a and nf < 20000: pairs.setdefault(dec(r), set()).add((dec(a), dec(b))); nf += 1
+        _RM_OPT['hubguard'] = int(getattr(cfg, 'inf_rm_hubguard', 0))
+        _RM_OPT['maxrel'] = int(getattr(cfg, 'inf_rm_maxrel', 24)); _RM_OPT['relreadout'] = 1
         R = _rm_mine(pairs, min(800, int(getattr(cfg, 'inf_distill_relmod', 800))), int(cfg.seed) * 100 + 919, hist=model.__dict__.setdefault('_rm_hist_real', {}))
         model.__dict__['_rm_rules_real'] = [tuple(str(x).strip() for x in t[:3]) for t in R['rules']]
         G = _bench(cfg); t2e = G['_t2e']; gold = {(min(h, t), max(h, t)) for h, t, _, _ in G['rel']}
@@ -1553,6 +1576,7 @@ def _dw_relmod_real(model, cfg, S_, vis):
         g1 = [isgold(a, c) for a, r, c in pr]; g1 = [x for x in g1 if x is not None]; g2 = [isgold(a, c) for a, r, c in wr]; g2 = [x for x in g2 if x is not None]
         print(f"  [RELATIONAL MODULE, REAL TEXT | visit {vis + 1}] {len(RC)} fast-channel record keys; mined {R['nfacts']} facts, {R['N']} fillers, {len(R['rels'])} frames"
               + (f" (paraphrases merged: {'; '.join(f'{a} = {b}' for a, b in R['merged'][:4])})" if R['merged'] else "")
+              + (f" [RELATIONS KEPT {min(R['relcut'][0], R['relcut'][1])} of {R['relcut'][0]} with 4+ facts (cap {R['relcut'][1]}); small kept {R['relcut'][3]}; first cut {R['relcut'][2]}]" if R.get('relcut') else "")
               + f" | RULES {len(R['rules'])} ({R['cand']} beat the null): " + (" | ".join(f"'{t[0]}' o '{t[1]}' -> '{t[2]}' predicts {t[6]:.2f} of {t[7]}" for t in R['rules'][:6]) or "none")
               + f" || PROPOSALS {len(pr)}, on benchmark entities {len(g1)}, GOLD {np.mean(g1) if g1 else float('nan'):.2f} | would be written {len(wr)}, on benchmark entities {len(g2)}, "
               f"GOLD {np.mean(g2) if g2 else float('nan'):.2f} (nothing written) | {time.time() - t0:.0f}s", flush=True)
@@ -1762,7 +1786,8 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
     if int(getattr(cfg, 'inf_rule_steps', 0)):                                # 23 Nov kra45 STEP BY STEP ANSWERING on the rule world (the combined design: ROUTE J PLANS,
         try:                                                                   #   THE TRUNK ANSWERS EACH STEP, THE GATE CHECKS): a composite question 'A r3 ?' is answered
             from platypus.inference.realchain import _greedy_batch            #   with the relational module's LEARNED rule r3 = r1 o r2 (no rule given), hop 1 'A r1 ' by
-            LR = {str(t[2]).strip(): (str(t[0]).strip(), str(t[1]).strip()) for t in (model.__dict__.get('_rm_rules') or [])}   #   the trunk, hop 2 'B r2 ' on its own
+            from platypus.inference.kmem import rm_rules_all
+            LR = {str(t[2]).strip(): (str(t[0]).strip(), str(t[1]).strip()) for t in rm_rules_all(model)}   #   the trunk, hop 2 'B r2 ' on its own
             if not LR and int(getattr(cfg, 'inf_rule_steps_oracle', 0)): LR = {rw['grand']: (rw['parent'], rw['parent']), rw['skip']: (rw['mgr'], rw['mgr'])}   # local checks only
             was = model.training; model.eval()                                 #   answer B; confidence = the lower hop's mean byte log-probability; gate calibrated on the
             def steps(L):                                                      #   PLANTED composites (keeps 75% of the right ones). Real text (kra43 visit 4): 0.62 vs the
@@ -2086,14 +2111,35 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                   f"{sum(1 for v in decl9.values() if v[2] == 'src')} from the stored source sentence ({len(FORMS9)} question wordings)", flush=True)
         elif len(FORMS9) != len(_DT_FORMS):
             print(f"  [DISTILLATION, WORDINGS | visit {vis + 1}] {len(FORMS9)} self-written question wordings", flush=True)
+        mp9 = int(getattr(cfg, 'inf_distill_multiphrase', 0)); alt9 = {}         # 2 Dec MULTI-PHRASING (local synthetic world: six stem-free phrasings carry an edit
+        if mp9 >= 1:                                                           #   to never-taught wordings 0.45 vs 0.12 for three): each fact's question wordings are
+            eqm = {}                                                           #   spread over its relation AND the phrasings the relational module merged with it
+            for a9, b9 in (model.__dict__.get('_rm_merged') or ()):            #   from the text (same rows per fact, so no extra weight); the test paraphrases
+                a9, b9 = str(a9).strip(), str(b9).strip(); eqm.setdefault(a9, {a9}).add(b9); eqm.setdefault(b9, {b9}).add(a9)   #   (_DT_PARA) are never taught
+            for _ in range(3):
+                for r9 in list(eqm): eqm[r9] = eqm[r9].union(*[eqm.get(x, set()) for x in eqm[r9]])
+            tp9 = set(_DT_PARA.values())
+            for e in ents:
+                r9 = str(e['r']).strip(); al_ = sorted(x for x in eqm.get(r9, ()) if x != r9 and x not in tp9)[:mp9 - 1]
+                if al_: alt9[repr(e['key'])] = [e['r']] + al_
+            try:
+                hasa = lambda e: any(x != str(e['r']).strip() and x not in tp9 for x in eqm.get(str(e['r']).strip(), ()))
+                ra9 = [_dt_recall_para(model, S_slot, L) for L in ([e for e in ents if hasa(e)], [e for e in ents if not hasa(e)], [e for e in held if hasa(e)], [e for e in held if not hasa(e)])]
+                fr9 = lambda x: f"{x[0]:.2f} ({x[1]})"
+                print(f"  [DISTILLATION, MULTI-PHRASING | visit {vis + 1}] {len(alt9)} of {len(ents)} facts and conclusions taught in up to {mp9} phrasings of their relation "
+                      f"(merged by the relational module; e.g. {sorted({' / '.join(v) for v in alt9.values()})[:3]}) | FROM THE TRUNK, the never-taught test paraphrase "
+                      f"('A is managed by'): taught, relation HAS merged phrasings {fr9(ra9[0])}, has none {fr9(ra9[1])} || never taught: has {fr9(ra9[2])}, none {fr9(ra9[3])}", flush=True)
+            except Exception as e9:
+                _fail('inference.distill:multiphrase'); print(f"  [DISTILLATION, MULTI-PHRASING] readout unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         for e in ents:
             k_ = repr(e['key']); sl = int(S_slot(e['d']))
             own9 = f"{e['A']} {e['r']} {e['ans']}.".encode('latin-1', 'replace')   #   (never the row's own fact as its descriptor)
             d1 = [d for d in brd.get(e['ans'], []) if d != own9] if e['key'][0] == 'fact' else None
             d2 = [d for d in brd.get(e['A'], []) if d != own9] if e['key'][0] == 'fact' else None
             nfc9 = int(getattr(cfg, 'inf_distill_forms_conc', 0))           # 17 Nov (queue 50): conclusions (no source sentences) taught in FEWER wordings
+            ph9 = alt9.get(k_)
             for j9, fm in enumerate(FORMS9[:nfc9] if (nfc9 > 0 and e['key'][0] != 'fact') else FORMS9):
-                pb = fm.format(A=e['A'], r=e['r']).encode('latin-1', 'replace'); ab = (e['ans'] + '.').encode('latin-1', 'replace'); tl = None
+                pb = fm.format(A=e['A'], r=(ph9[j9 % len(ph9)] if ph9 else e['r'])).encode('latin-1', 'replace'); ab = (e['ans'] + '.').encode('latin-1', 'replace'); tl = None
                 if d2:                                                         #   BRIDGE ANCHORING: the bridge as SUBJECT - its descriptor before the question,
                     rm9 = L09 - 1 - len(pb) - len(ab) - 1                          #   trimmed from the left to keep the answer in the window
                     if rm9 >= 8: pb = d2[j9 % len(d2)][-rm9:] + b' ' + pb

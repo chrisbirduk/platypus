@@ -1,5 +1,6 @@
 """Probe evaluation, CLS measurements and REM examination."""
 from platypus.common import _fail
+import collections
 import math
 import numpy as np
 import torch
@@ -51,6 +52,28 @@ def inf_eval(model,cfg,S_,tag):
                 print(f"  [inference eval | fast store names] probe names in the store {len(pn_&set(nmd_))}/{len(pn_)} | lower-case names {sum(1 for n_ in nmd_ if n_[:1].islower())}/{len(nmd_)} | "
                       f"commonest store names (window count) {[(n_.decode('latin-1','replace'),df_.get(n_,0)) for n_ in ex_]} | mean |M| row norm, whole store {float(Mn_.mean()):.4f}",flush=True)
             except Exception as e8_: print(f"  [inference eval | fast store names] unavailable ({type(e8_).__name__}: {e8_})"[:200],flush=True)
+            try:                                                                # 1 Dec readout: PROBE-FACT FUNNEL - where a probe's one-hop fact is lost
+                FX9_=S_.get('facts',[]) or []; nmd9_=_INFM.get('names',{}); ch9_=inf_probes(cfg); prs_=[]
+                for q_ in ch9_:
+                    nm9_=q_['names']; prs_+=[(nm9_[i_],nm9_[i_+1]) for i_ in range(len(nm9_)-1)]
+                An_=collections.Counter(); pairs_=set(); live_=set(); allnm_=set()
+                for f_ in FX9_:
+                    a9_,b9_=f_.get('A'),f_.get('B')
+                    if not a9_ or not b9_: continue
+                    allnm_.update((a9_,b9_)); pairs_.add(frozenset((a9_,b9_)))
+                    if not f_.get('freed'): live_.add(frozenset((a9_,b9_)))
+                res_=S_.get('res') or []
+                def seen_(x_): return any(x_ in (s9_ if isinstance(s9_,str) else s9_.decode('latin-1','replace')) for s9_ in list(res_)[-3000:]) if res_ else None
+                def fz_(x_): return any((x_ in y_ or y_ in x_) and x_!=y_ and len(y_)>=3 for y_ in allnm_)
+                n_=len(prs_); c_=collections.Counter()
+                for a9_,b9_ in prs_:
+                    c_['A a fact name']+=a9_ in allnm_; c_['B a fact name']+=b9_ in allnm_
+                    c_['A only as part of another name']+=(a9_ not in allnm_ and fz_(a9_)); c_['B only as part of another name']+=(b9_ not in allnm_ and fz_(b9_))
+                    c_['pair a fact record']+=frozenset((a9_,b9_)) in pairs_; c_['pair live (not freed)']+=frozenset((a9_,b9_)) in live_
+                    c_['A in the store']+=a9_.encode('latin-1') in nmd9_; c_['B in the store']+=b9_.encode('latin-1') in nmd9_
+                print(f"  [inference eval | PROBE-FACT FUNNEL] {n_} probe one-hop pairs; {len(FX9_)} fact records, {len(allnm_)} names in them | "
+                      +' | '.join(f"{k_} {v_/max(1,n_):.2f}" for k_,v_ in c_.items()),flush=True)
+            except Exception as e9_: print(f"  [inference eval | PROBE-FACT FUNNEL] unavailable ({type(e9_).__name__}: {e9_})"[:200],flush=True)
             if int(getattr(cfg,'inf_cue_repair',0)):
                 try: _cue_readout(model,cfg,S_)
                 except Exception as e9_: _fail('inference.evaluate:48'); print(f"  [inference CUE REPAIR] readout unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)

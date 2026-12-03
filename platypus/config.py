@@ -514,6 +514,10 @@ class Config:
     inf_nm_max=384                  #   name memory: most entries (newest conclusions up to half, then newest recorded facts)
     inf_nm_selfc=1.0                #   name memory: self-contrast weight when fitting values
     inf_nm_min_seen=2               #   name memory: a recorded fact must have been seen in at least this many sentences (most seen first)
+    inf_nm_assoc=0.0                #   1 Dec kra67: >0 = a name-memory / question-pool fact must be seen together >= this x the chance count df(A) df(B) / windows read
+    inf_nm_trace=0                  #   1 Dec kra67b READOUT: where each planted probe fact drops out of the name memory (not recorded / name or relation rejected / too few sightings / association / outranked at the cap)
+    inf_nm_pairseen=0               #   1 Dec kra67d: rank name-memory facts by the sightings of the name PAIR over every relation phrase linking them (a planted fact read in several wordings split its count)
+    inf_nm_rank_oe=0                #   2 Dec kra68: 1 = name-memory facts ranked by sightings / (c + chance sightings from the names window counts), c = median chance level of all candidates
     inf_nm_min_entries=32           #   name memory: stays off until it holds this many facts (its slot gate needs material)
     inf_nm_value='hidden'           #   name memory: 'hidden' (default) = a fitted change to the edited layer's output; 'logit' = the stored answer
                                     #   byte raised to beat the best other byte by inf_nm_margin nats, nothing fitted (local full run, 10 Nov: recall
@@ -559,6 +563,8 @@ class Config:
     inf_distill_wake_spaced=0       #   11 Nov: 1 = SPACED REHEARSAL: facts answered in a taught wording at a sleep sampled 1/interval (doubling to 16)
     inf_distill_opalg=0             # 11 Nov READOUT: OPERATOR ALGEBRA on the rule world - relation operators on the trunk's name codes compose? discover the rules (vs a shuffled null)?
     inf_distill_relmod=0            # 11 Nov READOUT (step 3): RELATIONAL MODULE - N training steps of free name codes + relation operators on the reader's facts; rules vs a shuffled null, proposed composite facts scored (nothing written)
+    inf_rm_hubguard=0               # 1 Dec kra67: the relational module never merges a HUB relation (one that matches two relations that do not match each other; kra66-B GPU merged child-of and supervised-by into '>')
+    inf_rm_maxrel=24                # 1 Dec kra67b: the relational module keeps this many relations (largest first; kra66-B / kra67a GPU hit 24 with byte names and learned no rules)
     inf_distill_relmod_write=0      # 11 Nov STEP 4 (ONE MODEL CHANGE): 1 = the relational module's written facts (rule verified 0.9+, stored premises) join the question pool; a fifth held back
     inf_reader_chunk=0              # 11 Nov FAST SEQUENCE CHANNEL READER: 1 = online counts of the text read; frames = common word sequences, fillers = what varies;
                                     #   (filler, frame, filler) records into a SEPARATE evidence record S_['relc'] (readouts: [READER vs GOLD], relational module on real text)
@@ -625,6 +631,7 @@ class Config:
                                     #     ALIGNED too (question -> declaration, no answer label); the other half stays the pure control
     inf_distill_align_para=0        #   12 Nov PARAPHRASE ALIGNMENT (toy: never-taught facts asked in a paraphrase 0.61 -> 0.82): 1 = taught facts also asked with
                                     #     each paraphrase of their relation the relational module merged from the text, aligned to the stored declaration (no labels)
+    inf_distill_multiphrase=0       #   2 Dec MULTI-PHRASING: > 1 = each fact's distillation wordings spread over up to this many phrasings of its relation (the relational module's merges; test paraphrases never taught)
     inf_distill_false_probe=1       #   12 Nov READOUT: FALSE MEMORY PROBE - questions about facts never read (fresh names; known subjects with a relation they lack)
     inf_distill_false_probe_n=64    #     questions per group (fresh names / missing relations / known facts; 32 before 12 Nov, 23:00); + the ABSTENTION readout
                                     #     (risk-coverage of the trunk's confidence, explicit refusals)
@@ -880,6 +887,8 @@ class Config:
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep
     inf_kmc_rulej_retract_contra=0  #   23 Nov kra47 MODEL CHANGE: step-by-step writes retracted when route J (gate + seeds) contradicts them
     inf_kmc_rulej_search=0          #   23 Nov kra44 READOUT: LATENT PROGRAM SEARCH over route J's operators from each composite's recorded examples
+    inf_kmc_rulej_adopt=0           #   2 Dec kra69: 1 = rules found by route J's latent program search (composite relations of the rule world) are ADOPTED as rules for writes and step-by-step answers; 2 = every relation with 5+ recorded facts searched (no oracle list)
+    inf_kmc_rulej_adopt_min=0.8     #   2 Dec kra69: the adopted program must be right on at least this share of the composite's recorded examples (local checks: lower, to exercise the path)
     inf_rti_tentative=0             #   19 Nov kra12 MODEL CHANGE: real-text inferences written TENTATIVE; taught and in the memory only once a later relational record confirms them
     inf_rti_fade=4                  #   19 Nov kra12: visits after which an unconfirmed tentative inference fades (removed; never taught against)
     inf_rti_conf_min=1              #   19 Nov kra12: relational records of the pair since the write needed to confirm
