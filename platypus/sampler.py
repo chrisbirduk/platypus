@@ -183,28 +183,43 @@ class Teachers:
                 h=h+_stk_lin(mm_,P['mo_w'],P['mo_b'])
         return [s._out(h[m]) for m in range(M)]
 
+def _lattn_ring(b, k, v, q, st, Bn):
+    """C2 / kra70 attention block, one position, state IN PLACE (graph-capturable): a CIRCULAR ring of the last W normalised keys and
+    values, P = the step each slot was written at (-1 = empty), n = this block's step counter. Reads the previous W positions (and a
+    null slot) with scale_h x cos(q_t, k_j) + bias_h[t - j], then writes position t. The same code runs eager and inside the CUDA graph."""
+    mh=getattr(b,'mh',1); C=b.d_state; dh=C//mh; Wn=b.la_W; R=Bn*mh; dev=k.device
+    with torch.autocast(device_type=dev.type, enabled=False):
+        kr=F.normalize(k.float().reshape(R,dh),dim=-1); vr=v.float().reshape(R,dh)
+        qr=F.normalize(q.float().reshape(R,dh),dim=-1) if q is not None else kr
+        if 'P' not in st:
+            st['K']=torch.zeros(R,Wn,dh,device=dev); st['V']=torch.zeros(R,Wn,dh,device=dev)
+            st['P']=torch.full((Wn,),-1,dtype=torch.long,device=dev); st['n']=torch.zeros(1,dtype=torch.long,device=dev)
+        off=(st['n']-st['P']).clamp(1,Wn)                                      # (Wn,) distance back to each slot's position
+        bias=b.la_rel.float()[:,off-1].repeat(Bn,1)                            # (R,Wn)
+        sc=torch.bmm(st['K'],qr.unsqueeze(-1)).squeeze(-1)*torch.exp(b.la_scale.float()).repeat(Bn)[:,None]+bias
+        sc=sc.masked_fill((st['P']<0)[None],float('-inf'))
+        Pm=F.softmax(torch.cat([sc,torch.zeros_like(sc[:,:1])],-1),-1)[:,:Wn]
+        out=torch.bmm(Pm.unsqueeze(1),st['V']).squeeze(1).reshape(Bn,1,C)
+        sl=torch.remainder(st['n'],Wn)
+        st['K'].index_copy_(1,sl,kr.unsqueeze(1)); st['V'].index_copy_(1,sl,vr.unsqueeze(1)); st['P'].index_copy_(0,sl,st['n']); st['n'].add_(1)
+    return out
+
 @torch.no_grad()
 def _rec_step(b, x, st):
     """One token through block b in RECURRENT form (eval): x (B,1,d) residual; st = this block's state (memory S per head, the last
     conv-width keys/values). Same arithmetic as the parallel WY solve: S <- a S; out = S k; S <- S + beta (v - out) k^T."""
     hl=b.ln(x); Bn=x.shape[0]; C=b.d_state; x0=x
     if getattr(b,'lattn',False):                                  # C2: sliding-window attention over a ring of the last W keys / values
-        mh=getattr(b,'mh',1); mk=getattr(b,'mk',0); dh=C//mh; Wn=b.la_W; R=Bn*mh
-        k=b.Wk(hl); v=b.Wv(hl)
+        mk=getattr(b,'mk',0); k=b.Wk(hl); v=b.Wv(hl); lq=bool(getattr(b,'la_q',False)); q=b.Wq(hl) if lq else None   # 3 Dec kra70: separate query
         if mk>0:
             if 'bk' not in st: st['bk']=torch.zeros(Bn,mk,C,dtype=k.dtype,device=k.device); st['bv']=torch.zeros(Bn,mk,C,dtype=v.dtype,device=v.device)
             st['bk']=torch.cat([st['bk'][:,1:],k],1); st['bv']=torch.cat([st['bv'][:,1:],v],1)
             k=F.conv1d(st['bk'].transpose(1,2),b.conv_k.to(k.dtype),groups=C).transpose(1,2)
             v=F.conv1d(st['bv'].transpose(1,2),b.conv_v.to(v.dtype),groups=C).transpose(1,2)
-        with torch.autocast(device_type=x.device.type, enabled=False):
-            kr=F.normalize(k.float().reshape(R,dh),dim=-1); vr=v.float().reshape(R,dh)
-            if 'K' not in st: st['K']=torch.zeros(R,Wn,dh,device=x.device); st['V']=torch.zeros(R,Wn,dh,device=x.device); st['cnt']=0
-            sc=torch.bmm(st['K'],kr.unsqueeze(-1)).squeeze(-1)*torch.exp(b.la_scale.float()).repeat(Bn)[:,None]+b.la_rel.float().flip(-1).repeat(Bn,1)
-            valid=torch.arange(Wn,device=x.device)>=Wn-st['cnt']
-            sc=sc.masked_fill(~valid[None],float('-inf'))
-            Pm=F.softmax(torch.cat([sc,torch.zeros_like(sc[:,:1])],-1),-1)[:,:Wn]
-            out=torch.bmm(Pm.unsqueeze(1),st['V']).squeeze(1).reshape(Bn,1,C)
-            st['K']=torch.cat([st['K'][:,1:],kr.unsqueeze(1)],1); st['V']=torch.cat([st['V'][:,1:],vr.unsqueeze(1)],1); st['cnt']+=1
+            if lq:
+                if 'bq' not in st: st['bq']=torch.zeros(Bn,mk,C,dtype=q.dtype,device=q.device)
+                st['bq']=torch.cat([st['bq'][:,1:],q],1); q=F.conv1d(st['bq'].transpose(1,2),b.conv_q.to(q.dtype),groups=C).transpose(1,2)
+        out=_lattn_ring(b,k,v,q,st,Bn)
     elif getattr(b,'loc',False):                                  # LOCAL FILTER: the previous K values
         v=b.Wv(hl); K=b.conv_loc.shape[-1]
         if 'bl' not in st: st['bl']=torch.zeros(Bn,K,C,dtype=v.dtype,device=v.device)
@@ -405,7 +420,9 @@ def _rec_step_ip(b,x,g,tb):
     """_rec_step with every state write IN PLACE at a device-side position tb (graph-capturable): local-filter blocks and windowed
     delta-rule blocks (decay, per-token beta, block-level write-key preconditioner whose D is refreshed on the host between replays)."""
     hl=b.ln(x); Bn=x.shape[0]; C=b.d_state; x0=x
-    if getattr(b,'loc',False):
+    if getattr(b,'lattn',False):                                                # kra70: attention block (no convolution; checked in _rsg_supported)
+        out=_lattn_ring(b,b.Wk(hl),b.Wv(hl),b.Wq(hl) if getattr(b,'la_q',False) else None,g,Bn)
+    elif getattr(b,'loc',False):
         v=b.Wv(hl)
         out=F.conv1d(g['bl'].transpose(1,2),b.conv_loc.to(v.dtype),groups=C).transpose(1,2).float()
         g['bl'].copy_(torch.cat([g['bl'][:,1:],v],1))
@@ -440,7 +457,11 @@ def _rsg_supported(TT,blocks,sts,t):
     if getattr(TT,'cnt',None) is not None or _SAMP['W']<=0: return 'count features or no window'
     if _PREC['p'] and _PREC['C']<=0: return 'per-token preconditioner'
     for b,st in zip(blocks,sts):
-        if getattr(b,'lattn',False) or getattr(b,'mk',0) or getattr(b,'dp2',False) or getattr(b,'mq',False): return 'block type'
+        if getattr(b,'lattn',False):                                           # kra70: attention blocks replay in the graph (ring state in place)
+            if getattr(b,'mk',0): return 'attention block with a convolution'
+            if 'P' not in st: return 'attention state missing'
+            continue
+        if getattr(b,'mk',0) or getattr(b,'dp2',False) or getattr(b,'mq',False): return 'block type'
         if getattr(b,'loc',False):
             if 'bl' not in st: return 'local state missing'
         else:
@@ -470,6 +491,7 @@ def _rsg_run(TT,role,blocks,sts,groups,x,t,hist,xw_,T,temp,gen,seq):
     gst=[]
     for b,st in zip(blocks,sts):
         if getattr(b,'loc',False): gst.append({'bl':st['bl'].clone()})
+        elif getattr(b,'lattn',False): gst.append({k_:st[k_].clone() for k_ in ('K','V','P','n')})
         else:
             g={k_:st[k_].clone() for k_ in ('U','K','Lw','Lc')}
             if _PREC['p']: g['kc']=st['kc'].clone(); g['kD']=st['kD'].clone() if 'kD' in st else torch.zeros_like(st['kc'])

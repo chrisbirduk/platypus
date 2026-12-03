@@ -129,15 +129,17 @@ def _kw_rec(st,kr):
     D=(st['kc']/st['kn']*dh+0.1).pow(-_PREC['p']).clamp(0.25,4.0); kw=D*kr
     return kw/(kw*kr).sum(-1,keepdim=True).clamp(min=1e-6)
 
-def _local_attn(k, v, mh, B, T, la_scale, la_rel, W):
-    """Chunked sliding-window attention (fp32): position t reads positions t-W..t-1 (and a null slot)."""
+def _local_attn(k, v, mh, B, T, la_scale, la_rel, W, q=None, sg=None):
+    """Chunked sliding-window attention (fp32): position t reads positions t-W..t-1 (and a null slot). q: a SEPARATE query (3 Dec
+    kra70, lattn_query; None = the key reads, as before). sg (B,T): v9 run masking - position t reads no key before sg[b,t]."""
     with torch.autocast(device_type=k.device.type, enabled=False):
         C=k.shape[-1]; dh=C//mh; BH=B*mh
         sp=lambda z: z.float().reshape(B,T,mh,dh).transpose(1,2).reshape(BH,T,dh)
         kn=F.normalize(sp(k),dim=-1); vv=sp(v); n_=-(-T//W); Tp=n_*W
         kp=F.pad(kn,(0,0,W,Tp-T)); vp=F.pad(vv,(0,0,W,Tp-T))
         Kc=kp.unfold(1,2*W,W).permute(0,1,3,2); Vc=vp.unfold(1,2*W,W).permute(0,1,3,2)          # (BH,n,2W,dh)
-        Qc=F.pad(kn,(0,0,0,Tp-T)).reshape(BH,n_,W,dh)
+        qn=kn if q is None else F.normalize(sp(q),dim=-1)
+        Qc=F.pad(qn,(0,0,0,Tp-T)).reshape(BH,n_,W,dh)
         sc=torch.exp(la_scale.float()).repeat(B)                                                  # (BH,)
         S=torch.einsum('bnqd,bnkd->bnqk',Qc,Kc)*sc[:,None,None,None]
         a_=torch.arange(W,device=k.device)[:,None]; b_=torch.arange(2*W,device=k.device)[None,:]; off=W+a_-b_
@@ -145,7 +147,13 @@ def _local_attn(k, v, mh, B, T, la_scale, la_rel, W):
         kabs=torch.arange(n_,device=k.device)[:,None]*W-W+torch.arange(2*W,device=k.device)[None,:]       # (n,2W) absolute key position
         mask=ok[None,:,:]&(kabs>=0)[:,None,:]                                                     # (n,W,2W)
         bias=la_rel.float().repeat(B,1)[:,(off-1).clamp(0,W-1)]                                    # (BH,W,2W)
-        S=(S+bias[:,None]).masked_fill(~mask[None],float('-inf'))
+        S=S+bias[:,None]
+        if sg is not None:                                                                        # run masking: keys before the run start excluded
+            sgp=F.pad(sg.to(k.device).long(),(0,Tp-T)).reshape(B,n_,W)                            # (B,n,W) run start of each query position
+            okr=(kabs[None,:,None,:]>=sgp[...,None])                                              # (B,n,W,2W)
+            okr=okr[:,None].expand(B,mh,n_,W,2*W).reshape(BH,n_,W,2*W)
+            S=S.masked_fill(~okr,float('-inf'))
+        S=S.masked_fill(~mask[None],float('-inf'))
         Pm=F.softmax(torch.cat([S,torch.zeros_like(S[...,:1])],-1),-1)[...,:2*W]
         out=torch.einsum('bnqk,bnkd->bnqd',Pm,Vc).reshape(BH,Tp,dh)[:,:T]
         return out.reshape(B,mh,T,dh).transpose(1,2).reshape(B,T,C)
@@ -614,6 +622,11 @@ class DeltaBlock(nn.Module):
         plus a null slot (reads nothing when nothing matches); keys / values from the same projections and short convolution."""
         s.lattn=True; s.la_W=int(cfg.lattn_window); mh=getattr(s,'mh',1); dev=s.Wk.weight.device
         s.la_scale=nn.Parameter(torch.full((mh,),math.log(8.0),device=dev)); s.la_rel=nn.Parameter(torch.zeros(mh,s.la_W,device=dev))
+        s.la_q=bool(int(getattr(cfg,'lattn_query',0)))                         # 3 Dec kra70 HYBRID TRUNK: a SEPARATE query (starts as a copy of the key
+        if s.la_q:                                                             #   projection, so the block starts out computing what the tied one does).
+            s.Wq=nn.Linear(s.d_model,s.d_state,bias=False).to(dev); s.Wq.weight.data.copy_(s.Wk.weight.data)   # Local test (qk_test, 10k steps): tied
+            if getattr(s,'mk',0)>0:                                            #   delta blocks never copy; one attention block with a separate query
+                w=torch.zeros(s.d_state,1,s.mk,device=dev); w[:,0,-1]=1.0; s.conv_q=nn.Parameter(w)   #   copies (random string 4.81 -> 0.15 bits)
     def setup_nov(s, cfg):
         """NOVELTY RESERVE: nov_pool closed MLP slices (zero-init output: opening one does not change the function)."""
         k=max(1,int(round(2*cfg.d_model*cfg.init_mlp_mult*cfg.nov_frac))); dev=s.Wv.weight.device
@@ -678,9 +691,12 @@ class DeltaBlock(nn.Module):
             return F.conv1d(zt,s.conv_loc.to(zt.dtype),groups=s.d_state)[...,:T].transpose(1,2).float()
         mh=getattr(s,'mh',1); mk=getattr(s,'mk',0); mq=getattr(s,'mq',False); mb=getattr(s,'mb',False)
         if getattr(s,'lattn',False):                                            # C2: sliding-window attention
-            k=_wl(s,'Wk',h); v=_wl(s,'Wv',h)
-            if mk>0: k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
-            return _local_attn(k,v,mh,B,T,s.la_scale,s.la_rel,s.la_W)
+            k=_wl(s,'Wk',h); v=_wl(s,'Wv',h); q=_wl(s,'Wq',h) if getattr(s,'la_q',False) else None
+            if mk>0:
+                k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
+                if q is not None: q=s._conv(q,s.conv_q)
+            sg_=_SEG['s']; sg_=sg_ if (sg_ is not None and tuple(sg_.shape)==(B,T)) else None
+            return _local_attn(k,v,mh,B,T,s.la_scale,s.la_rel,s.la_W,q=q,sg=sg_)
         k=_wl(s,'Wk',h); v=_wl(s,'Wv',h); q=_wl(s,'Wq',h) if mq else None
         if mk>0:
             k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)

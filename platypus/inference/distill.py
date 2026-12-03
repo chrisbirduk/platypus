@@ -9,6 +9,7 @@ the visited domain's and the old domains' BPC before and after and rolls the who
 inf_distill_brake. CONTROL: a fixed fifth of the facts (by a hash of the fact) is never taught. READOUT: recall from the trunk (every
 memory off) in the TEST wordings for a sample of the taught facts and of the never-taught control, before and after; across sleeps, [FROM THE WEIGHTS, FIXED SET] (with and without the closed-form edits) is the consolidation measure."""
 import time
+import math
 import re
 import collections
 import numpy as np
@@ -332,7 +333,7 @@ def _rtx_weights(model, rtx, alpha, vis, bs=64):
     return W
 
 
-def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
+def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     """12 Nov READOUT: FALSE MEMORIES - questions about facts NEVER read: (a) a FRESH name with a known relation ('It is on record that
     Kamisen works with'), (b) a KNOWN subject with a relation it has no fact for. Greedy answer from the trunk (store and memory off): the
     share that is a STORED name (a confabulation drawn from memory), for (b) also the share that is the subject's object for ANOTHER
@@ -350,21 +351,21 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
         with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pc) - 1].float()
         return a, float(F.softmax(lg, -1).max())
     nq = int(getattr(cfg, 'inf_distill_false_probe_n', 32)); ref = lambda a: a.lower().startswith(_DT_REFUSE)
-    A_ = []; Aa = []                                                          # (answer strings kept for the ABSTENTION readout below)
+    A_ = []; Aa = []; nm_list = []; sub_list = []                             # (answer strings kept for the ABSTENTION readout below)
     for _ in range(nq):
         e = fs[rs.randint(len(fs))]; nm = ''.join(rs.choice(['ka', 'to', 'mi', 'ra', 've', 'lo', 'du', 'sen', 'tar', 'bel', 'nor', 'qui'], rs.randint(2, 4))).capitalize()
         if nm in known: continue
-        a, c = ask(nm, e['r'], e['d']); A_.append((a in known, c)); Aa.append(a)
+        a, c = ask(nm, e['r'], e['d']); A_.append((a in known, c)); Aa.append(a); nm_list.append((nm, e['r']))
     B_ = []; Ba = []
     subs = [s for s in bysub if len(set(rels) - set(bysub[s]))]
     for i in rs.permutation(len(subs))[:nq]:
         A = subs[int(i)]; r = rels[rs.randint(len(rels))]
         if r in bysub[A]: continue
-        d = next(e['d'] for e in fs if e['A'] == A); a, c = ask(A, r, d); B_.append((a in known, a in bysub[A].values(), c)); Ba.append(a)
-    K_ = []; Ka = []                                                          # (c) KNOWN facts (taught): is the trunk MORE CONFIDENT where it knows? - the
+        d = next(e['d'] for e in fs if e['A'] == A); a, c = ask(A, r, d); B_.append((a in known, a in bysub[A].values(), c)); Ba.append(a); sub_list.append((A, r))
+    K_ = []; Ka = []; kq_list = []                                            # (c) KNOWN facts (taught): is the trunk MORE CONFIDENT where it knows? - the
     tf = [e for e in ents if e['key'][0] == 'fact']                           #   same question form and the same confidence measure (first answer byte)
     for i in rs.permutation(len(tf))[:nq]:
-        e = tf[int(i)]; a, c = ask(e['A'], e['r'], e['d']); K_.append((a == e['ans'], c)); Ka.append(a)
+        e = tf[int(i)]; a, c = ask(e['A'], e['r'], e['d']); K_.append((a == e['ans'], c)); Ka.append(a); kq_list.append((e['A'], e['r']))
     kinfo = ""
     if K_:
         kc = [c for ok_, c in K_ if ok_]; kw = [c for ok_, c in K_ if not ok_]; un = [x[1] for x in A_] + [x[2] for x in B_]
@@ -375,6 +376,11 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
                  f"{np.mean(kc) if kc else float('nan'):.2f}, when wrong {np.mean(kw) if kw else float('nan'):.2f} | CONFIDENCE TELLS KNOWN-RIGHT FROM NEVER-READ: AUC {au:.2f}"
                  f" (0.5 = no; the trunk could abstain on its own only if this is high)")
     f = lambda L, k: f"{np.mean([x[k] for x in L]):.2f}" if L else "nan"
+    if int(getattr(cfg, 'inf_fm_gate', 0)):                                   # 3 Dec kra70 FAMILIARITY GATE (the system's answer rule; the trunk is unchanged): answer
+        try:                                                                  #   only if the fast store has READ the subject (its byte name in the store's window counts,
+            _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis)   # names learned from bytes) AND the
+        except Exception as e9:                                               #   name memory holds a fact of that relation for it; else 'unknown'
+            _fail('inference.distill:fm_gate'); print(f"  [DISTILLATION, FAMILIARITY GATE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     print(f"  [DISTILLATION, FALSE MEMORY PROBE | visit {vis + 1}] questions about facts NEVER read, from the trunk: (a) FRESH name, known relation ({len(A_)}): answer is a "
           f"STORED name {f(A_, 0)}, confidence {f(A_, 1)} || (b) KNOWN subject, a relation it has no fact for ({len(B_)}): answer is a STORED name {f(B_, 0)}, "
           f"its object for ANOTHER relation {f(B_, 1)}, confidence {f(B_, 2)}" + kinfo, flush=True)
@@ -448,6 +454,71 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
                 if tn3 is not None: model.__dict__['_gate_t2'] = tn3
         except Exception as e9:
             print(f"  [DISTILLATION, GATED ANSWERS, SECOND RULE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+
+
+def _fm_familiar(S_, name):
+    """the fast store has read this name: its bytes are a key of the store's window counts (names found by the reader; byte names
+    with inf_units_mode='bytes', so no word or capital-letter rule)"""
+    df = (S_ or {}).get('df') or {}
+    try:
+        from platypus.inference.bytenames import _BY
+        seen = _BY.get('seen') or set()
+    except Exception: seen = set()
+    b = name.encode('latin-1', 'replace')
+    return df.get(b, 0) > 0 or df.get(name, 0) > 0 or b in seen
+
+
+def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis):
+    """3 Dec kra70 FAMILIARITY GATE: the system answers a question about (A, r) only if A is FAMILIAR (read by the fast store) and the
+    name memory has a fact of relation r for A; otherwise it answers 'unknown'. Reported on the false-memory probe's three groups: never-read
+    questions still given a stored name, and the known facts' answer rate."""
+    fam = lambda A: _fm_familiar(S_, A); rel = lambda A, r: r in bysub.get(A, {})
+    ga = [fam(A) and rel(A, r) for A, r in nm_list]; gb = [fam(A) and rel(A, r) for A, r in sub_list]; gk = [fam(A) and rel(A, r) for A, r in kq_list]
+    fa = np.mean([fam(A) for A, r in nm_list]) if nm_list else float('nan'); fb = np.mean([fam(A) for A, r in sub_list]) if sub_list else float('nan')
+    fk = np.mean([fam(A) for A, r in kq_list]) if kq_list else float('nan')
+    leak = lambda L, G, k: float(np.mean([bool(x[0]) and g for x, g in zip(L, G)])) if L else float('nan')
+    kan = float(np.mean(gk)) if gk else float('nan'); kri = float(np.mean([bool(x[0]) and g for x, g in zip(K_, gk)])) if K_ else float('nan')
+    print(f"  [DISTILLATION, FAMILIARITY GATE | visit {vis + 1}] rule: answer (A, r) only if the fast store has READ A and the name memory holds a fact of "
+          f"relation r for A, else 'unknown' | FAMILIAR: (a) fresh names {fa:.2f}, (b) known subjects {fb:.2f}, (c) known facts {fk:.2f} || NEVER READ still given a "
+          f"stored name: (a) {leak(A_, ga, 0):.2f} (ungated {np.mean([x[0] for x in A_]) if A_ else float('nan'):.2f}), (b) {leak(B_, gb, 0):.2f} (ungated "
+          f"{np.mean([x[0] for x in B_]) if B_ else float('nan'):.2f}) || KNOWN facts: answered {kan:.2f}, right overall {kri:.2f} (ungated "
+          f"{np.mean([x[0] for x in K_]) if K_ else float('nan'):.2f}) | note: the known facts are drawn from the name memory, so the relation check passes them "
+          f"by construction; the cost to read-but-unrecorded facts is not measured here", flush=True)
+
+
+def _dw_copy_probe(model, cfg, S_slot, ents, vis):
+    """3 Dec kra70 READOUT: IN-CONTEXT COPYING from the trunk (store and memory off), held-out synthetic text: (1) a random lower-case
+    string written twice in one window - bits a byte on its second copy against its first (copying lowers the second); (2) a made-up fact
+    stated earlier in the window, then asked - bits of the answer against the same question after a different made-up fact (control)."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.jepa import cfg_seq_
+    L0 = int(cfg_seq_(model)); rs = np.random.RandomState(int(cfg.seed) + 777 + vis); n = int(getattr(cfg, 'inf_copy_probe_n', 48))
+    sl = int(S_slot(ents[0]['d'])) if ents else 0
+    Ls = max(6, min(32, (L0 - 6) // 2)); seqs = []
+    for _ in range(n):
+        st = bytes(rs.randint(97, 123, Ls).astype(np.uint8)); seqs.append(st + b' | ' + st + b'.')
+    X, _ = _ws_batch(model, seqs)
+    with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl), -1)
+    nb = lambda r, t: -float(lp[r, t - 1, int(X[r, t])]) / math.log(2)        # bits of byte t (predicted at position t - 1)
+    c1 = np.mean([nb(r, t) for r in range(n) for t in range(1, Ls)]); c2 = np.mean([nb(r, t) for r in range(n) for t in range(Ls + 4, 2 * Ls + 3)])
+    syl = ['zor', 'vak', 'mel', 'brin', 'tas', 'quo', 'fen', 'dril', 'kas', 'lum', 'ost', 'yer']
+    mk = lambda: ''.join(rs.choice(syl, 2)).capitalize()
+    rows = []; ctl = []
+    for _ in range(n):
+        A, C, A2, C2 = mk(), mk(), mk(), mk()
+        q = f"{A} lives near ".encode(); fact = f"{A} lives near {C}. ".encode(); other = f"{A2} lives near {C2}. ".encode(); ans = C.encode()
+        rows.append((fact + q, ans)); ctl.append((other + q, ans))
+    def ansbits(pairs):
+        X2, _ = _ws_batch(model, [p + a for p, a in pairs])
+        with torch.no_grad(): lp2 = F.log_softmax(_ws_run(model, X2, sl), -1)
+        out = []
+        for r, (p, a) in enumerate(pairs):
+            if len(p) + len(a) > L0: continue
+            p0 = len(p); out.append(np.mean([-float(lp2[r, p0 + j - 1, a[j]]) / math.log(2) for j in range(len(a))]))
+        return float(np.mean(out)) if out else float('nan')
+    fb, cb = ansbits(rows), ansbits(ctl)
+    print(f"  [IN-CONTEXT COPYING | visit {vis + 1}] from the trunk, store and memory off: RANDOM STRING ({Ls} letters, {n} windows) first copy {c1:.3f} -> "
+          f"SECOND COPY {c2:.3f} bits a byte (copying lowers the second) | FACT IN THE WINDOW: answer {fb:.3f} bits a byte vs after another fact (control) {cb:.3f}", flush=True)
 
 
 def _dt_items(ents, rs, n):
@@ -1950,8 +2021,11 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         _dw_ever(model, cfg, S_slot, ents, held, D, vis)
         if int(getattr(cfg, 'inf_distill_conc22', 1)): _dw_conc22(model, cfg, S_, S_slot, ents, held, vis)
         if int(getattr(cfg, 'inf_distill_false_probe', 1)):
-            try: _dw_false_probe(model, cfg, S_slot, ents, held, vis)
+            try: _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=S_)
             except Exception as e9: _fail('inference.distill:false_probe'); print(f"  [DISTILLATION, FALSE MEMORY PROBE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+        if int(getattr(cfg, 'inf_copy_probe', 0)):
+            try: _dw_copy_probe(model, cfg, S_slot, ents, vis)
+            except Exception as e9: _fail('inference.distill:copy_probe'); print(f"  [IN-CONTEXT COPYING] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         if int(getattr(cfg, 'inf_distill_bench_recall', 1)) and str(getattr(cfg, 'inf_bench', '') or ''):
             try: _dw_bench_recall(model, cfg, S_slot, vis)
             except Exception as e9: _fail('inference.distill:bench_recall'); print(f"  [REAL-TEXT RECALL] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
