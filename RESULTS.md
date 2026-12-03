@@ -4,7 +4,7 @@ Results go here as they come, with the conditions that limit them; negatives sta
 without an explicit seed are seed 0; local recall differences under about 0.15 are seed noise). GPU = Colab, 130 probes, pass 1 (10 visits).
 "Shadow" = a readout that fits a variant on one sleep's conclusions alone, applies it to the pre-edit weights, measures and removes it.
 
-**Latest:** "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself" (learned rules write at 0.95 on the GPU). **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
+**Latest:** "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself" (learned rules write at 0.95 on the GPU, through visit 5). **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
 
 ## Words used carefully
 
@@ -6760,7 +6760,7 @@ Recall and consolidation are reported separately, as for seed 5.
 - Unchanged: weights 1 / 2 / 3 hops 0.93 / 0.55 / 0.14, store 0.98 / 0.95 / 0.35 at visit 10; facts known per fact read 1.27; route D two-step 0.82 (kra61: 0.82); the trunk's gate at visit 10 right when answered 0.88, never-read answered 0.06.
 - **Next: kra62b** = kra62 with the JEPA memory's steps scaled to its larger load (inf_jmem_steps 4200, about kra61's steps per premise), on seed 4: the second seed for MQuAKE, the safety comparison against kra61 seed 4 (1.796) and whether the rule-world edit coverage comes back.
 
-## 30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself (kra65 to kra69) - LEARNED RULES WRITE AT 0.95 ON THE GPU
+## 30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself (kra65 to kra69) - LEARNED RULES WRITE AT 0.95 ON THE GPU; PLANTED FACTS KEPT THROUGH VISIT 5
 
 Recall (the memory route answering) and consolidation (the trunk answering alone) are kept apart. Route J's writes and the step-by-step writes are **inferences written into the question pool** (scored against the rule world's truth); whether the trunk then answers them alone is consolidation and is reported separately where measured. GPU runs are pass 1, seed 5, one run per build; local runs are the five-domain harness.
 
@@ -6812,25 +6812,28 @@ Ranking by evidence above chance keeps planted facts where counts lose them, at 
 
 Two readout faults found and fixed on the way (no model change): the ensemble readout asked for a composite with no learned rule (KeyError, `kma_rule_compose`), and the false-memory probe's prompt overran the local 64-byte window at visit 3+ (it now keeps the prompt's end).
 
-**kra69 on the GPU (seed 5, against kra67d; log to the visit 3 sleep, the run continuing).**
+**kra69 on the GPU (seed 5, against kra67d; 5 visits, stopped cleanly after visit 5 by PLATYPUS_STOP_AFTER_VISITS; the end-of-run headline was not reached, so harm is judged by the per-domain BPC).**
 
 | GPU, seed 5 | kra67d | kra69 |
 |---|---|---|
-| Rules adopted (rule-world truth) | 0 | visit 2: grandchild = '>' o 'is a child of' (0.89, null 0.17), overseen = '>' o 'is supervised by' (1.00, null 0.07), **both true**; visit 3: grandchild = '>' o '>' (0.94), overseen held (1.00) |
-| Route J writes from LEARNED rules, visit 3 | 0 | **195 new composites (229 so far), precision 0.95 (n 223)**; refused: margin 400, the bridge's second fact not recorded 142 |
-| Step-by-step writes where route J abstained, visit 3 | 0 | **28, right 1.00** |
-| Never-taught test paraphrase ('A is managed by'), from the trunk: relation taught in several phrasings vs one, visits 2 / 3 | - | 0.21 (14) vs 0.07 (40) / **0.32 (31) vs 0.05 (55)** |
-| One-hop from the weights, visits 1-3 | 0.06 / 0.18 / 0.26 | 0.06 / 0.15 / 0.29 |
-| One-hop with the fast store, visits 1-3 | 0.11 / 0.26 / 0.30 | 0.13 / 0.23 / 0.32 |
-| Planted facts kept in the name memory, visits 1-2 | 34 / 63 | 34 / 68 |
-| False memories (fresh name answered with a stored name), visits 1-3 | 0.50 / 0.46 / 0.49 | 0.11 / 0.43 / 0.42 |
-| Post-train BPC, visits 1-2 | 2.028 / 2.099 | 2.030 / 2.101 |
+| Rules adopted (rule-world truth) | 0 | visit 2: grandchild = '>' o 'is a child of' (0.89, null 0.17), overseen = '>' o 'is supervised by' (1.00, null 0.07), **both true**; visit 3: grandchild '>' o '>' (0.94); **visit 4: the exact rules, grandchild = child o child (1.00), overseen = supervised o supervised (1.00)** |
+| Route J writes from LEARNED rules: new, precision, visits 3 / 4 / 5 | 0 | **195, 0.95 / 232, 0.95 (n 298) / 69, 0.96**; 530 written by visit 5 |
+| Earlier writes re-derived each sleep: kept (right) / retracted, visits 4 / 5 | - | **424 (0.99) / 0**; 479 (0.98) / 4 (all four were right) |
+| Step-by-step writes where route J abstained | 0 | visit 3: 28 (1.00); visit 4: 6 new (1.00), 28 kept; visit 5: 5 new (0.40), 32 kept (1.00), 1 retracted; 37 in all |
+| Never-taught test paraphrase from the trunk: several phrasings vs one, visits 2 / 3 / 4 / 5 | - | 0.21 (14) vs 0.07 (40) / 0.32 (31) vs 0.05 (55) / **0.46 (37) vs 0.17 (81)** / 0.34 (56) vs 0.26 (94) |
+| Planted facts kept in the name memory, visits 1-5 | 34 / 63 / 19 / **0** / 0 | 34 / 68 / 58 / **19** / **31** |
+| One-hop from the weights, visits 1-5 | 0.06 / 0.18 / 0.26 / 0.36 / 0.50 | 0.06 / 0.15 / 0.29 / 0.34 / 0.45 |
+| One-hop with the fast store, visits 1-5 | 0.11 / 0.26 / 0.30 / 0.38 / 0.52 | 0.13 / 0.23 / 0.32 / 0.40 / 0.49 |
+| Facts ever taught, recalled from the trunk at visit 5 (control never taught) | 0.74 (0.52) | 0.77 (0.45) |
+| False memories (fresh name answered with a stored name), visits 1-5 | 0.50 / 0.46 / 0.49 / 0.50 / 0.69 | 0.11 / 0.43 / 0.42 / 0.50 / 0.68 |
+| Held-out BPC at visit 5: Gutenberg / Wikipedia / ArXiv / PubMed / FreeLaw | 1.986 / 2.063 / 2.061 / 1.727 / 1.622 | 1.974 / 2.076 / 2.060 / 1.729 / 1.619 |
 | Tracebacks | - | 0 |
 
-- **Recall/inference:** for the first time the rules that drive the writes are the model's own, found from facts it read from raw bytes, checked against shuffled nulls; the writes are 0.95 right, the same as the three local seeds (0.90-0.98). No false rule was adopted on any run.
-- **Consolidation:** the multi-phrasing readout is from the trunk alone: a relation taught in several phrasings carries to a never-taught paraphrase six times as often (0.32 against 0.05 at visit 3; small n). Whether the trunk recalls route J's learned-rule writes alone is measured from visit 4 (taught vs held back).
-- Unchanged so far: one-hop recall and BPC are within noise of kra67d. False memories are not addressed by kra69 (0.42-0.43 at visits 2-3). The trunk's confidence separates known-right answers from never-read questions (AUC 0.89 at visit 2); a threshold keeping 75% of right answers lets 0.05 of never-read questions through but answers only 0.41 of known facts.
-- **Pending:** visits 4-5 - writes re-derived (kept / retracted), planted facts kept at visits 3-4 (kra67d: 19 / 0), the trunk's recall of taught learned-rule writes against the held-back control, forgetting and final BPC.
+- **Inference (memory route):** the rules that drive the writes are the model's own, found from facts it read from raw bytes and checked against shuffled nulls; by visit 4 they are exactly the rule world's rules. The writes are 0.95-0.96 right at every visit and stay right when re-derived (479 kept at 0.98 at visit 5; the 4 retractions were of right writes, a small cost of the hysteresis gate). The same as the three local seeds (0.90-0.98). No false rule was adopted.
+- **Memory selection:** ranking facts by evidence above chance keeps planted facts through visit 5 (19 and 31 at visits 4-5, against 0 for kra67d); the rest are outranked by real-text pairs with even more evidence (the bar rose to 63-87 x chance), so the name memory's fixed size now limits it.
+- **Consolidation (the trunk alone):** a relation taught in several phrasings carries to a never-taught paraphrase more often (0.46 against 0.17 at visit 4; 0.34 against 0.26 at visit 5 as the single-phrasing group catches up). Taught facts are recalled from the trunk 0.77 against 0.45 for the never-taught control. Whether the trunk recalls route J's learned-rule writes alone was not separately reported in this run.
+- **No harm:** per-domain BPC at visit 5 within seed noise of kra67d (-0.012 to +0.013); one-hop recall 0.03-0.05 lower at visit 5 (about one standard error at n 125).
+- **False memories unchanged** (0.68 at visit 5); the trunk's confidence separates known-right answers from never-read questions (AUC 0.97 at visit 5), and kra70's familiarity gate takes them to 0.00 (separate branch).
 
 **Copying from context (local stand-in model; tools outside the package).** A 4-block byte LM (D 192, Wikipedia, seed 0), every training row carrying a repeated random string of 8-100 letters; INDUCTION = bits a byte on the second copy of a 32-letter string against the first.
 
