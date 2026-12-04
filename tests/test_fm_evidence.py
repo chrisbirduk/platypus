@@ -43,3 +43,23 @@ def test_report_runs_and_blocks_never_read(capsys):
     assert '(a) fresh names 0.00' in out                                       # the made-up name is not read: blocked
     assert 'NO sentence \'A r\' in the store 1, given a stored name 0.00' in out   # Quikaed works with: no evidence -> blocked
     assert 'the evidence gate lets through 1' in out                           # Ravelo works with: read, not recorded -> answered
+
+
+def test_merged_phrasings_count_as_evidence_kra74():
+    S_ = _store(); S_['it'].append({'s': b'Ravelo answers to Kamitar.', 'd': 0})
+    eqm = {'reports to': {'reports to', 'answers to'}, 'answers to': {'answers to', 'reports to'}}
+    assert _fm_evidence_fn(S_)('Ravelo', 'reports to') is None                # exact wording only: no sentence
+    assert _fm_evidence_fn(S_, eqm)('Ravelo', 'reports to') == 'Kamitar'       # a merged phrasing was read
+    assert _fm_evidence_fn(S_, eqm)('Kamitar', 'reports to') is None           # still only as the subject
+
+
+def test_system_answer_readout_kra74(capsys):
+    class C2(_Cfg):
+        inf_fm_evid_para = 1; inf_fm_answer_read = 1
+    S_ = _store(); S_['it'].append({'s': b'Ravelo answers to Kamitar.', 'd': 0}); S_['df'][b'Ravelo'] = 2
+    eqm = {'reports to': {'reports to', 'answers to'}, 'answers to': {'answers to', 'reports to'}}
+    D_ = [(False, 0.5, 'Ravelo', 'reports to', 'Lodu', 'Kamitar'), (False, 0.5, 'Tarmi', 'reports to', 'Lodu', 'Senqui')]
+    _fm_evid_report(C2(), S_, {}, [], [], [], [], [], [], 0, D_, [], eqm)
+    out = capsys.readouterr().out
+    assert 'MERGED PHRASINGS (kra74): exact wording alone finds a sentence for 0.00' in out and 'with merged phrasings 0.50' in out
+    assert 'SYSTEM ANSWER' in out and 'right 0.50, WRONG 0.00' in out

@@ -393,7 +393,13 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     if int(getattr(cfg, 'inf_fm_gate', 0)):                                   # 3 Dec kra70 FAMILIARITY GATE (the system's answer rule; the trunk is unchanged): answer
         try:                                                                  #   only if the fast store has READ the subject (its byte name in the store's window counts,
             _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_)   # names learned from bytes) AND the
-            if int(getattr(cfg, 'inf_fm_evid', 0)): _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_, Ba)
+            if int(getattr(cfg, 'inf_fm_evid', 0)):
+                eqm9 = {}                                                     # kra74: the relational module's merged phrasings (as the multi-phrasing readout)
+                for a9, b9 in (model.__dict__.get('_rm_merged') or ()):
+                    a9, b9 = str(a9).strip(), str(b9).strip(); eqm9.setdefault(a9, {a9}).add(b9); eqm9.setdefault(b9, {b9}).add(a9)
+                for _ in range(3):
+                    for r9 in list(eqm9): eqm9[r9] = eqm9[r9].union(*[eqm9.get(x, set()) for x in eqm9[r9]])
+                _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_, Ba, eqm9)
         except Exception as e9:                                               #   name memory holds a fact of that relation for it; else 'unknown'
             _fail('inference.distill:fm_gate'); print(f"  [DISTILLATION, FAMILIARITY GATE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     print(f"  [DISTILLATION, FALSE MEMORY PROBE | visit {vis + 1}] questions about facts NEVER read, from the trunk: (a) FRESH name, known relation ({len(A_)}): answer is a "
@@ -508,26 +514,32 @@ def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis,
               f"({lost / max(1, sum(rr)):.2f}) | answered at all with the gate {np.mean(gd):.2f}", flush=True)
 
 
-def _fm_evidence_fn(S_):
+def _fm_evidence_fn(S_, eqm=None):
     """4 Dec kra73: the fast store's EVIDENCE for (A, r): the object of the most recent live stored sentence that reads 'A r <object>'
-    (up to the next '.', ',' or ';'), or None. The store's own text, as read; no name memory, no confidence."""
+    (up to the next '.', ',' or ';'), or None. The store's own text, as read; no name memory, no confidence. kra74: with eqm (relation ->
+    the phrasings the relational module merged with it), a sentence 'A r2 <object>' with r2 merged with r counts too (the most recent of all)."""
     it = (S_ or {}).get('it') or []
     blob = b'\x00'.join(bytes(x['s']) for x in it if isinstance(x, dict) and not x.get('gone') and isinstance(x.get('s'), (bytes, bytearray)))
     def ev(A, r):
-        k = f"{A} {r} ".encode('latin-1', 'replace'); i = blob.rfind(k)
-        if i < 0: return None
-        j = i + len(k); e = j
-        while e < len(blob) and blob[e:e + 1] not in (b'.', b',', b';', b'\x00', b'\n'): e += 1
-        return blob[j:e].decode('latin-1', 'replace').strip() or None
+        best = -1; obj = None
+        for r2 in [r] + sorted(x for x in (eqm or {}).get(str(r).strip(), ()) if x != str(r).strip()):
+            k = f"{A} {r2} ".encode('latin-1', 'replace'); i = blob.rfind(k)
+            if i < 0 or i <= best: continue
+            j = i + len(k); e = j
+            while e < len(blob) and blob[e:e + 1] not in (b'.', b',', b';', b'\x00', b'\n'): e += 1
+            o = blob[j:e].decode('latin-1', 'replace').strip()
+            if o: best = i; obj = o
+        return obj
     return ev
 
 
-def _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_=None, Ba=None):
+def _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_=None, Ba=None, eqm=None):
     """4 Dec kra73 EVIDENCE GATE (answer rule, readout; the trunk is unchanged): answer (A, r) only if the fast store has READ A and EITHER
     the name memory holds a fact of relation r for A OR the store holds a live sentence 'A r ...' (read but not recorded by the name
     reader); else 'unknown'. kra71 GPU visit 3: the name-memory-only gate blocked 4 of 4 right trunk answers on facts read but not
     recorded, and a confidence pass let 3-7% of never-read questions through; this check uses what was read, not confidence."""
-    ev = _fm_evidence_fn(S_); fam = lambda A: _fm_familiar(S_, A); rel = lambda A, r: r in bysub.get(A, {})
+    para = int(getattr(cfg, 'inf_fm_evid_para', 0)) and bool(eqm); ev0 = _fm_evidence_fn(S_)
+    ev = _fm_evidence_fn(S_, eqm if para else None); fam = lambda A: _fm_familiar(S_, A); rel = lambda A, r: r in bysub.get(A, {})
     gate = lambda A, r: fam(A) and (rel(A, r) or ev(A, r) is not None)
     mean = lambda L: float(np.mean(L)) if L else float('nan')
     ga = [gate(A, r) for A, r in nm_list]
@@ -550,6 +562,16 @@ def _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis,
         rec = sum(1 for ok_, a0, a1 in zip(rr, g0, g1) if ok_ and a1 and not a0); blk = sum(1 for ok_, a0 in zip(rr, g0) if ok_ and not a0)
         wrong = sum(1 for ok_, a0, a1 in zip(rr, g0, g1) if (not ok_) and a1 and not a0)
         fromread = mean([e is not None and len(x) > 5 and same(e, x[5]) for x, e in zip(D_, evd)])
+        if para: msg += (f" || MERGED PHRASINGS (kra74): exact wording alone finds a sentence for {mean([ev0(x[2], x[3]) is not None for x in D_]):.2f} of the gate-cost "
+                         f"facts, with merged phrasings {mean([e is not None for e in evd]):.2f}; (b) never-read relations given a sentence through a merged phrasing "
+                         f"{sum(1 for (A, r), e in zip(sub_list, eb) if e is not None and ev0(A, r) is None)}")
+        if int(getattr(cfg, 'inf_fm_answer_read', 0)):
+            sr = [(e is not None and same(e, x[5])) if e is not None else False for x, e in zip(D_, evd)]
+            sw = [(e is not None and not same(e, x[5])) for x, e in zip(D_, evd)]
+            msg += (f" || SYSTEM ANSWER (kra74: the read sentence's object where one exists, else the gate as before) on these facts: right {mean(sr):.2f}, "
+                    f"WRONG {mean(sw):.2f} (a read sentence whose object is not the planted answer: stale or misread), unknown {1 - mean(sr) - mean(sw):.2f} "
+                    f"| the trunk under the old gate: right 0.00, under the evidence gate: right {mean([ok_ and a1 for ok_, a1 in zip(rr, g1)]):.2f}, "
+                    f"wrong {mean([(not ok_) and a1 for ok_, a1 in zip(rr, g1)]):.2f}")
         msg += (f" || GATE COST ({len(D_)} planted facts read, not recorded): a sentence 'A r' in the store {mean([e is not None for e in evd]):.2f} | right "
                 f"trunk answers the name-memory gate blocks {blk}, the evidence gate lets through {rec} | WRONG trunk answers it lets through {wrong} (errors on read "
                 f"facts, not false memories) | answered FROM THE READ SENTENCE instead of the trunk: right {fromread:.2f}")

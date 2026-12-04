@@ -638,6 +638,8 @@ class Config:
                                     #     holds a fact of relation r for A, else 'unknown'; readout [DISTILLATION, FAMILIARITY GATE] on the false-memory probe
     inf_fm_cost=0                   #   3 Dec kra71 READOUT: [DISTILLATION, GATE COST] - planted facts read but not recorded: right answers the gate would block
     inf_fm_fresh_unread=0           #   3 Dec kra71: the false-memory probe skips made-up names the fast store has read (they are not never-read)
+    inf_fm_evid_para=0              #   4 Dec kra74: the evidence gate also accepts a read sentence 'A r2 ...' whose relation r2 the relational module merged with r
+    inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_evid=0                   #   4 Dec kra73 EVIDENCE GATE (answer rule, readout): the familiarity gate's second check also passes when the fast
                                     #   store holds a live sentence 'A r ...' (read, not recorded by the name reader); no confidence used
     inf_copy_probe=0                #   3 Dec kra70 READOUT: [IN-CONTEXT COPYING] - a random string written twice, a made-up fact stated then asked (trunk only)

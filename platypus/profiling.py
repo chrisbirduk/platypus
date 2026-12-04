@@ -48,14 +48,15 @@ def _time_functions():
     """wrap every module-level function of the sleep, readout and diagnostic modules (called once at import when PLATYPUS_FNTIME=1)"""
     import sys, inspect
     _FT['on']=True; n_=0
-    for m in _FT_MODULES:
+    mods_=list(_FT_MODULES)+sorted(k[len('platypus.'):] for k in sys.modules if k.startswith('platypus.inference.') and k[len('platypus.'):] not in _FT_MODULES)   # 4 Dec kra74: EVERY inference module (distill, kmem, namemem, jmem, ... were not timed)
+    for m in mods_:
         mod=sys.modules.get('platypus.'+m)
         if mod is None: continue
         for name,obj in list(vars(mod).items()):
             if inspect.isfunction(obj) and obj.__module__==mod.__name__ and not hasattr(obj,'_ft_inner'):
                 _set_global(name,_timed(obj,name)); n_+=1
     return n_
-def _ft_report(tag,top=14):
+def _ft_report(tag,top=30):
     """print and reset the function times since the last report (exclusive = without the wrapped functions it calls)"""
     if not _FT['on'] or not _FT['t']: return
     T=_FT['t']; tot=sum(v[2] for v in T.values())
