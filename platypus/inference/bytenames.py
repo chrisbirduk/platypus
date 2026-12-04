@@ -22,7 +22,8 @@ import collections
 from platypus.inference.wordfree import _cands, _edge, _vit, _costs, _segs, IT
 
 _BY = {'on': False, 'C': None, 'unk': None, 'common': set(), 'res': collections.deque(maxlen=6000), 'n_add': 0, 'n_ref': 0,
-       'cache': collections.OrderedDict(), 'seen': set(), 'df': None, 'nref': 0}
+       'cache': collections.OrderedDict(), 'seen': set(), 'df': None, 'nref': 0,
+       'pairs': False, 'group': False, 'recent': collections.deque(maxlen=400), 'rtext': None, 'rtext_n': -1}
 _CLAUSE = re.compile(rb'[^.,;:!?()"\n]+')
 _WS = (9, 10, 13, 32)
 
@@ -35,8 +36,58 @@ class _BMatch:
 
 
 def by_note(sent):
-    """a sentence read (bytes): into the reservoir the lexicon is learned from"""
-    if 20 <= len(sent) <= 300: _BY['res'].append(bytes(sent)); _BY['n_add'] += 1
+    """a sentence read (bytes): into the reservoir the lexicon is learned from (and the recent sentences names are re-read in)"""
+    if 20 <= len(sent) <= 300: _BY['res'].append(bytes(sent)); _BY['n_add'] += 1; _BY['recent'].append(bytes(sent))
+
+
+def by_options(cfg):
+    """4 Dec kra72: the reader's options from the config (neighbour pairs, names confirmed by re-reading)"""
+    _BY['pairs'] = bool(int(getattr(cfg, 'inf_bytes_pairs', 0))); _BY['group'] = bool(int(getattr(cfg, 'inf_bytes_group', 0)))
+    w_ = int(getattr(cfg, 'inf_bytes_group_win', 400))
+    if _BY['recent'].maxlen != w_: _BY['recent'] = collections.deque(_BY['recent'], maxlen=w_); _BY['rtext'] = None
+
+
+def _recent_text():
+    """the recently read sentences, as the lexicon reads them, joined (rebuilt after 20 new sentences)"""
+    if _BY['rtext'] is None or _BY['n_add'] - _BY['rtext_n'] >= 20:
+        _BY['rtext'] = '\x00'.join(_norm(o)[0] for o in _BY['recent']); _BY['rtext_n'] = _BY['n_add']
+    return _BY['rtext']
+
+
+def _ents_group(s, units):
+    """kra72 NAMES CONFIRMED BY RE-READING (inf_bytes_group): a RUN = adjacent units that are rare or short (1-3 letters / digits), no
+    punctuation, no long common unit; inside a run, name spans are chosen jointly (dynamic programming maximising the bytes names cover, less
+    0.5 a name); a span of 2+ units READ AGAIN in the recently read sentences (inf_bytes_group_win; its own sentence not counted) counts
+    3 x its bytes and needs no rare unit (made-up names of common syllables); otherwise a name holds a rare unit; 4+ bytes. Spans in s."""
+    cm = _BY['common']; rt = _recent_text()
+    def core(w): return ''.join(c for c in w if c.isalnum())
+    def rare(w):
+        c = core(w); return bool(c) and any(ch.isalpha() for ch in c) and c.lower() not in cm and w not in cm and len(c) == len(w.strip())
+    def member(w):
+        c = core(w); return bool(c) and len(c) == len(w.strip()) and (rare(w) or len(c) <= 3)
+    runs, cur = [], []
+    for t, (x, y, w) in enumerate(units):
+        if member(w): cur.append(t)
+        else:
+            if cur: runs.append(cur)
+            cur = []
+    if cur: runs.append(cur)
+    out = []
+    for rn in runs:
+        n = len(rn); best = [(0.0, [])] + [None] * n
+        for j in range(1, n + 1):
+            cand = [best[j - 1]]
+            for i in range(max(0, j - 6), j):
+                a, b = units[rn[i]][0], units[rn[j - 1]][1]
+                while a < b and not s[a].isalnum(): a += 1
+                while b > a and not s[b - 1].isalnum(): b -= 1
+                if b - a < 4: continue
+                sp = s[a:b]; rr = j - i > 1 and rt.count(sp) - s.count(sp) >= 1
+                if not rr and not any(rare(units[t][2]) for t in rn[i:j]): continue
+                cand.append((best[i][0] + (b - a) * (3 if rr else 1) - 0.5, best[i][1] + [(a, b)]))
+            best[j] = max(cand, key=lambda c: c[0])
+        out += best[n][1]
+    return out
 
 
 def _norm(o):
@@ -55,6 +106,7 @@ def by_refresh(cfg, vis, force=False):
     """learn the lexicon on the reservoir (at a sleep, when it has grown enough)"""
     if not force and _BY['C'] is not None and _BY['n_add'] - _BY['n_ref'] < int(getattr(cfg, 'inf_bytes_refresh', 1500)): return
     _BY['raw'] = bool(int(getattr(cfg, 'inf_bytes_raw', 1)))
+    by_options(cfg)
     T = [t for t in (_norm(o)[0] for o in _BY['res']) if len(t) >= 10]
     if len(T) < 200: return
     t0 = time.time(); FR = _cands(T); BYTES = {w for w in FR if len(w) == 1}; EU = {} if _BY['raw'] else _edge(T)   # (raw: no hand edge rule)
@@ -118,9 +170,9 @@ def by_refresh(cfg, vis, force=False):
                 if df_.get(k_, 0) < c: df_[k_] = c
     else: TCOM = set()
     _BY.update(C=C, unk=unk, common=common, n_ref=_BY['n_add'], FR=FR, thr=thr, SEP=SEP, INNER=INNER, PAIR=PAIR, EB=EB, TCOM=TCOM, TPAIR=TPAIR); _BY['cache'].clear(); _BY['nref'] += 1
-    ex = []; ne = 0; nm = 0
+    ex = []; ne = 0; nm = 0; nf_ = 0
     for o in list(_BY['res'])[-400:]:
-        es = by_entities(o); ne += len(es); nm += len({k for k in (o[a:b] for a, b in es)}) >= 2
+        es = by_entities(o); ne += len(es); nm += len({k for k in (o[a:b] for a, b in es)}) >= 2; nf_ += len(ByTrip().findall(o))
         if len(ex) < 8: ex += [o[a:b].decode('latin-1', 'replace') for a, b in es][:2]
     rwx = re.compile(rb'^(\S+) (is a child of|is a grandchild of|is supervised by|is overseen by) (\S+?)\.$'); ok_ = 0; nr_ = 0; bad_ = []   # READOUT (evaluation only):
     for o in _BY['res']:                                                        #   the rule world's planted facts read back exactly
@@ -131,7 +183,7 @@ def by_refresh(cfg, vis, force=False):
         elif len(bad_) < 4: bad_.append((o.decode('latin-1'), tuple(x.decode('latin-1') for x in (t_.group(1), t_.group(2), t_.group(3))) if t_ else None))
     print(f"  [BYTE NAMES | visit {vis + 1}] lexicon {len(lex)} units learned on {len(T)} sentences read ({'raw bytes' if _BY['raw'] else 'lower-cased, spaces removed'}; refresh {_BY['nref']}) | "
           f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
-          f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
+          f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f}, FACTS a sentence {nf_ / 400:.2f} (last 400; neighbour pairs {int(_BY['pairs'])}, re-read names {int(_BY['group'])}) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
 
 
@@ -152,6 +204,13 @@ def by_entities(o):
     if o in ca: ca.move_to_end(o); return ca[o]
     s, ix, units = _seg_o(o); cm = _BY['common']; FR = _BY.get('FR') or {}; thr = _BY.get('thr', 16); out = []
     raw = _BY.get('raw', True); SEP = _BY.get('SEP') or set(); IN = _BY.get('INNER')
+    if _BY.get('group'):                                                       # kra72: names confirmed by re-reading
+        out = [(ix[a_], ix[b_ - 1] + 1) for a_, b_ in _ents_group(s, units)]
+        ca[o] = out
+        if len(ca) > 20000: ca.popitem(last=False)
+        for a_, b_ in out: _BY['seen'].add(o[a_:b_])
+        if len(_BY['seen']) > 200000: _BY['seen'].clear()
+        return out
     if raw and SEP:
         out = _ents_tok(s) if IN is not None else _ents_raw(s, units, cm, FR, SEP, IN)
         ca[o] = out
@@ -337,13 +396,16 @@ class ByTrip:
         for cl in cls_:
             c0, c1 = cl.start(), cl.end(); ee = [(a, b) for a, b in es if a >= c0 and b <= c1]
             if len(ee) < 2: continue
-            two = sorted(sorted(ee, key=lambda p: (df.get(b_[p[0]:p[1]], 0), p[0]))[:2])
-            (a0, a1), (c0_, c1_) = two; A = b_[a0:a1]; C = b_[c0_:c1_]; mid = b_[a1:c0_]
+            if _BY.get('pairs'): prs_ = list(zip(sorted(ee), sorted(ee)[1:]))         # kra72: every pair of neighbouring names
+            else: prs_ = [tuple(sorted(sorted(ee, key=lambda p: (df.get(b_[p[0]:p[1]], 0), p[0]))[:2]))]   # the clause's two rarest names
             sp = bytes(sorted({ord(c) for c in set(_BY.get('SEP') or ()) | set(_BY.get('EB') or ())})) if _BY.get('raw', True) else None
-            r = mid.strip(sp) if sp else mid.strip()
-            if A == C or not (1 <= len(r) <= 40): continue
-            r0 = a1 + (len(mid) - len(mid.lstrip(sp) if sp else mid.lstrip()))
-            yield _BMatch((b_[a0:c1_], A, r, C), ((a0, c1_), (a0, a1), (r0, r0 + len(r)), (c0_, c1_)))
+            for (a0, a1), (c0_, c1_) in prs_:
+                if c0_ < a1: continue
+                A = b_[a0:a1]; C = b_[c0_:c1_]; mid = b_[a1:c0_]
+                r = mid.strip(sp) if sp else mid.strip()
+                if A == C or not (1 <= len(r) <= 40): continue
+                r0 = a1 + (len(mid) - len(mid.lstrip(sp) if sp else mid.lstrip()))
+                yield _BMatch((b_[a0:c1_], A, r, C), ((a0, c1_), (a0, a1), (r0, r0 + len(r)), (c0_, c1_)))
     def search(s, b_): return next(s.finditer(b_), None)
     def findall(s, b_): return [m.group(0) for m in s.finditer(b_)]
 
@@ -372,4 +434,4 @@ def by_install(S_=None, cfg=None):
         _set_global('_nm_isname', by_isname); _set_global('_NM_REL', ByRel()); _set_global('_NM_WORD', ByName())
         _BY['on'] = True
     if S_ is not None: _BY['df'] = S_.setdefault('df', {}); _BY['sticky'] = S_.get('sticky')
-    if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40))
+    if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40)); by_options(cfg)

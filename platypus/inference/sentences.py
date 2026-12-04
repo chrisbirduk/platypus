@@ -97,8 +97,8 @@ def inf_store_add(model,cfg,X,dom,mask=None):
                     for w4_ in (m4_.group(1),m4_.group(3)): c4_=_UNITS['slotc'].setdefault(w4_,[0,0]); c4_[0]+=1
                     for w4_ in _UWORD.findall(m4_.group(2)): c4_=_UNITS['slotc'].setdefault(w4_,[0,0]); c4_[1]+=1
             if int(getattr(cfg,'inf_audit',0)):                                 # EVIDENCE RECORD: subject-first triples (subject, relation, object)
-                m3_=_INF_TRIP.search(s_)
-                if m3_:
+                for m3_ in (list(_INF_TRIP.finditer(s_)) if int(getattr(cfg,'inf_bytes_pairs',0)) else [_INF_TRIP.search(s_)]):   # kra72: every fact
+                    if not m3_: continue
                     S_.setdefault('rel',{}).setdefault((m3_.group(1),m3_.group(2)),{}).setdefault(m3_.group(3),[]).append(i_)
                     if int(getattr(cfg,'inf_units_sticky',0)): S_.setdefault('sticky',set()).update((m3_.group(1),m3_.group(3)))
             for n_ in set(ns_): S_['idx'].setdefault(n_,[]).append(i_)

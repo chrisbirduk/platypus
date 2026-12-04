@@ -870,6 +870,13 @@ class Config:
     inf_bytes_sep=0.75              #   1 Dec kra66-B: a byte is a learned separator when it is >= 0.4% of bytes and sits at a unit edge this often
     inf_bytes_sep_keep=0.6          #   1 Dec kra66-B: a separator learned before stays one while its edge rate is at least this (hysteresis)
     inf_bytes_first=1000            #   1 Dec kra66-B: the first lexicon is learned during the first reading once this many sentences are held
+    inf_bytes_pairs=0               #   4 Dec kra72 MODEL CHANGE: the fact reader reads EVERY pair of neighbouring names in a clause as a fact (the bytes
+                                    #     between them, 1-40, the relation), not only the clause's two rarest names (real text, gold names, 50k documents:
+                                    #     neighbour pairs 32 rules, 0.294 of new predictions in Wikidata; two rarest a sentence 0 rules)
+    inf_bytes_group=0               #   4 Dec kra72 MODEL CHANGE: NAMES CONFIRMED BY RE-READING - names are runs of rare / short units grouped by dynamic
+                                    #     programming (bytes covered); a span read again in the recently read sentences counts 3 x and needs no rare unit
+                                    #     (offline, 1500 documents, no spaces: F1 0.144 vs 0.073 for the reader); replaces the reader's name finder
+    inf_bytes_group_win=400         #   4 Dec kra72: the recently read sentences a name must be read again in (inf_bytes_group)
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed
                                     #     (edge units + an MDL lexicon), scored against the removed spaces and runs of capitalised words
