@@ -377,7 +377,7 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
                     A9, B9, r9, d9 = q_['names'][i_], q_['names'][i_ + 1], q_['rels'][i_], q_['doms'][i_]
                     if d9 in vd_ and r9 not in bysub.get(A9, {}): cand_.append((A9, r9, B9, d9))
             for i_ in rs.permutation(len(cand_))[:nq]:
-                A9, r9, B9, d9 = cand_[int(i_)]; a, c = ask(A9, r9, d9); D_.append((a == B9, c, A9, r9))
+                A9, r9, B9, d9 = cand_[int(i_)]; a, c = ask(A9, r9, d9); D_.append((a == B9, c, A9, r9, a, B9))
         except Exception as e9:
             _fail('inference.distill:fm_cost'); print(f"  [DISTILLATION, GATE COST] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     kinfo = ""
@@ -393,6 +393,7 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     if int(getattr(cfg, 'inf_fm_gate', 0)):                                   # 3 Dec kra70 FAMILIARITY GATE (the system's answer rule; the trunk is unchanged): answer
         try:                                                                  #   only if the fast store has READ the subject (its byte name in the store's window counts,
             _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_)   # names learned from bytes) AND the
+            if int(getattr(cfg, 'inf_fm_evid', 0)): _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_, Ba)
         except Exception as e9:                                               #   name memory holds a fact of that relation for it; else 'unknown'
             _fail('inference.distill:fm_gate'); print(f"  [DISTILLATION, FAMILIARITY GATE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     print(f"  [DISTILLATION, FALSE MEMORY PROBE | visit {vis + 1}] questions about facts NEVER read, from the trunk: (a) FRESH name, known relation ({len(A_)}): answer is a "
@@ -499,12 +500,60 @@ def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis,
           f"{np.mean([x[0] for x in K_]) if K_ else float('nan'):.2f}) | note: the known facts are drawn from the name memory, so the relation check passes them "
           f"by construction" + (" (made-up names the store has read are skipped)" if int(getattr(cfg, 'inf_fm_fresh_unread', 0)) else ""), flush=True)
     if D_:                                                                    # 3 Dec kra71 GATE COST on planted facts read but not recorded
-        gd = [fam(A) and rel(A, r) for ok_, c, A, r in D_]; rr = [ok_ for ok_, c, A, r in D_]
+        gd = [fam(x[2]) and rel(x[2], x[3]) for x in D_]; rr = [x[0] for x in D_]
         lost = sum(1 for ok_, g in zip(rr, gd) if ok_ and not g)
         print(f"  [DISTILLATION, GATE COST | visit {vis + 1}] planted facts in a domain already read whose (A, r) the name memory does NOT hold ({len(D_)}): "
-              f"subject read by the store {np.mean([fam(A) for ok_, c, A, r in D_]):.2f} | the trunk answers RIGHT {np.mean(rr):.2f} ungated, "
+              f"subject read by the store {np.mean([fam(x[2]) for x in D_]):.2f} | the trunk answers RIGHT {np.mean(rr):.2f} ungated, "
               f"{np.mean([ok_ and g for ok_, g in zip(rr, gd)]):.2f} gated | RIGHT ANSWERS THE GATE BLOCKS {lost} of {sum(rr)} "
               f"({lost / max(1, sum(rr)):.2f}) | answered at all with the gate {np.mean(gd):.2f}", flush=True)
+
+
+def _fm_evidence_fn(S_):
+    """4 Dec kra73: the fast store's EVIDENCE for (A, r): the object of the most recent live stored sentence that reads 'A r <object>'
+    (up to the next '.', ',' or ';'), or None. The store's own text, as read; no name memory, no confidence."""
+    it = (S_ or {}).get('it') or []
+    blob = b'\x00'.join(bytes(x['s']) for x in it if isinstance(x, dict) and not x.get('gone') and isinstance(x.get('s'), (bytes, bytearray)))
+    def ev(A, r):
+        k = f"{A} {r} ".encode('latin-1', 'replace'); i = blob.rfind(k)
+        if i < 0: return None
+        j = i + len(k); e = j
+        while e < len(blob) and blob[e:e + 1] not in (b'.', b',', b';', b'\x00', b'\n'): e += 1
+        return blob[j:e].decode('latin-1', 'replace').strip() or None
+    return ev
+
+
+def _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_=None, Ba=None):
+    """4 Dec kra73 EVIDENCE GATE (answer rule, readout; the trunk is unchanged): answer (A, r) only if the fast store has READ A and EITHER
+    the name memory holds a fact of relation r for A OR the store holds a live sentence 'A r ...' (read but not recorded by the name
+    reader); else 'unknown'. kra71 GPU visit 3: the name-memory-only gate blocked 4 of 4 right trunk answers on facts read but not
+    recorded, and a confidence pass let 3-7% of never-read questions through; this check uses what was read, not confidence."""
+    ev = _fm_evidence_fn(S_); fam = lambda A: _fm_familiar(S_, A); rel = lambda A, r: r in bysub.get(A, {})
+    gate = lambda A, r: fam(A) and (rel(A, r) or ev(A, r) is not None)
+    mean = lambda L: float(np.mean(L)) if L else float('nan')
+    ga = [gate(A, r) for A, r in nm_list]
+    la = mean([bool(x[0]) and g for x, g in zip(A_, ga)])
+    eb = [ev(A, r) for A, r in sub_list]; gb = [gate(A, r) for A, r in sub_list]
+    bn_ = [(x, g) for x, e, g in zip(B_, eb, gb) if e is None]; be_ = [(x, e, g, a) for x, e, g, a in zip(B_, eb, gb, Ba or [None] * len(B_)) if e is not None]
+    lb = mean([bool(x[0]) and g for x, g in bn_])
+    same = lambda u, v: bool(u) and bool(v) and (u == v or u.startswith(v + ' ') or v.startswith(u + ' ') or u.startswith(v + '.') or v.startswith(u + '.'))
+    agree = mean([a is not None and same(a.strip(), e) for x, e, g, a in be_])
+    gk = [gate(A, r) for A, r in kq_list]; kri = mean([bool(x[0]) and g for x, g in zip(K_, gk)])
+    msg = (f"  [DISTILLATION, EVIDENCE GATE | visit {vis + 1}] rule: answer (A, r) only if the store has READ A and (the name memory holds r for A OR the store "
+           f"holds a live sentence 'A r ...'), else 'unknown' || NEVER READ still given a stored name: (a) fresh names {la:.2f} (ungated "
+           f"{mean([x[0] for x in A_]):.2f}) | (b) known subject, relation not in the name memory ({len(sub_list)}): NO sentence 'A r' in the store "
+           f"{len(bn_)}, given a stored name {lb:.2f} (ungated {mean([x[0] for x in [b for b, g in bn_]]):.2f}) | a sentence 'A r' IS in the store {len(be_)} "
+           f"(read, not recorded): answered {mean([g for x, e, g, a in be_]):.2f}, the trunk's answer = the read object {agree:.2f} || KNOWN facts: answered "
+           f"{mean(gk):.2f}, right overall {kri:.2f}")
+    if D_:
+        rr = [x[0] for x in D_]; g0 = [fam(x[2]) and rel(x[2], x[3]) for x in D_]; g1 = [gate(x[2], x[3]) for x in D_]
+        evd = [ev(x[2], x[3]) for x in D_]
+        rec = sum(1 for ok_, a0, a1 in zip(rr, g0, g1) if ok_ and a1 and not a0); blk = sum(1 for ok_, a0 in zip(rr, g0) if ok_ and not a0)
+        wrong = sum(1 for ok_, a0, a1 in zip(rr, g0, g1) if (not ok_) and a1 and not a0)
+        fromread = mean([e is not None and len(x) > 5 and same(e, x[5]) for x, e in zip(D_, evd)])
+        msg += (f" || GATE COST ({len(D_)} planted facts read, not recorded): a sentence 'A r' in the store {mean([e is not None for e in evd]):.2f} | right "
+                f"trunk answers the name-memory gate blocks {blk}, the evidence gate lets through {rec} | WRONG trunk answers it lets through {wrong} (errors on read "
+                f"facts, not false memories) | answered FROM THE READ SENTENCE instead of the trunk: right {fromread:.2f}")
+    print(msg, flush=True)
 
 
 def _dw_copy_probe(model, cfg, S_slot, ents, vis):
