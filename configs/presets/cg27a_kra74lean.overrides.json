@@ -326,7 +326,7 @@
  "_kra43": "kra43 (redefined 23 Nov 07:20, before it ran) = kra41 (step-1 frame, 400 taught chains, no paraphrases) + arrow premise rows x2 + 16 real-text rows a question step (was 8) + 400 test chains. kra42 visit 3: 9,454-13,302 premise rows at 8 a step diluted every premise - test premises asked alone 0.23 (kra41 0.53), bridge 0.11 (kra41 0.40); this keeps kra41's row count and doubles the exposure. Seed 5.",
  "inf_kmc_rulej_cmpobj": 0,
  "_inf_kmc_rulej_cmpobj": "kra44 READOUT: route J refitted with the non-contrastive objective (cos) on the same targets; the run keeps InfoNCE",
- "inf_kmc_rulej_ens": 0,
+ "inf_kmc_rulej_ens": 4,
  "_inf_kmc_rulej_ens": "kra44 READOUT: ENSEMBLE CONTRADICTION over 4 seeds of route J (false vs unknown claims)",
  "inf_kmc_rulej_search": 2,
  "_inf_kmc_rulej_search": "kra45: program search falls back to the planted composites of the domains read",
@@ -350,7 +350,7 @@
  "_inf_rule_steps_selfcal": "kra49: the step gate rises above the confidence of every step write retracted on contradiction",
  "inf_rchain_selfwrite_verify": 1,
  "_inf_rchain_selfwrite_verify": "kra49: a self-written real-text chain only if both its links are recorded (the REM gate)",
- "inf_jmem": 0,
+ "inf_jmem": 1,
  "_inf_jmem": "kra50 READOUT: the keyed-memory JEPA beside the trunk",
  "inf_jmem_steps": 3000,
  "inf_kmc_rulej_zema": 0.8,
@@ -474,5 +474,5 @@
  "_inf_fm_evid_para": "4 Dec kra74: the evidence gate also accepts a read sentence whose relation the relational module merged with the one asked (exact wording covered 16-57% of read-but-unrecorded facts)",
  "_inf_fm_answer_read": "4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where one exists (kra73 local: right every time a sentence existed; GPU visit 1: 0.57 vs the trunk's 0.00), else the gated trunk answer",
  "inf_eval_beam": 0,
- "_lean": "4 Dec kra74 LEAN READOUTS: readout-only diagnostics off (kra71 GPU: training was 10-15% of wall time; kra74 local function times: the probe evaluation 42% of visit 1, batch-1 trunk calls 361 s of visit 2's sleep). Kept: false memories, gate cost and the evidence gate, BPC per domain, rules and writes, multi-phrasing, recall (greedy and open; beam decoding gave the same numbers), MQuAKE, premises at scale and its writes. Off: inf_gauss_drift, inf_distill_lchain, inf_distill_opalg, inf_preq, inf_extract_gain, inf_jx, inf_jx_route, inf_jx_rag, inf_rtype, inf_jmem, inf_jmem_answer, inf_jmem_delta, inf_jmem_edit_evid, inf_wordfree, inf_wordfree_router, inf_wordfree_reader, inf_wordfree_levels, inf_edit_consol, inf_tgrad_reps, inf_copy_probe, inf_premises_subst, inf_premises_wording, inf_premises_e2e, inf_rti_judge, inf_rti_audit, inf_rti_src, inf_kmc_rulej_cmpobj, inf_kmc_rulej_ens, inf_kmc_rulej_ens_gate, inf_kmc_rulecomp_decode, inf_kmc_rulecomp_decode_e, inf_kmc_rulecomp_clarify, inf_kmc_probe2, inf_ku_word, inf_kmi_counter, inf_rcode_selreport, inf_eval_beam"
+ "_lean": "4 Dec kra74 LEAN READOUTS: readout-only diagnostics off (kra71 GPU: training was 10-15% of wall time). KEPT ON because they gate MODEL CHANGES: inf_jmem (the JEPA memory's writes, inf_jmem_write) and inf_kmc_rulej_ens (route J's seeds retract contradicted step writes, inf_kmc_rulej_retract_contra) - the first lean version turned them off by mistake. Kept: false memories, gate cost, evidence gate and system answer, BPC per domain, rules and writes, multi-phrasing, recall, MQuAKE, premises at scale and its writes; every model change. Off: inf_copy_probe, inf_distill_lchain, inf_distill_opalg, inf_edit_consol, inf_eval_beam, inf_extract_gain, inf_gauss_drift, inf_jmem_answer, inf_jmem_delta, inf_jmem_edit_evid, inf_jx, inf_jx_rag, inf_jx_route, inf_kmc_probe2, inf_kmc_rulecomp_clarify, inf_kmc_rulecomp_decode, inf_kmc_rulecomp_decode_e, inf_kmc_rulej_cmpobj, inf_kmc_rulej_ens_gate, inf_kmi_counter, inf_ku_word, inf_premises_e2e, inf_premises_subst, inf_premises_wording, inf_preq, inf_rcode_selreport, inf_rti_audit, inf_rti_judge, inf_rti_src, inf_rtype, inf_tgrad_reps, inf_wordfree, inf_wordfree_levels, inf_wordfree_reader, inf_wordfree_router"
 }
