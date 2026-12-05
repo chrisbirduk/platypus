@@ -35,3 +35,12 @@ def test_control_fifth_is_fixed():
 def test_small_sample_takes_no_letters():
     T = [l for l in _prose(120, 3)]
     S = _sep_mdl(T); assert ' ' in S and not (set('abcdefghijklmnopqrstuvwxyz') & S)
+
+
+def test_a_byte_that_stands_alone_is_not_a_separator():
+    rs = random.Random(5); T = []
+    for s in _prose(400, 7):
+        w = s[:-1].split(' ')
+        for _ in range(3): w.insert(rs.randint(0, len(w)), rs.choice(['I', 'I', 'I', 'It', 'In']))
+        T.append(' '.join(w) + '.')
+    S = _sep_mdl(T); assert ' ' in S and 'I' not in S

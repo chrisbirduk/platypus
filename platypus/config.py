@@ -878,6 +878,8 @@ class Config:
     inf_bytes_sep_keep=0.6          #   1 Dec kra66-B: a separator learned before stays one while its edge rate is at least this (hysteresis)
     inf_bytes_sep_mdl=0             #   5 Dec kra76: separators chosen by description length (any content) instead of edge rates
     inf_bytes_sep_mdl_n=6000
+    inf_bytes_burst=0               #   5 Dec kra78: a rare token is a name only if BURSTY (Katz, over episodes of the sentences read) at least this (1.5)
+    inf_bytes_burst_ep=40           #   5 Dec kra78: sentences an episode
     inf_bytes_first=1000            #   1 Dec kra66-B: the first lexicon is learned during the first reading once this many sentences are held
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed

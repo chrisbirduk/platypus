@@ -37,6 +37,24 @@ class _BMatch:
 def by_note(sent):
     """a sentence read (bytes): into the reservoir the lexicon is learned from"""
     if 20 <= len(sent) <= 300: _BY['res'].append(bytes(sent)); _BY['n_add'] += 1
+    if _BY.get('burst') and _BY.get('SEP') is not None and len(sent) <= 2000:     # 5 Dec kra78 BURSTINESS: per-token reads (tf) and EPISODES reached
+        try:                                                                  #   (df), an episode = inf_bytes_burst_ep consecutive sentences read
+            t_ = bytes(sent).decode('latin-1'); B = _BY.setdefault('B', dict(tf=collections.Counter(), df=collections.Counter(), cur=set(), n=0, ep=0))
+            for a, b, _g in _tokens(t_, _BY['SEP'], _BY.get('INNER'), _BY.get('EB') or set()):
+                if b - a >= 3: w = t_[a:b]; B['tf'][w] += 1; B['cur'].add(w)
+            B['n'] += 1
+            if B['n'] % max(1, int(_BY.get('ep', 40))) == 0: B['df'].update(B['cur']); B['cur'] = set(); B['ep'] += 1
+        except Exception: pass
+
+
+def by_burst(w):
+    """kra78: Katz burstiness of token w - the episodes it would reach if its reads were spread at random / the episodes it reaches;
+    None while it has fewer than 2 reads or no episode has closed"""
+    B = _BY.get('B')
+    if not B or B['ep'] < 2: return None
+    tf = B['tf'].get(w, 0); df = B['df'].get(w, 0) + (1 if w in B['cur'] else 0)
+    if tf < 2 or df < 1: return None
+    n = B['ep'] + 1; return n * (1 - (1 - 1 / n) ** tf) / df
 
 
 def _norm(o):
@@ -79,11 +97,16 @@ def _sep_mdl(T, nmax=6000, ncand=40, guard=0.5):
             for p9 in u.split(b):                                              #   Gutenberg lines F1 0.40 -> 0.95; no change on larger samples
                 if p9: new += c; ok += c * (p9 in whole)
         return ok / max(1, new)
+    def alone(S, b):                                                          # kra78 GUARD 2 (kra76 GPU: Gutenberg took the letter 'I'): a byte
+        tot = sum(s.count(b) for s in T)                                       #   that is mostly a WHOLE UNIT on its own ('I') is a unit, not a
+        return sum(c for s in T for c in [cut(s, S).count(b)]) / max(1, tot)   #   separator: the space already cuts it out
     cand = [b for b, _ in collections.Counter(ch for s in T for ch in s).most_common(ncand)]; S = set(); cur = dl(S)
     while True:
-        best = min(((dl(S | {b}), b) for b in cand if b not in S and (not S or standalone(S, b) >= guard)), default=None)
+        best = min(((dl(S | {b}), b) for b in cand if b not in S and (not S or (standalone(S, b) >= guard and alone(S, b) < 0.5))), default=None)
         if best is None or best[0] >= cur: break
         cur = best[0]; S.add(best[1])
+    for b in sorted(S):                                                       # kra78: and afterwards (a byte taken FIRST, before the space,
+        if len(S) > 1 and alone(S - {b}, b) >= 0.5: S.discard(b)               #   escapes the guards): drop a separator the others leave standing alone
     return S
 
 
@@ -157,6 +180,7 @@ def by_refresh(cfg, vis, force=False):
                 k_ = w.encode('latin-1')
                 if df_.get(k_, 0) < c: df_[k_] = c
     else: TCOM = set()
+    _BY['burst'] = float(getattr(cfg, 'inf_bytes_burst', 0)); _BY['ep'] = int(getattr(cfg, 'inf_bytes_burst_ep', 40)); _BY.setdefault('brej', collections.Counter())   # kra78
     _BY.update(C=C, unk=unk, common=common, n_ref=_BY['n_add'], FR=FR, thr=thr, SEP=SEP, INNER=INNER, PAIR=PAIR, EB=EB, TCOM=TCOM, TPAIR=TPAIR); _BY['cache'].clear(); _BY['nref'] += 1
     ex = []; ne = 0; nm = 0
     for o in list(_BY['res'])[-400:]:
@@ -173,6 +197,11 @@ def by_refresh(cfg, vis, force=False):
           f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
+    if _BY.get('burst'):                                                      # kra78 readout
+        B = _BY.get('B') or {}; rj = _BY.get('brej') or collections.Counter(); bs = [x for x in (by_burst(w) for w in list((B.get('tf') or {}))[:20000]) if x is not None]
+        print(f"  [BYTE NAMES, BURSTINESS | visit {vis + 1}] {B.get('ep', 0)} episodes of {_BY['ep']} sentences, {len(B.get('tf') or {})} tokens counted; "
+              f"measurable {len(bs)}, share bursty (>= {_BY['burst']:g}) {sum(x >= _BY['burst'] for x in bs) / max(1, len(bs)):.2f} | rare tokens REFUSED as names "
+              f"(not bursty) {sum(rj.values())} reads, e.g. {[w for w, _ in rj.most_common(15)]}", flush=True); rj.clear()
 
 
 def _seg_o(o):
@@ -289,6 +318,15 @@ def _ents_tok(s):
     toks = _tokens(s, SEP, IN, EB); out = []; i = 0; n = len(toks)
     df = _BY.get('df') or {}; mx = _BY.get('mx', 10 ** 9); st = _BY.get('sticky') or ()   # as the word reader: a name is RARE in the windows read
     rare = lambda w: w.encode('latin-1') in st or (w not in TC and df.get(w.encode('latin-1'), 0) <= mx)   #   (inf_df), or once a fact's argument
+    bt_ = float(_BY.get('burst') or 0)
+    if bt_ > 0:                                                               # kra78: a rare token is a name only if it is also BURSTY (or not
+        rare0 = rare                                                          #   yet measurable); a fact's argument (sticky) stays a name
+        def rare(w, rare0=rare0):
+            if not rare0(w): return False
+            if w.encode('latin-1') in st: return True
+            b9 = by_burst(w); ok9 = b9 is None or b9 >= bt_
+            if not ok9: _BY['brej'][w] += 1
+            return ok9
     while i < n:
         a, b, _ = toks[i]; w = s[a:b]
         if b - a < 3 or not rare(w): i += 1; continue
