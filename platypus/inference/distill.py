@@ -618,14 +618,17 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
     ev = _fm_evidence_fn(S_, eqm if para else None); mean = lambda X: float(np.mean(X)) if X else float('nan')
     same = lambda u, v: bool(u) and bool(v) and (u == v or u.startswith(v + ' ') or v.startswith(u + ' ') or u.startswith(v + '.') or v.startswith(u + '.'))
     old = sorted(k for k, v in L.items() if v < vis)[:int(getattr(cfg, 'inf_fm_consol_n', 64))]
-    rows = []
+    rows = []; lgate = int(getattr(cfg, 'inf_fm_ledger_gate', 0))
     if old:
         with _dwg_prefetch(model, [(f"It is on record that {A} {r} ".encode('latin-1', 'replace'), int(d)) for A, r, B, d in old], 20):
             for A, r, B, d in old:
                 a, _c = ask(A, r, d); e = ev(A, r); rec = bysub.get(A, {}).get(r)
                 sysr = (rec == B) if rec is not None else (e is not None and same(e, B))
-                rows.append(dict(age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),
-                                 sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None))))
+                lg9 = (rec is None and e is None and lgate and not _fm_teach_ctl(A, r, B) and bool(a) and not a.lower().startswith(_DT_REFUSE))   # kra78 LEDGER GATE: a TAUGHT
+                rows.append(dict(age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
+                                 sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None)),   #   whose sentence is gone and the
+                                 sys2=(sysr or (lg9 and a == B)), wrong2=((not sysr and (rec is not None or e is not None)) or (lg9 and a != B)),   #   name memory never recorded:
+                                 unk2=(rec is None and e is None and not lg9)))                #   the TRUNK answers (it was verified from a read sentence and taught)
     new = 0
     for x in D_ or ():
         if len(x) > 6:
@@ -637,6 +640,8 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
            f"asked again from EARLIER visits ({len(rows)}): TRUNK ALONE right {f(rows, 'trunk')} | still answered from a live read sentence {f(rows, 'store')} | "
            f"now recorded by the name memory {f(rows, 'rec')} | SYSTEM right {f(rows, 'sys')}, wrong {f(rows, 'wrong')}, UNKNOWN (sentence gone, never recorded) "
            f"{f(rows, 'unk')} || control: the trunk on this visit's read-not-recorded facts right {ctl:.2f}")
+    if lgate:                                                                 # kra78: the system answer with the ledger gate
+        msg += f" || WITH THE LEDGER GATE (a taught fact whose sentence is gone: the trunk answers): SYSTEM right {f(rows, 'sys2')}, wrong {f(rows, 'wrong2')}, unknown {f(rows, 'unk2')}"
     if int(getattr(cfg, 'inf_fm_teach_read', 0)):                             # kra76: taught against the never-taught control fifth
         T9 = [x for x in rows if not x['ctl']]; C9 = [x for x in rows if x['ctl']]
         msg += f" || TAUGHT ({len(T9)}): trunk alone {f(T9, 'trunk')} | CONTROL, never taught ({len(C9)}): trunk alone {f(C9, 'trunk')}"

@@ -642,6 +642,7 @@ class Config:
     inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
+    inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
     inf_fm_teach_read=0             #   5 Dec kra76: facts answered right from a read sentence join the sleep's question pool (a fifth held back as control)
     inf_fm_evid=0                   #   4 Dec kra73 EVIDENCE GATE (answer rule, readout): the familiarity gate's second check also passes when the fast
                                     #   store holds a live sentence 'A r ...' (read, not recorded by the name reader); no confidence used
