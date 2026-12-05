@@ -51,6 +51,34 @@ def _norm(o):
     return ''.join(s), ix
 
 
+def _sep_mdl(T, nmax=6000, ncand=40):
+    """5 Dec kra76 SEPARATORS BY DESCRIPTION LENGTH (litests/sep_mdl.py: Python source, prose, ArXiv, PubMed, law - the edge-rate rule
+    dropped the space on code, edge rate 0.43): cut each sentence at every run of separator bytes (a run of ONE repeated byte, e.g.
+    indentation, is one symbol); code the units and separator runs with a unigram code plus the lexicon (8 bits a byte + 8 an entry);
+    greedily add the byte that shortens the total most, while any does. No assumption about prose."""
+    import math
+    T = T if len(T) <= nmax else [T[int(i * len(T) / nmax)] for i in range(nmax)]
+    def cut(s, S):
+        out = []; i = 0; n = len(s)
+        while i < n:
+            j = i + 1
+            if s[i] in S:
+                while j < n and s[j] == s[i]: j += 1
+            else:
+                while j < n and s[j] not in S: j += 1
+            out.append(s[i:j]); i = j
+        return out
+    def dl(S):
+        c = collections.Counter(u for s in T for u in cut(s, S)); tot = sum(c.values())
+        return -sum(v * math.log2(v / tot) for v in c.values()) + sum(8 * (len(u) + 1) for u in c)
+    cand = [b for b, _ in collections.Counter(ch for s in T for ch in s).most_common(ncand)]; S = set(); cur = dl(S)
+    while True:
+        best = min(((dl(S | {b}), b) for b in cand if b not in S), default=None)
+        if best is None or best[0] >= cur: break
+        cur = best[0]; S.add(best[1])
+    return S
+
+
 def by_refresh(cfg, vis, force=False):
     """learn the lexicon on the reservoir (at a sleep, when it has grown enough)"""
     if not force and _BY['C'] is not None and _BY['n_add'] - _BY['n_ref'] < int(getattr(cfg, 'inf_bytes_refresh', 1500)): return
@@ -80,6 +108,7 @@ def by_refresh(cfg, vis, force=False):
     tot_ = max(1, sum(occ.values()))                                           #   (a byte of 0.4%+ of the text at a unit edge 75%+ of the time;
     SEP0 = _BY.get('SEP') or set(); kp_ = float(getattr(cfg, 'inf_bytes_sep_keep', 0.6))   # HYSTERESIS (1 Dec): a separator learned before stays one while
     SEP = {c for c, n_ in occ.items() if n_ >= max(50, 0.004 * tot_) and edg[c] / n_ >= (kp_ if c in SEP0 else float(getattr(cfg, 'inf_bytes_sep', 0.75)))}   #   its edge
+    if int(getattr(cfg, 'inf_bytes_sep_mdl', 0)): SEP = _sep_mdl(T, int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)))   # 5 Dec kra76
     _BY['erate'] = {c: round(edg[c] / occ[c], 2) for c, _ in occ.most_common(6)}   #   rate stays above inf_bytes_sep_keep (a lexicon of phrases on LaTeX-heavy text
     INNER = max(SEP, key=lambda c: occ[c]) if SEP else None                    #   once took the space out: kra66-B safety run, visit 3); edge rates printed
     if _BY.get('INNER') in SEP: INNER = _BY['INNER']                           #   the byte inside names stays the same while it is still a separator
