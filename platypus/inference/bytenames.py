@@ -116,7 +116,10 @@ def by_refresh(cfg, vis, force=False):
     tot_ = max(1, sum(occ.values()))                                           #   (a byte of 0.4%+ of the text at a unit edge 75%+ of the time;
     SEP0 = _BY.get('SEP') or set(); kp_ = float(getattr(cfg, 'inf_bytes_sep_keep', 0.6))   # HYSTERESIS (1 Dec): a separator learned before stays one while
     SEP = {c for c, n_ in occ.items() if n_ >= max(50, 0.004 * tot_) and edg[c] / n_ >= (kp_ if c in SEP0 else float(getattr(cfg, 'inf_bytes_sep', 0.75)))}   #   its edge
-    if int(getattr(cfg, 'inf_bytes_sep_mdl', 0)): SEP = _sep_mdl(T, int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)))   # 5 Dec kra76
+    if int(getattr(cfg, 'inf_bytes_sep_mdl', 0)):                             # 5 Dec kra76: separators by description length JOIN the edge-rate ones
+        SEP = set(SEP) | _sep_mdl(T, int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)))   #   (guarded run: alone it took only ' ' on the first
+                                                                       #   reservoir, '.' stayed on names, rule-world facts read 0/87);
+                                                                       #   together: prose keeps ' ' , . and code gains the space
     _BY['erate'] = {c: round(edg[c] / occ[c], 2) for c, _ in occ.most_common(6)}   #   rate stays above inf_bytes_sep_keep (a lexicon of phrases on LaTeX-heavy text
     INNER = max(SEP, key=lambda c: occ[c]) if SEP else None                    #   once took the space out: kra66-B safety run, visit 3); edge rates printed
     if _BY.get('INNER') in SEP: INNER = _BY['INNER']                           #   the byte inside names stays the same while it is still a separator
