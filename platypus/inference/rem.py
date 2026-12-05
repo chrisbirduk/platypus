@@ -1,5 +1,7 @@
 """Greedy generation, self-inference, episodic fact records, the rule layer and REM recombination."""
 import math
+import os
+from platypus.common import _fail
 import numpy as np
 import torch
 from platypus.private import (
@@ -27,9 +29,61 @@ from platypus.inference.selftaught import (
     _inf_lp, _inf_words,
 )
 
+_IG={'cache':None,'fp':None}                                                  # kra75: generations prefetched in batches (_inf_gen_prefetch)
+def _ig_fp(model):
+    """weights' and fast store's versions (in-place updates bump them): a prefetched generation is used only while neither has changed"""
+    try:
+        v_=sum(int(p_._version) for p_ in model.parameters())
+        for k_ in ('M','Mw'):
+            if _INFM.get(k_) is not None: v_+=int(_INFM[k_]._version)*1000003
+        return (id(model),v_,id(_INFM.get('M')),id(_INFM.get('Mw')))
+    except Exception: return None
+def _inf_gen_many(model,cfg,items_,store_,n_=14,bs_=64):
+    """kra75 BATCHED _inf_gen: many (ctx, slot) greedy continuations at once; rows of one slot together, each row its own window
+    (its last seq_len bytes), right-padded with spaces - the trunk is causal and the fast store's keys and corrections are per position from
+    the bytes before it, so a row's next byte does not depend on the padding or the other rows"""
+    out_=[None]*len(items_); dev_=model.embed.weight.device; by_={}
+    for i_,(c_,s_) in enumerate(items_): by_.setdefault(int(s_),[]).append(i_)
+    sv4_=_carry_save(); sc_=_XDG['cur']; _INFM['force']=bool(store_); was_=model.training; model.eval()
+    try:
+        for sl_,ix_ in by_.items():
+            _XDG['cur']=sl_
+            for k0_ in range(0,len(ix_),bs_):
+                ch_=ix_[k0_:k0_+bs_]; bb_={i_:items_[i_][0].encode('latin-1') for i_ in ch_}; oo_={i_:b'' for i_ in ch_}; act_=list(ch_)
+                for _ in range(n_):
+                    if not act_: break
+                    xs_=[(bb_[i_]+oo_[i_])[-int(cfg.seq_len):] for i_ in act_]; L_=max(len(x_) for x_ in xs_)
+                    X_=torch.full((len(xs_),L_),32,dtype=torch.long,device=dev_)
+                    for r_,x_ in enumerate(xs_): X_[r_,:len(x_)]=torch.tensor(list(x_),dtype=torch.long,device=dev_)
+                    _CARRY.update(on=False,st={},new={})
+                    with torch.no_grad(): lg_=model(X_,sl_)
+                    nx_=[]
+                    for r_,i_ in enumerate(act_):
+                        c_=int(lg_[r_,len(xs_[r_])-1].argmax())
+                        if c_ in (46,10,0): continue
+                        oo_[i_]+=bytes([c_]); nx_.append(i_)
+                    act_=nx_
+                for i_ in ch_: out_[i_]=oo_[i_].decode('latin-1').strip()
+    finally:
+        _carry_load(sv4_); _XDG['cur']=sc_; _INFM.pop('force',None); model.train(was_)   # as _inf_gen leaves it
+    return out_
+def _inf_gen_prefetch(model,cfg,items_,store_,n_=14):
+    """kra75: compute the generations of items_ in batches now; _inf_gen returns them while the weights and the store are unchanged"""
+    try:
+        if not int(os.environ.get('PLATYPUS_GREEDY_BATCH','1')) or not items_: return
+        u_=list(dict.fromkeys((c_,int(s_)) for c_,s_ in items_)); a_=_inf_gen_many(model,cfg,u_,store_,n_)
+        c9_=_IG['cache'] if (_IG['cache'] is not None and _IG['fp']==_ig_fp(model)) else {}
+        c9_.update({(c_,s_,bool(store_),n_):x_ for (c_,s_),x_ in zip(u_,a_)}); _IG['cache']=c9_; _IG['fp']=_ig_fp(model)
+    except Exception:
+        _fail('inference.rem:gen_batch'); _IG['cache']=None
 @torch.no_grad()
 def _inf_gen(model,cfg,ctx_,slot_,store_,n_=14):
     """greedy continuation of ctx_ up to '.' (re-reads the whole prefix each step; no carried context)"""
+    if _IG['cache'] is not None:
+        if _IG['fp']==_ig_fp(model):
+            k9_=(ctx_,int(slot_),bool(store_),n_)
+            if k9_ in _IG['cache']: return _IG['cache'][k9_]
+        else: _IG['cache']=None
     out_=b''; dev_=model.embed.weight.device; b_=ctx_.encode('latin-1')
     sv4_=_carry_save(); sc_=_XDG['cur']; _XDG['cur']=slot_; _INFM['force']=bool(store_); was_=model.training; model.eval()
     try:
@@ -190,11 +244,13 @@ def _inf_rem(model,cfg,S_,S_slot,n_,tag_,shadow_=False):
         pr_=[f_ for f_ in F_ if f_['A'] in pn_]; sel_=[pr_[i_] for i_ in rs_.permutation(len(pr_))[:int(round(n_*pf_))]]
     m0_=n_-len(sel_); h_=m0_//2 if old_ else m0_; sel_+=[rec_[i_] for i_ in rs_.permutation(len(rec_))[:h_] if rec_[i_] not in sel_]; sel_+=[old_[i_] for i_ in rs_.permutation(len(old_))[:n_-len(sel_)] if old_[i_] not in sel_]
     st_={k_:0 for k_ in ('n','bok','nob','prop','abst','known','acc','at','aw','hyp','ht','hw')}; out_=[]
+    _inf_gen_prefetch(model,cfg,[(f"{f_['A']} {f_['r']} ",int(S_slot(f_['d']))) for f_ in sel_],True)   # kra75: first hops in batches
     for f_ in sel_:
         A_,r0_=f_['A'],f_['r']; d_=int(S_slot(f_['d'])); st_['n']+=1
         Bh_=_inf_nm1(_inf_gen(model,cfg,f"{A_} {r0_} ",d_,True)); st_['bok']+=int(Bh_==f_['B'])
         if not Bh_ or Bh_==A_: st_['nob']+=1; continue
         best_=None; ex_=[]; dB_=sorted(set(int(S_slot(g_['d'])) for g_ in F_ if g_['A']==Bh_)) or [d_]   # lookup 2 in the domain(s) where B^ was met (fix: was A's domain)
+        _inf_gen_prefetch(model,cfg,[(f"{Bh_} {r1_} ",dd_) for r1_ in rv_ for dd_ in dB_],True)              # kra75: second hops in one batch
         for r1_,dd_ in [(r_,x_) for r_ in rv_ for x_ in dB_]:
             Ch_=_inf_nm1(_inf_gen(model,cfg,f"{Bh_} {r1_} ",dd_,True)); ex_.append(f"{r1_}->{Ch_ or '-'}")
             if not Ch_ or Ch_ in (A_,Bh_): continue

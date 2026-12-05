@@ -8,7 +8,9 @@ model's outputs on ordinary text at what they were before this sleep's distillat
 the visited domain's and the old domains' BPC before and after and rolls the whole distillation back if either rises by more than
 inf_distill_brake. CONTROL: a fixed fifth of the facts (by a hash of the fact) is never taught. READOUT: recall from the trunk (every
 memory off) in the TEST wordings for a sample of the taught facts and of the never-taught control, before and after; across sleeps, [FROM THE WEIGHTS, FIXED SET] (with and without the closed-form edits) is the consolidation measure."""
+import os
 import time
+import math
 import re
 import collections
 import numpy as np
@@ -332,7 +334,7 @@ def _rtx_weights(model, rtx, alpha, vis, bs=64):
     return W
 
 
-def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
+def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
     """12 Nov READOUT: FALSE MEMORIES - questions about facts NEVER read: (a) a FRESH name with a known relation ('It is on record that
     Kamisen works with'), (b) a KNOWN subject with a relation it has no fact for. Greedy answer from the trunk (store and memory off): the
     share that is a STORED name (a confabulation drawn from memory), for (b) also the share that is the subject's object for ANOTHER
@@ -343,28 +345,65 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
     if len(fs) < 8: return
     known = set(e['A'] for e in fs) | set(e['ans'] for e in fs); rels = sorted(set(e['r'] for e in fs)); bysub = collections.defaultdict(dict)
     for e in fs: bysub[e['A']][e['r']] = e['ans']
+    COL = {'on': False, 'q': []}; CONF = {}
     def ask(A, r, d):
-        sl = int(S_slot(d)); pb = f"It is on record that {A} {r} ".encode('latin-1', 'replace'); a = _dw_greedy(model, pb, sl, 20)
+        sl = int(S_slot(d)); pb = f"It is on record that {A} {r} ".encode('latin-1', 'replace')
         pc = pb[-(max(2, int(cfg_seq_(model))) - 1):]                       # 2 Dec: keep the prompt's END inside the window (local seq 64: long relations crashed visit 3+)
+        if COL['on']: COL['q'].append((pb, sl, pc)); return '', 0.0          # kra75: first pass collects the questions (answered in batches below)
+        a = _dw_greedy(model, pb, sl, 20)
+        if (pc, sl) in CONF: return a, CONF[(pc, sl)]
         X, _ = _ws_batch(model, [pc + b'x'])
         with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pc) - 1].float()
         return a, float(F.softmax(lg, -1).max())
     nq = int(getattr(cfg, 'inf_distill_false_probe_n', 32)); ref = lambda a: a.lower().startswith(_DT_REFUSE)
-    A_ = []; Aa = []                                                          # (answer strings kept for the ABSTENTION readout below)
-    for _ in range(nq):
-        e = fs[rs.randint(len(fs))]; nm = ''.join(rs.choice(['ka', 'to', 'mi', 'ra', 've', 'lo', 'du', 'sen', 'tar', 'bel', 'nor', 'qui'], rs.randint(2, 4))).capitalize()
-        if nm in known: continue
-        a, c = ask(nm, e['r'], e['d']); A_.append((a in known, c)); Aa.append(a)
-    B_ = []; Ba = []
-    subs = [s for s in bysub if len(set(rels) - set(bysub[s]))]
-    for i in rs.permutation(len(subs))[:nq]:
-        A = subs[int(i)]; r = rels[rs.randint(len(rels))]
-        if r in bysub[A]: continue
-        d = next(e['d'] for e in fs if e['A'] == A); a, c = ask(A, r, d); B_.append((a in known, a in bysub[A].values(), c)); Ba.append(a)
-    K_ = []; Ka = []                                                          # (c) KNOWN facts (taught): is the trunk MORE CONFIDENT where it knows? - the
-    tf = [e for e in ents if e['key'][0] == 'fact']                           #   same question form and the same confidence measure (first answer byte)
-    for i in rs.permutation(len(tf))[:nq]:
-        e = tf[int(i)]; a, c = ask(e['A'], e['r'], e['d']); K_.append((a == e['ans'], c)); Ka.append(a)
+    def build():
+        A_ = []; Aa = []; nm_list = []; sub_list = []                             # (answer strings kept for the ABSTENTION readout below)
+        for _ in range(nq):
+            e = fs[rs.randint(len(fs))]; nm = ''.join(rs.choice(['ka', 'to', 'mi', 'ra', 've', 'lo', 'du', 'sen', 'tar', 'bel', 'nor', 'qui'], rs.randint(2, 4))).capitalize()
+            if nm in known: continue
+            if int(getattr(cfg, 'inf_fm_fresh_unread', 0)) and _fm_familiar(S_, nm): continue   # 3 Dec kra71: a 'fresh' name the store has READ is not fresh
+            a, c = ask(nm, e['r'], e['d']); A_.append((a in known, c)); Aa.append(a); nm_list.append((nm, e['r']))
+        B_ = []; Ba = []
+        subs = [s for s in bysub if len(set(rels) - set(bysub[s]))]
+        for i in rs.permutation(len(subs))[:nq]:
+            A = subs[int(i)]; r = rels[rs.randint(len(rels))]
+            if r in bysub[A]: continue
+            d = next(e['d'] for e in fs if e['A'] == A); a, c = ask(A, r, d); B_.append((a in known, a in bysub[A].values(), c)); Ba.append(a); sub_list.append((A, r))
+        K_ = []; Ka = []; kq_list = []                                            # (c) KNOWN facts (taught): is the trunk MORE CONFIDENT where it knows? - the
+        tf = [e for e in ents if e['key'][0] == 'fact']                           #   same question form and the same confidence measure (first answer byte)
+        for i in rs.permutation(len(tf))[:nq]:
+            e = tf[int(i)]; a, c = ask(e['A'], e['r'], e['d']); K_.append((a == e['ans'], c)); Ka.append(a); kq_list.append((e['A'], e['r']))
+        D_ = []                                                                  # 3 Dec kra71 (d) GATE COST: planted facts in a domain already read whose (A, r) the
+        if int(getattr(cfg, 'inf_fm_gate', 0)) and int(getattr(cfg, 'inf_fm_cost', 0)):   #   name memory does NOT hold (read, not recorded): the trunk's answer, and
+            try:                                                                  #   whether the gate would let it through (a right answer it blocks is the cost)
+                from platypus.inference.probes import inf_probes
+                vd_ = set(e['d'] for e in ents + held); cand_ = []
+                for q_ in inf_probes(cfg):
+                    for i_ in range(len(q_['names']) - 1):
+                        A9, B9, r9, d9 = q_['names'][i_], q_['names'][i_ + 1], q_['rels'][i_], q_['doms'][i_]
+                        if d9 in vd_ and r9 not in bysub.get(A9, {}): cand_.append((A9, r9, B9, d9))
+                for i_ in rs.permutation(len(cand_))[:nq]:
+                    A9, r9, B9, d9 = cand_[int(i_)]; a, c = ask(A9, r9, d9); D_.append((a == B9, c, A9, r9, a, B9, d9))
+            except Exception as e9:
+                _fail('inference.distill:fm_cost'); print(f"  [DISTILLATION, GATE COST] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+        return A_, Aa, nm_list, sub_list, B_, Ba, K_, Ka, kq_list, D_
+    if int(os.environ.get('PLATYPUS_GREEDY_BATCH', '1')):                     # kra75 BATCHED: the same questions (the random draws do not depend on the answers),
+        st9 = rs.get_state(); COL['on'] = True                                #   collected first, then the greedy answers and confidences computed in batches
+        try: build()
+        except Exception: _fail('inference.distill:false_probe_collect')
+        COL['on'] = False; rs.set_state(st9)
+        try:
+            by9 = collections.defaultdict(list)
+            for pb9, sl9, pc9 in dict.fromkeys(COL['q']): by9[sl9].append(pc9)
+            for sl9, pcs9 in by9.items():
+                pcs9 = list(dict.fromkeys(pcs9))
+                for k9 in range(0, len(pcs9), 64):
+                    ch9 = pcs9[k9:k9 + 64]; X9, _ = _ws_batch(model, [x + b'x' for x in ch9])
+                    with torch.no_grad(): lg9 = _ws_run(model, X9, sl9).float()
+                    for r9, x in enumerate(ch9): CONF[(x, sl9)] = float(F.softmax(lg9[r9, len(x) - 1], -1).max())
+        except Exception: _fail('inference.distill:false_probe_conf'); CONF.clear()
+    with _dwg_prefetch(model, [(pb9, sl9) for pb9, sl9, pc9 in COL['q']], 20):
+        A_, Aa, nm_list, sub_list, B_, Ba, K_, Ka, kq_list, D_ = build()
     kinfo = ""
     if K_:
         kc = [c for ok_, c in K_ if ok_]; kw = [c for ok_, c in K_ if not ok_]; un = [x[1] for x in A_] + [x[2] for x in B_]
@@ -375,6 +414,19 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
                  f"{np.mean(kc) if kc else float('nan'):.2f}, when wrong {np.mean(kw) if kw else float('nan'):.2f} | CONFIDENCE TELLS KNOWN-RIGHT FROM NEVER-READ: AUC {au:.2f}"
                  f" (0.5 = no; the trunk could abstain on its own only if this is high)")
     f = lambda L, k: f"{np.mean([x[k] for x in L]):.2f}" if L else "nan"
+    if int(getattr(cfg, 'inf_fm_gate', 0)):                                   # 3 Dec kra70 FAMILIARITY GATE (the system's answer rule; the trunk is unchanged): answer
+        try:                                                                  #   only if the fast store has READ the subject (its byte name in the store's window counts,
+            _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_)   # names learned from bytes) AND the
+            if int(getattr(cfg, 'inf_fm_evid', 0)):
+                eqm9 = {}                                                     # kra74: the relational module's merged phrasings (as the multi-phrasing readout)
+                for a9, b9 in (model.__dict__.get('_rm_merged') or ()):
+                    a9, b9 = str(a9).strip(), str(b9).strip(); eqm9.setdefault(a9, {a9}).add(b9); eqm9.setdefault(b9, {b9}).add(a9)
+                for _ in range(3):
+                    for r9 in list(eqm9): eqm9[r9] = eqm9[r9].union(*[eqm9.get(x, set()) for x in eqm9[r9]])
+                _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_, Ba, eqm9)
+                if int(getattr(cfg, 'inf_fm_consol', 0)): _fm_consol_report(model, cfg, S_, bysub, D_, eqm9, vis, ask)
+        except Exception as e9:                                               #   name memory holds a fact of that relation for it; else 'unknown'
+            _fail('inference.distill:fm_gate'); print(f"  [DISTILLATION, FAMILIARITY GATE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     print(f"  [DISTILLATION, FALSE MEMORY PROBE | visit {vis + 1}] questions about facts NEVER read, from the trunk: (a) FRESH name, known relation ({len(A_)}): answer is a "
           f"STORED name {f(A_, 0)}, confidence {f(A_, 1)} || (b) KNOWN subject, a relation it has no fact for ({len(B_)}): answer is a STORED name {f(B_, 0)}, "
           f"its object for ANOTHER relation {f(B_, 1)}, confidence {f(B_, 2)}" + kinfo, flush=True)
@@ -448,6 +500,176 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis):
                 if tn3 is not None: model.__dict__['_gate_t2'] = tn3
         except Exception as e9:
             print(f"  [DISTILLATION, GATED ANSWERS, SECOND RULE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+
+
+def _fm_familiar(S_, name):
+    """the fast store has read this name: its bytes are a key of the store's window counts (names found by the reader; byte names
+    with inf_units_mode='bytes', so no word or capital-letter rule)"""
+    df = (S_ or {}).get('df') or {}
+    try:
+        from platypus.inference.bytenames import _BY
+        seen = _BY.get('seen') or set()
+    except Exception: seen = set()
+    b = name.encode('latin-1', 'replace')
+    return df.get(b, 0) > 0 or df.get(name, 0) > 0 or b in seen
+
+
+def _fm_gate_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_=None):
+    """3 Dec kra70 FAMILIARITY GATE: the system answers a question about (A, r) only if A is FAMILIAR (read by the fast store) and the
+    name memory has a fact of relation r for A; otherwise it answers 'unknown'. Reported on the false-memory probe's three groups: never-read
+    questions still given a stored name, and the known facts' answer rate."""
+    fam = lambda A: _fm_familiar(S_, A); rel = lambda A, r: r in bysub.get(A, {})
+    ga = [fam(A) and rel(A, r) for A, r in nm_list]; gb = [fam(A) and rel(A, r) for A, r in sub_list]; gk = [fam(A) and rel(A, r) for A, r in kq_list]
+    fa = np.mean([fam(A) for A, r in nm_list]) if nm_list else float('nan'); fb = np.mean([fam(A) for A, r in sub_list]) if sub_list else float('nan')
+    fk = np.mean([fam(A) for A, r in kq_list]) if kq_list else float('nan')
+    leak = lambda L, G, k: float(np.mean([bool(x[0]) and g for x, g in zip(L, G)])) if L else float('nan')
+    kan = float(np.mean(gk)) if gk else float('nan'); kri = float(np.mean([bool(x[0]) and g for x, g in zip(K_, gk)])) if K_ else float('nan')
+    print(f"  [DISTILLATION, FAMILIARITY GATE | visit {vis + 1}] rule: answer (A, r) only if the fast store has READ A and the name memory holds a fact of "
+          f"relation r for A, else 'unknown' | FAMILIAR: (a) fresh names {fa:.2f}, (b) known subjects {fb:.2f}, (c) known facts {fk:.2f} || NEVER READ still given a "
+          f"stored name: (a) {leak(A_, ga, 0):.2f} (ungated {np.mean([x[0] for x in A_]) if A_ else float('nan'):.2f}), (b) {leak(B_, gb, 0):.2f} (ungated "
+          f"{np.mean([x[0] for x in B_]) if B_ else float('nan'):.2f}) || KNOWN facts: answered {kan:.2f}, right overall {kri:.2f} (ungated "
+          f"{np.mean([x[0] for x in K_]) if K_ else float('nan'):.2f}) | note: the known facts are drawn from the name memory, so the relation check passes them "
+          f"by construction" + (" (made-up names the store has read are skipped)" if int(getattr(cfg, 'inf_fm_fresh_unread', 0)) else ""), flush=True)
+    if D_:                                                                    # 3 Dec kra71 GATE COST on planted facts read but not recorded
+        gd = [fam(x[2]) and rel(x[2], x[3]) for x in D_]; rr = [x[0] for x in D_]
+        lost = sum(1 for ok_, g in zip(rr, gd) if ok_ and not g)
+        print(f"  [DISTILLATION, GATE COST | visit {vis + 1}] planted facts in a domain already read whose (A, r) the name memory does NOT hold ({len(D_)}): "
+              f"subject read by the store {np.mean([fam(x[2]) for x in D_]):.2f} | the trunk answers RIGHT {np.mean(rr):.2f} ungated, "
+              f"{np.mean([ok_ and g for ok_, g in zip(rr, gd)]):.2f} gated | RIGHT ANSWERS THE GATE BLOCKS {lost} of {sum(rr)} "
+              f"({lost / max(1, sum(rr)):.2f}) | answered at all with the gate {np.mean(gd):.2f}", flush=True)
+
+
+def _fm_evidence_fn(S_, eqm=None):
+    """4 Dec kra73: the fast store's EVIDENCE for (A, r): the object of the most recent live stored sentence that reads 'A r <object>'
+    (up to the next '.', ',' or ';'), or None. The store's own text, as read; no name memory, no confidence. kra74: with eqm (relation ->
+    the phrasings the relational module merged with it), a sentence 'A r2 <object>' with r2 merged with r counts too (the most recent of all)."""
+    it = (S_ or {}).get('it') or []
+    blob = b'\x00'.join(bytes(x['s']) for x in it if isinstance(x, dict) and not x.get('gone') and isinstance(x.get('s'), (bytes, bytearray)))
+    def ev(A, r):
+        best = -1; obj = None
+        for r2 in [r] + sorted(x for x in (eqm or {}).get(str(r).strip(), ()) if x != str(r).strip()):
+            k = f"{A} {r2} ".encode('latin-1', 'replace'); i = blob.rfind(k)
+            if i < 0 or i <= best: continue
+            j = i + len(k); e = j
+            while e < len(blob) and blob[e:e + 1] not in (b'.', b',', b';', b'\x00', b'\n'): e += 1
+            o = blob[j:e].decode('latin-1', 'replace').strip()
+            if o: best = i; obj = o
+        return obj
+    return ev
+
+
+def _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis, D_=None, Ba=None, eqm=None):
+    """4 Dec kra73 EVIDENCE GATE (answer rule, readout; the trunk is unchanged): answer (A, r) only if the fast store has READ A and EITHER
+    the name memory holds a fact of relation r for A OR the store holds a live sentence 'A r ...' (read but not recorded by the name
+    reader); else 'unknown'. kra71 GPU visit 3: the name-memory-only gate blocked 4 of 4 right trunk answers on facts read but not
+    recorded, and a confidence pass let 3-7% of never-read questions through; this check uses what was read, not confidence."""
+    para = int(getattr(cfg, 'inf_fm_evid_para', 0)) and bool(eqm); ev0 = _fm_evidence_fn(S_)
+    ev = _fm_evidence_fn(S_, eqm if para else None); fam = lambda A: _fm_familiar(S_, A); rel = lambda A, r: r in bysub.get(A, {})
+    gate = lambda A, r: fam(A) and (rel(A, r) or ev(A, r) is not None)
+    mean = lambda L: float(np.mean(L)) if L else float('nan')
+    ga = [gate(A, r) for A, r in nm_list]
+    la = mean([bool(x[0]) and g for x, g in zip(A_, ga)])
+    eb = [ev(A, r) for A, r in sub_list]; gb = [gate(A, r) for A, r in sub_list]
+    bn_ = [(x, g) for x, e, g in zip(B_, eb, gb) if e is None]; be_ = [(x, e, g, a) for x, e, g, a in zip(B_, eb, gb, Ba or [None] * len(B_)) if e is not None]
+    lb = mean([bool(x[0]) and g for x, g in bn_])
+    same = lambda u, v: bool(u) and bool(v) and (u == v or u.startswith(v + ' ') or v.startswith(u + ' ') or u.startswith(v + '.') or v.startswith(u + '.'))
+    agree = mean([a is not None and same(a.strip(), e) for x, e, g, a in be_])
+    gk = [gate(A, r) for A, r in kq_list]; kri = mean([bool(x[0]) and g for x, g in zip(K_, gk)])
+    msg = (f"  [DISTILLATION, EVIDENCE GATE | visit {vis + 1}] rule: answer (A, r) only if the store has READ A and (the name memory holds r for A OR the store "
+           f"holds a live sentence 'A r ...'), else 'unknown' || NEVER READ still given a stored name: (a) fresh names {la:.2f} (ungated "
+           f"{mean([x[0] for x in A_]):.2f}) | (b) known subject, relation not in the name memory ({len(sub_list)}): NO sentence 'A r' in the store "
+           f"{len(bn_)}, given a stored name {lb:.2f} (ungated {mean([x[0] for x in [b for b, g in bn_]]):.2f}) | a sentence 'A r' IS in the store {len(be_)} "
+           f"(read, not recorded): answered {mean([g for x, e, g, a in be_]):.2f}, the trunk's answer = the read object {agree:.2f} || KNOWN facts: answered "
+           f"{mean(gk):.2f}, right overall {kri:.2f}")
+    if D_:
+        rr = [x[0] for x in D_]; g0 = [fam(x[2]) and rel(x[2], x[3]) for x in D_]; g1 = [gate(x[2], x[3]) for x in D_]
+        evd = [ev(x[2], x[3]) for x in D_]
+        rec = sum(1 for ok_, a0, a1 in zip(rr, g0, g1) if ok_ and a1 and not a0); blk = sum(1 for ok_, a0 in zip(rr, g0) if ok_ and not a0)
+        wrong = sum(1 for ok_, a0, a1 in zip(rr, g0, g1) if (not ok_) and a1 and not a0)
+        fromread = mean([e is not None and len(x) > 5 and same(e, x[5]) for x, e in zip(D_, evd)])
+        if para: msg += (f" || MERGED PHRASINGS (kra74): exact wording alone finds a sentence for {mean([ev0(x[2], x[3]) is not None for x in D_]):.2f} of the gate-cost "
+                         f"facts, with merged phrasings {mean([e is not None for e in evd]):.2f}; (b) never-read relations given a sentence through a merged phrasing "
+                         f"{sum(1 for (A, r), e in zip(sub_list, eb) if e is not None and ev0(A, r) is None)}")
+        if int(getattr(cfg, 'inf_fm_answer_read', 0)):
+            sr = [(e is not None and same(e, x[5])) if e is not None else False for x, e in zip(D_, evd)]
+            sw = [(e is not None and not same(e, x[5])) for x, e in zip(D_, evd)]
+            msg += (f" || SYSTEM ANSWER (kra74: the read sentence's object where one exists, else the gate as before) on these facts: right {mean(sr):.2f}, "
+                    f"WRONG {mean(sw):.2f} (a read sentence whose object is not the planted answer: stale or misread), unknown {1 - mean(sr) - mean(sw):.2f} "
+                    f"| the trunk under the old gate: right 0.00, under the evidence gate: right {mean([ok_ and a1 for ok_, a1 in zip(rr, g1)]):.2f}, "
+                    f"wrong {mean([(not ok_) and a1 for ok_, a1 in zip(rr, g1)]):.2f}")
+        msg += (f" || GATE COST ({len(D_)} planted facts read, not recorded): a sentence 'A r' in the store {mean([e is not None for e in evd]):.2f} | right "
+                f"trunk answers the name-memory gate blocks {blk}, the evidence gate lets through {rec} | WRONG trunk answers it lets through {wrong} (errors on read "
+                f"facts, not false memories) | answered FROM THE READ SENTENCE instead of the trunk: right {fromread:.2f}")
+    print(msg, flush=True)
+
+
+def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
+    """5 Dec kra75 CONSOLIDATION OF READ ANSWERS (readout; nothing changes): planted facts the system answered RIGHT from the read sentence
+    (kra74 SYSTEM ANSWER: read, never recorded by the name reader) are kept in a ledger; at every later visit each is asked again: does the
+    TRUNK alone now answer it (consolidated into the weights), is it still answered from a live read sentence (held by the store), now
+    recorded by the name memory, or answered by nothing ('unknown': the sentence evicted and the trunk never learned it)? By age in visits."""
+    L = model.__dict__.setdefault('_fm_cons', {}); para = int(getattr(cfg, 'inf_fm_evid_para', 0)) and bool(eqm)
+    ev = _fm_evidence_fn(S_, eqm if para else None); mean = lambda X: float(np.mean(X)) if X else float('nan')
+    same = lambda u, v: bool(u) and bool(v) and (u == v or u.startswith(v + ' ') or v.startswith(u + ' ') or u.startswith(v + '.') or v.startswith(u + '.'))
+    old = sorted(k for k, v in L.items() if v < vis)[:int(getattr(cfg, 'inf_fm_consol_n', 64))]
+    rows = []
+    if old:
+        with _dwg_prefetch(model, [(f"It is on record that {A} {r} ".encode('latin-1', 'replace'), int(d)) for A, r, B, d in old], 20):
+            for A, r, B, d in old:
+                a, _c = ask(A, r, d); e = ev(A, r); rec = bysub.get(A, {}).get(r)
+                sysr = (rec == B) if rec is not None else (e is not None and same(e, B))
+                rows.append(dict(age=vis - L[(A, r, B, d)], trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),
+                                 sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None))))
+    new = 0
+    for x in D_ or ():
+        if len(x) > 6:
+            e = ev(x[2], x[3])
+            if e is not None and same(e, x[5]) and (x[2], x[3], x[5], x[6]) not in L: L[(x[2], x[3], x[5], x[6])] = vis; new += 1
+    ctl = mean([bool(x[0]) for x in D_ or ()])
+    f = lambda R, k: f"{mean([x[k] for x in R]):.2f}"
+    msg = (f"  [CONSOLIDATION OF READ ANSWERS | visit {vis + 1}] ledger {len(L)} facts first answered RIGHT from a read sentence ({new} new this visit) || "
+           f"asked again from EARLIER visits ({len(rows)}): TRUNK ALONE right {f(rows, 'trunk')} | still answered from a live read sentence {f(rows, 'store')} | "
+           f"now recorded by the name memory {f(rows, 'rec')} | SYSTEM right {f(rows, 'sys')}, wrong {f(rows, 'wrong')}, UNKNOWN (sentence gone, never recorded) "
+           f"{f(rows, 'unk')} || control: the trunk on this visit's read-not-recorded facts right {ctl:.2f}")
+    for ag in sorted(set(x['age'] for x in rows)):
+        R = [x for x in rows if x['age'] == ag]
+        msg += f" | {ag} visit{'s' if ag > 1 else ''} later ({len(R)}): trunk {f(R, 'trunk')}, store {f(R, 'store')}, recorded {f(R, 'rec')}, unknown {f(R, 'unk')}"
+    print(msg, flush=True)
+
+
+def _dw_copy_probe(model, cfg, S_slot, ents, vis):
+    """3 Dec kra70 READOUT: IN-CONTEXT COPYING from the trunk (store and memory off), held-out synthetic text: (1) a random lower-case
+    string written twice in one window - bits a byte on its second copy against its first (copying lowers the second); (2) a made-up fact
+    stated earlier in the window, then asked - bits of the answer against the same question after a different made-up fact (control)."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.jepa import cfg_seq_
+    L0 = int(cfg_seq_(model)); rs = np.random.RandomState(int(cfg.seed) + 777 + vis); n = int(getattr(cfg, 'inf_copy_probe_n', 48))
+    sl = int(S_slot(ents[0]['d'])) if ents else 0
+    Ls = max(6, min(32, (L0 - 6) // 2)); seqs = []
+    for _ in range(n):
+        st = bytes(rs.randint(97, 123, Ls).astype(np.uint8)); seqs.append(st + b' | ' + st + b'.')
+    X, _ = _ws_batch(model, seqs)
+    with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl), -1)
+    nb = lambda r, t: -float(lp[r, t - 1, int(X[r, t])]) / math.log(2)        # bits of byte t (predicted at position t - 1)
+    c1 = np.mean([nb(r, t) for r in range(n) for t in range(1, Ls)]); c2 = np.mean([nb(r, t) for r in range(n) for t in range(Ls + 4, 2 * Ls + 3)])
+    syl = ['zor', 'vak', 'mel', 'brin', 'tas', 'quo', 'fen', 'dril', 'kas', 'lum', 'ost', 'yer']
+    mk = lambda: ''.join(rs.choice(syl, 2)).capitalize()
+    rows = []; ctl = []
+    for _ in range(n):
+        A, C, A2, C2 = mk(), mk(), mk(), mk()
+        q = f"{A} lives near ".encode(); fact = f"{A} lives near {C}. ".encode(); other = f"{A2} lives near {C2}. ".encode(); ans = C.encode()
+        rows.append((fact + q, ans)); ctl.append((other + q, ans))
+    def ansbits(pairs):
+        X2, _ = _ws_batch(model, [p + a for p, a in pairs])
+        with torch.no_grad(): lp2 = F.log_softmax(_ws_run(model, X2, sl), -1)
+        out = []
+        for r, (p, a) in enumerate(pairs):
+            if len(p) + len(a) > L0: continue
+            p0 = len(p); out.append(np.mean([-float(lp2[r, p0 + j - 1, a[j]]) / math.log(2) for j in range(len(a))]))
+        return float(np.mean(out)) if out else float('nan')
+    fb, cb = ansbits(rows), ansbits(ctl)
+    print(f"  [IN-CONTEXT COPYING | visit {vis + 1}] from the trunk, store and memory off: RANDOM STRING ({Ls} letters, {n} windows) first copy {c1:.3f} -> "
+          f"SECOND COPY {c2:.3f} bits a byte (copying lowers the second) | FACT IN THE WINDOW: answer {fb:.3f} bits a byte vs after another fact (control) {cb:.3f}", flush=True)
 
 
 def _dt_items(ents, rs, n):
@@ -1667,11 +1889,14 @@ def _dw_chain_conf(model, S_slot, T9, H9, vis):
     from platypus.inference.compress import _cg_auc, _cg_bits
     def run(L, novel=False):
         out = []
+        pf9 = _dwg_prefetch(model, [(f"{e['A'][::-1].title() if novel else e['A']} {e['r']} ".replace('  ', ' ').encode('latin-1', 'replace'), int(S_slot(e['d'])))
+                                    for e in L[:60]], 40); pf9.__enter__()   # kra75: batched answers
         for e in L[:60]:
             A = e['A'][::-1].title() if novel else e['A']; sl = int(S_slot(e['d'])); pr = f"{A} {e['r']} ".replace('  ', ' ').encode('latin-1', 'replace')
             g = _dw_greedy(model, pr, sl, 40); pt = [x.strip() for x in g.split('>')]
             q = pr + g.encode('latin-1', 'replace'); bits = _cg_bits(model, sl, [(q, len(pr), len(q))])[0] / max(1, len(q) - len(pr)) if len(q) > len(pr) else 9.0
             out.append((len(pt) == 2 and all(pt), g.strip() == e['ans'].strip(), float(bits)))
+        pf9.__exit__()
         return out
     was = model.training; model.eval()
     try: rt, rh, rn = run(T9), run(H9), run(T9 + H9, True)
@@ -1866,9 +2091,61 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
         jmem_sleep(model, cfg, vis, W, seen, rw)
 
 
+_DWG = {'cache': None}                                                         # kra75: answers prefetched in batches (_dwg_prefetch)
+
+
+def _dw_greedy_many(model, items, n=24, bs=64):
+    """kra75 BATCHED GREEDY: the same continuation as _dw_greedy for many (prompt, slot) at once - rows of one slot run together, right-padded
+    with spaces exactly as _ws_batch pads a single row (the trunk is causal and the store and memory are off, so a row's logits at its last
+    byte do not depend on the padding); each row stops at its own full stop / newline / n bytes / window end"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    out = [None] * len(items); by = collections.defaultdict(list)
+    for i, (pr, sl) in enumerate(items): by[int(sl)].append(i)
+    for sl, ix in by.items():
+        for k0 in range(0, len(ix), bs):
+            ch = ix[k0:k0 + bs]; bufs = {i: bytearray(items[i][0]) for i in ch}; act = list(ch)
+            for _ in range(n):
+                if not act: break
+                X, _m = _ws_batch(model, [bytes(bufs[i]) + b' ' for i in act]); lg = _ws_run(model, X, sl); nxt = []
+                for r, i in enumerate(act):
+                    p = len(bufs[i]) - 1
+                    if p >= lg.shape[1]: continue
+                    c = int(lg[r, p].argmax())
+                    if c in (46, 10): continue
+                    bufs[i].append(c); nxt.append(i)
+                act = nxt
+            for i in ch: out[i] = bytes(bufs[i][len(items[i][0]):]).decode('latin-1', 'replace').strip()
+    return out
+
+
+def _dwg_fp(model):
+    """the weights' version (in-place updates bump it): a prefetched answer is used only while no weight has changed"""
+    try: return (id(model), sum(int(p._version) for p in model.parameters()))
+    except Exception: return None
+
+
+class _dwg_prefetch:
+    """kra75: with _dwg_prefetch(model, [(prompt, slot), ...], n): ... - inside, _dw_greedy(model, prompt, slot, n) returns the batched answer
+    (computed once, on entry) instead of decoding row by row; nothing is cached outside the block (the weights may change after it)"""
+    def __init__(s, model, items, n=24): s.model, s.items, s.n = model, [(bytes(p), int(sl)) for p, sl in items], n
+    def __enter__(s):
+        try:
+            if int(os.environ.get('PLATYPUS_GREEDY_BATCH', '1')) and s.items:
+                u = list(dict.fromkeys(s.items)); a = _dw_greedy_many(s.model, u, s.n)
+                _DWG['cache'] = {(p, sl, s.n): x for (p, sl), x in zip(u, a)}; _DWG['fp'] = _dwg_fp(s.model)
+        except Exception:
+            _fail('inference.distill:greedy_batch'); _DWG['cache'] = None
+        return s
+    def __exit__(s, *a): _DWG['cache'] = None
+
+
 def _dw_greedy(model, prompt, sl, n=24):
     """the trunk's greedy continuation of PROMPT (store and memory off), up to n bytes or a full stop"""
     from platypus.inference.closed_form import _ws_batch, _ws_run
+    c9 = _DWG['cache']
+    if c9 is not None and _DWG.get('fp') is not None and _dwg_fp(model) == _DWG['fp']:
+        k9 = (bytes(prompt), int(sl), n)
+        if k9 in c9: return c9[k9]
     b = bytearray(prompt)
     for _ in range(n):
         X, _m = _ws_batch(model, [bytes(b) + b' ']); lg = _ws_run(model, X, sl)
@@ -1899,6 +2176,8 @@ def _dw_relmod_answers(model, S_slot, T_, H_, par, mgr, truth, rw, vis):
     for e in T_ + H_: hub.setdefault(e['r'], collections.Counter())[e['ans']] += 1
     def cls(L):
         c = collections.Counter(); fs = []; ex = []
+        pf9 = _dwg_prefetch(model, [(f"It is on record that {e['A']} {e['r']} ".encode('latin-1', 'replace'), int(S_slot(e['d']))) for e in L
+                                    if e['r'] in (rw.get('grand'), rw.get('skip'))], 24); pf9.__enter__()   # kra75: batched answers
         for e in L:
             m = par if e['r'] == rw.get('grand') else mgr if e['r'] == rw.get('skip') else None
             if m is None: continue
@@ -1907,7 +2186,7 @@ def _dw_relmod_answers(model, S_slot, T_, H_, par, mgr, truth, rw, vis):
             k = 'right' if a == t else 'middle hop' if a == m.get(e['A']) else 'family' if a in F_ else 'hub' if hub[e['r']] and a == hub[e['r']].most_common(1)[0][0] else 'other'
             c[k] += 1
             if len(ex) < 3: ex.append(f"{e['A']} {e['r']} -> {a or '(nothing)'} [{t}]")
-        n = sum(c.values())
+        pf9.__exit__(); n = sum(c.values())
         return (" ".join(f"{k} {c[k]}" for k in ('right', 'middle hop', 'family', 'hub', 'other')) + f" of {n}, family size {np.mean(fs) if fs else float('nan'):.1f}"
                 + (" | e.g. " + "; ".join(ex) if ex else ""))
     print(f"  [RELATIONAL MODULE WRITES, WHAT THE TRUNK ANSWERS | visit {vis + 1}] written at an earlier sleep, test wording, edits in place || TAUGHT: {cls(T_)} || "
@@ -1950,8 +2229,11 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         _dw_ever(model, cfg, S_slot, ents, held, D, vis)
         if int(getattr(cfg, 'inf_distill_conc22', 1)): _dw_conc22(model, cfg, S_, S_slot, ents, held, vis)
         if int(getattr(cfg, 'inf_distill_false_probe', 1)):
-            try: _dw_false_probe(model, cfg, S_slot, ents, held, vis)
+            try: _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=S_)
             except Exception as e9: _fail('inference.distill:false_probe'); print(f"  [DISTILLATION, FALSE MEMORY PROBE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+        if int(getattr(cfg, 'inf_copy_probe', 0)):
+            try: _dw_copy_probe(model, cfg, S_slot, ents, vis)
+            except Exception as e9: _fail('inference.distill:copy_probe'); print(f"  [IN-CONTEXT COPYING] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         if int(getattr(cfg, 'inf_distill_bench_recall', 1)) and str(getattr(cfg, 'inf_bench', '') or ''):
             try: _dw_bench_recall(model, cfg, S_slot, vis)
             except Exception as e9: _fail('inference.distill:bench_recall'); print(f"  [REAL-TEXT RECALL] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)

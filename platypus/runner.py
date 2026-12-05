@@ -517,6 +517,7 @@ def run(cfg):
                 print(f"  [checkpoint] PLATYPUS_CKPT_STOP_AFTER={vi}: stopping here (exit 75)",flush=True); sys.stdout.flush(); os._exit(75)
         _sv9=os.environ.get('PLATYPUS_STOP_AFTER_VISITS','').strip()             # 1 Dec kra67: end the run cleanly after N visits (sleeps included), no checkpoints needed
         if _sv9.isdigit() and int(_sv9)>0 and vi+1==int(_sv9):
+            if _pf9 is not None: _pf9._ft_total()                              # 4 Dec kra74: the function times of the last visit and the whole run before an early stop
             print(f"  [run] PLATYPUS_STOP_AFTER_VISITS={_sv9}: stopping after visit {vi+1} of {len(schedule)} (exit 0)",flush=True); sys.stdout.flush(); sys.stderr.flush(); os._exit(0)
     alt={}
     for mode,M in alt_m.items():
