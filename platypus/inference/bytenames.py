@@ -180,7 +180,7 @@ def by_refresh(cfg, vis, force=False):
                 k_ = w.encode('latin-1')
                 if df_.get(k_, 0) < c: df_[k_] = c
     else: TCOM = set()
-    _BY['burst'] = float(getattr(cfg, 'inf_bytes_burst', 0)); _BY['ep'] = int(getattr(cfg, 'inf_bytes_burst_ep', 40)); _BY.setdefault('brej', collections.Counter())   # kra78
+    _BY['burst'] = float(getattr(cfg, 'inf_bytes_burst', 0)); _BY['burst_ro'] = bool(int(getattr(cfg, 'inf_bytes_burst_readout', 0))); _BY['ep'] = int(getattr(cfg, 'inf_bytes_burst_ep', 40)); _BY.setdefault('brej', collections.Counter())   # kra78
     _BY.update(C=C, unk=unk, common=common, n_ref=_BY['n_add'], FR=FR, thr=thr, SEP=SEP, INNER=INNER, PAIR=PAIR, EB=EB, TCOM=TCOM, TPAIR=TPAIR); _BY['cache'].clear(); _BY['nref'] += 1
     ex = []; ne = 0; nm = 0
     for o in list(_BY['res'])[-400:]:
@@ -200,7 +200,7 @@ def by_refresh(cfg, vis, force=False):
     if _BY.get('burst'):                                                      # kra78 readout
         B = _BY.get('B') or {}; rj = _BY.get('brej') or collections.Counter(); bs = [x for x in (by_burst(w) for w in list((B.get('tf') or {}))[:20000]) if x is not None]
         print(f"  [BYTE NAMES, BURSTINESS | visit {vis + 1}] {B.get('ep', 0)} episodes of {_BY['ep']} sentences, {len(B.get('tf') or {})} tokens counted; "
-              f"measurable {len(bs)}, share bursty (>= {_BY['burst']:g}) {sum(x >= _BY['burst'] for x in bs) / max(1, len(bs)):.2f} | rare tokens REFUSED as names "
+              f"measurable {len(bs)}, share bursty (>= {_BY['burst']:g}) {sum(x >= _BY['burst'] for x in bs) / max(1, len(bs)):.2f} | rare tokens {'that WOULD be refused (readout only)' if _BY.get('burst_ro') else 'REFUSED'} as names "
               f"(not bursty) {sum(rj.values())} reads, e.g. {[w for w, _ in rj.most_common(15)]}", flush=True); rj.clear()
 
 
@@ -326,7 +326,7 @@ def _ents_tok(s):
             if w.encode('latin-1') in st: return True
             b9 = by_burst(w); ok9 = b9 is None or b9 >= bt_
             if not ok9: _BY['brej'][w] += 1
-            return ok9
+            return ok9 or _BY.get('burst_ro', False)                         # readout only: counted, not applied
     while i < n:
         a, b, _ = toks[i]; w = s[a:b]
         if b - a < 3 or not rare(w): i += 1; continue
