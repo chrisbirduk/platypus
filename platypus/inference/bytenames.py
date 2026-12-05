@@ -51,7 +51,7 @@ def _norm(o):
     return ''.join(s), ix
 
 
-def _sep_mdl(T, nmax=6000, ncand=40):
+def _sep_mdl(T, nmax=6000, ncand=40, guard=0.5):
     """5 Dec kra76 SEPARATORS BY DESCRIPTION LENGTH (litests/sep_mdl.py: Python source, prose, ArXiv, PubMed, law - the edge-rate rule
     dropped the space on code, edge rate 0.43): cut each sentence at every run of separator bytes (a run of ONE repeated byte, e.g.
     indentation, is one symbol); code the units and separator runs with a unigram code plus the lexicon (8 bits a byte + 8 an entry);
@@ -71,9 +71,17 @@ def _sep_mdl(T, nmax=6000, ncand=40):
     def dl(S):
         c = collections.Counter(u for s in T for u in cut(s, S)); tot = sum(c.values())
         return -sum(v * math.log2(v / tot) for v in c.values()) + sum(8 * (len(u) + 1) for u in c)
+    def standalone(S, b):                                                      # GUARD (5 Dec, kra76 local run: on the first sleep's small
+        whole = collections.Counter(u for s in T for u in cut(s, S) if u[0] not in S)   #   reservoir the code also took 17 letters, rule-world
+        new = ok = 0                                                           #   facts read 0/87): the pieces a separator cuts a unit into
+        for u, c in whole.items():                                             #   must mostly be units in their own right elsewhere ('word'
+            if b not in u or not u.strip(b): continue                          #   in 'word,'), not fragments ('wa' in 'was'). Offline: 715
+            for p9 in u.split(b):                                              #   Gutenberg lines F1 0.40 -> 0.95; no change on larger samples
+                if p9: new += c; ok += c * (p9 in whole)
+        return ok / max(1, new)
     cand = [b for b, _ in collections.Counter(ch for s in T for ch in s).most_common(ncand)]; S = set(); cur = dl(S)
     while True:
-        best = min(((dl(S | {b}), b) for b in cand if b not in S), default=None)
+        best = min(((dl(S | {b}), b) for b in cand if b not in S and (not S or standalone(S, b) >= guard)), default=None)
         if best is None or best[0] >= cur: break
         cur = best[0]; S.add(best[1])
     return S

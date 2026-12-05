@@ -30,3 +30,8 @@ def test_code_learns_the_space_despite_indentation():
 def test_control_fifth_is_fixed():
     xs = [(f"Name{i}", 'is a child of', f"Other{i}") for i in range(500)]
     k = sum(_fm_teach_ctl(*x) for x in xs); assert 60 <= k <= 140 and [_fm_teach_ctl(*x) for x in xs[:20]] == [_fm_teach_ctl(*x) for x in xs[:20]]
+
+
+def test_small_sample_takes_no_letters():
+    T = [l for l in _prose(120, 3)]
+    S = _sep_mdl(T); assert ' ' in S and not (set('abcdefghijklmnopqrstuvwxyz') & S)
