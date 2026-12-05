@@ -1,4 +1,5 @@
 """Named regions for the one-off GPU profile."""
+import os
 import contextlib
 import torch
 from platypus.common import (
@@ -58,8 +59,19 @@ def _time_functions():
         if mod is None: continue
         for name,obj in list(vars(mod).items()):
             if inspect.isfunction(obj) and obj.__module__==mod.__name__ and not hasattr(obj,'_ft_inner') and name not in skip_:
+                if name==os.environ.get('PLATYPUS_CPROF',''): obj=_cprof(obj)   # 5 Dec kra77: line-level profile of ONE function (PLATYPUS_CPROF=<name>)
                 _set_global(name,_timed(obj,name)); n_+=1
     return n_
+_CP={'p':None}
+def _cprof(f):
+    import cProfile,functools
+    @functools.wraps(f)
+    def w(*a,**k):
+        if _CP['p'] is None: _CP['p']=cProfile.Profile()
+        _CP['p'].enable()
+        try: return f(*a,**k)
+        finally: _CP['p'].disable()
+    return w
 def _ft_report(tag,top=30):
     """print and reset the function times since the last report (exclusive = without the wrapped functions it calls)"""
     if not _FT['on'] or not _FT['t']: return
@@ -75,3 +87,8 @@ def _ft_total(top=25):
     T=_FT['tot']; tot=sum(v[1] for v in T.values())
     it=sorted(T.items(),key=lambda kv:-kv[1][1])[:top]
     print(f"  [FUNCTION TIMES | WHOLE RUN] {tot/60:.1f} min in wrapped functions | exclusive min (calls): "+" | ".join(f"{k} {v[1]/60:.2f} ({v[0]})" for k,v in it),flush=True)
+    if _CP['p'] is not None:
+        import pstats,io
+        for key in ('tottime','cumulative'):
+            b=io.StringIO(); pstats.Stats(_CP['p'],stream=b).sort_stats(key).print_stats(30)
+            print(f"  [CPROFILE {os.environ.get('PLATYPUS_CPROF')} | by {key}]\n"+'\n'.join(l for l in b.getvalue().split('\n') if l.strip()),flush=True)
