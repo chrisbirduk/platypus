@@ -50,7 +50,7 @@ def _time_functions():
     _FT['on']=True; n_=0
     import os                                                                 # 5 Dec kra75: functions on the FORWARD path (store and name-memory hooks) are not
     skip_=set(os.environ.get('PLATYPUS_FNTIME_SKIP','_nm_active,_nm_hook,_nm_boost,_nm_regs,_infm_head_corr,_infm_keys,_infm_ids,_infm_bytes,'   #   wrapped: the
-                             '_infm_corr,_infm_sparse,_infm_latch,_infm_nrm,_head_fwd_m,_model_fwd_m').split(','))   #   wrapper's GPU sync inside a forward
+                             '_infm_corr,_infm_sparse,_infm_latch,_infm_nrm,_head_fwd_m,_model_fwd_m,_cl_hook').split(','))   #   wrapper's GPU sync inside a forward
     #   pass charged the pass's own GPU work to the hook (kra74 GPU: '_nm_active' 206 s over 68,606 calls; it costs microseconds) and stalled the queue
     mods_=list(_FT_MODULES)+sorted(k[len('platypus.'):] for k in sys.modules if k.startswith('platypus.inference.') and k[len('platypus.'):] not in _FT_MODULES)   # 4 Dec kra74: EVERY inference module (distill, kmem, namemem, jmem, ... were not timed)
     for m in mods_:
