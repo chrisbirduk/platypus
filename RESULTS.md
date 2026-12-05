@@ -4,7 +4,7 @@ Results go here as they come, with the conditions that limit them; negatives sta
 without an explicit seed are seed 0; local recall differences under about 0.15 are seed noise). GPU = Colab, 130 probes, pass 1 (10 visits).
 "Shadow" = a readout that fits a variant on one sleep's conclusions alone, applies it to the pre-edit weights, measures and removes it.
 
-**Latest:** "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself" (learned rules write at 0.95 on the GPU, through visit 5). **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
+**Latest:** "4-5 December: the familiarity gate's cost recovered from the read sentence" (0.91 right, 0 wrong at GPU visit 5; no false memories; the trunk learns read facts over visits). Before it: "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself". **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
 
 ## Words used carefully
 
@@ -6759,6 +6759,57 @@ Recall and consolidation are reported separately, as for seed 5.
 - **Rule-world edits through chains fell: COMBINED NEW 0.51 / stale 0.01 at visit 10 (n 98; kra61 seed 5: 0.76 / 0.00).** Correctness is kept (stale 0.00-0.01, written composites 544 / 548 right, route J precision 1.00, combined gated answers 0.95-0.97 right) but coverage fell: 0.48 answer neither (kra61: 0.24). Cause: the JEPA memory now holds the MQuAKE facts too - 2,873 premise sentences and 4,186 slots at visit 10 (kra61: 2,032 / 3,305) with the same 3,000 steps a sleep. Its dreams are less precise (0.81 right against 0.93), its gate threshold is higher (0.141 against 0.126) and its gated NEW on the rule-world edits halves (0.21 against 0.43).
 - Unchanged: weights 1 / 2 / 3 hops 0.93 / 0.55 / 0.14, store 0.98 / 0.95 / 0.35 at visit 10; facts known per fact read 1.27; route D two-step 0.82 (kra61: 0.82); the trunk's gate at visit 10 right when answered 0.88, never-read answered 0.06.
 - **Next: kra62b** = kra62 with the JEPA memory's steps scaled to its larger load (inf_jmem_steps 4200, about kra61's steps per premise), on seed 4: the second seed for MQuAKE, the safety comparison against kra61 seed 4 (1.796) and whether the rule-world edit coverage comes back.
+
+## 4-5 December: the familiarity gate's cost recovered from the read sentence (kra71, kra73, kra74 lean) - 0.91 RIGHT, 0 WRONG AT GPU VISIT 5; NO FALSE MEMORIES; THE TRUNK LEARNS READ FACTS OVER VISITS
+
+Recall (the system answering from the fast store or the name memory) and consolidation (the trunk answering alone, store and memory off) are kept apart throughout. GPU runs are pass 1, seed 5, one run per build. Local = the five-domain harness.
+
+**Builds** (each off by default, on in its preset)
+- kra71: kra69 + the familiarity gate (`inf_fm_gate`: answer (A, r) only if the store has read A and the name memory holds r for A, else "unknown") + its cost readout (`inf_fm_cost`: planted facts read but not recorded, whose right trunk answers the gate blocks).
+- kra73: the **evidence gate** (`inf_fm_evid`): the gate also passes when the store holds a live sentence "A r ...".
+- kra74: evidence through the relational module's **merged phrasings** (`inf_fm_evid_para`), the **system answer** readout (`inf_fm_answer_read`: the read sentence's object where one exists, else the gate as before) and function timing for every inference module (`PLATYPUS_FNTIME`).
+- kra74 lean (`cg27a_kra74lean`): kra74 with 35 readout-only options off. `inf_jmem` and `inf_kmc_rulej_ens` stay on because they gate model changes (JEPA memory writes; retraction of contradicted step writes); a first version that turned them off was withdrawn. Locally 14% faster (56.9 against 66.2 min), every model-changing readout as kra74.
+
+**kra71 on the GPU (to visit 4, stopped by the author).**
+- Gate: 0.00 never-read questions given a stored name at every visit. Its cost: the right trunk answers it blocks, 2 of 2, 4 of 4, 5 of 5 at visits 2-4.
+- Rule world as kra69: route J's learned rules wrote 193 composites at 0.95 (visit 3) and 233 at 0.95 (visit 4).
+- Multi-phrasing (trunk alone, never-taught paraphrase): 0.14 / 0.16 / 0.27 where the relation was merged against 0.07 / 0.05 / 0.09 where it was not (visits 2-4). An apparent lag against kra69 was seed-level noise: kra73 matched kra69 (0.21, 0.29).
+
+**kra73 on the GPU (to visit 3).** The evidence gate alone recovers little. Answering with the read sentence's object (computed from kra73's readout) was right 0.36 and 0.29 of the blocked facts at visits 2-3, wrong 0. Locally, seeds 5 / 6 / 7: right 0.27 / 0.39 / 0.27, wrong 0.
+
+**kra74 lean on the GPU (5 visits, stopped cleanly after visit 5; 5 Dec 12:13-14:00).**
+
+| GPU, seed 5 | Visit 1 | Visit 2 | Visit 3 | Visit 4 | Visit 5 |
+|---|---|---|---|---|---|
+| Never-read questions given a stored name: gated (ungated) | 0.00 (0.09) | 0.00 (0.52) | 0.00 (0.42) | 0.00 (0.58) | **0.00 (0.70)** |
+| Blocked facts (read, not recorded), n | 7 | 11 | 14 | 16 | 34 |
+| A read sentence found: exact wording / with merged phrasings | - | 0.36 / 0.45 | 0.29 / 0.43 | 0.25 / 0.75 | 0.53 / **0.91** |
+| **System answer** (recall route): right / WRONG | 0.57 / 0.00 | 0.45 / 0.00 | 0.43 / 0.00 | 0.75 / 0.00 | **0.91 / 0.00** |
+| Trunk behind the evidence gate: right / wrong | - | 0.00 / 0.36 | 0.21 / 0.21 | 0.38 / 0.38 | 0.59 / 0.32 |
+| **Trunk alone on the blocked facts, ungated** (consolidation) | 0.00 | 0.09 | 0.36 | 0.38 | **0.59** |
+| Rule world: route J composites written (precision) | - | - | 197 (0.95) | 240 (0.95) | 283 (0.97) |
+| Rule world: trunk's own chain, C right (store and memory off) | - | - | 0.58 | 0.65 | **0.93** |
+| Facts known per fact read | - | - | 1.11 | 1.14 | 1.17 |
+| Held-out BPC, old domains | - | 2.020 | 2.049 | 2.015 | 1.933 |
+| Graduation: Gutenberg's rise with its private parts off | +0.107 | +0.002 | +0.001 | +0.077 | +0.141 |
+| Visit wall time (training + sleep) | 9.7 min | 20.8 min | 17.8 min | 31.6 min | - |
+
+- **Recall: the gate's cost is recovered without errors.** Answering from the read sentence was right on 31 of 34 blocked facts at visit 5 and never wrong at any visit. Merged phrasings matter more as the relational module merges more (coverage 0.25 -> 0.75 at visit 4, 0.53 -> 0.91 at visit 5). Letting the trunk answer behind the evidence gate instead would give 20 right and 11 wrong at visit 5: the read object, not the trunk, is the right answer there.
+- **Protection:** no never-read question got a stored name at any visit, while the ungated trunk gives one 0.42-0.70 of the time (rising as the store grows). Old domains improved (1.933 at visit 5).
+- **Consolidation of facts: the trunk alone learns read facts over visits** (0.00 -> 0.09 -> 0.36 -> 0.38 -> 0.59 on the blocked facts, which the name memory never recorded and the trunk was never taught). These are different facts at each visit (drawn from all planted facts read), so this is a trend across samples, not one fact followed over time; kra75's ledger follows each fact.
+- **Domains do not graduate yet.** Gutenberg's knowledge looked moved into the shared trunk at visits 2-3 (+0.002, +0.001), then returned to its private parts as PubMed and FreeLaw arrived (+0.077, +0.141). Every domain still relies on them (+0.06 to +0.14 at visit 5). Forgetting is unaffected.
+- **Rule world as kra69-kra71** (no change was intended): learned rules exact, 744 composites written by visit 5 at 0.92-0.97, and the trunk's own chain answer rising to 0.93.
+- **Where the time goes (whole run, 98.6 min in timed functions):** REM generations 14.8 min (15,328 calls), batch-1 trunk calls 14.3 min (160,457), distillation 13.5 min. The 12.7 min charged to the name-memory check is an artefact: the timer's GPU sync inside the forward pass charged the pass's own work to it (fixed in kra75).
+
+**kra75 (built 5 Dec; local check running):** batched greedy decoding with the same answers (false-memory probe, rule-world readouts, REM first and second hops), the **consolidation of read answers** ledger (`inf_fm_consol`: each fact answered right from a read sentence is asked again at every later visit - trunk alone / still from the store / now recorded / unknown after eviction), and timing without forward-path hooks.
+
+**Real text without labels: reading names (offline tests, nothing in the model; DocRED distant documents scored against Wikidata; fair base = random name pairs sharing a document, 0.06).**
+- With gold names, two-step rules work: 52 rules and 2,241 new predictions at 0.341 in Wikidata (102k documents). **The bottleneck is reading names, not finding rules.**
+- A probe on a byte language model's states, taught by gold names (a diagnostic ceiling), decoded by whole-word regions keeping the best-weighted reading of each region: names exactly right 0.698 (byte-by-byte decoding 0.534); rule predictions 0.269 in Wikidata (gold-name ceiling at the same 50k documents 0.291). Keeping 2-3 readings per region as full facts made every measure worse (0.217, 0.198): alternatives must share evidence, not each claim it.
+- Label-free name teachers, held-out F1: union 0.168, vote 0.223; **split at the Zipf head** (the fewest word types covering half the tokens; spans split there) 0.299; plus consistency and propagation 0.314 (gold-taught probe 0.468 in the same run). On real text its probe still marked nearly every non-head word a name (2.5M names, exact 0.224; no rules).
+- **Burstiness separates names from ordinary words** (Katz: documents a word would reach if its reads were spread at random / documents it reaches): AUC 0.796 for "mostly inside names" among non-head words, against 0.45-0.58 for neighbour statistics. Filtering the label-free probe's names at burst >= 1.5 doubled their precision (exact 0.224 -> 0.455) and gave **the first label-free real-text rule above chance** (18 predictions, 0.56 in Wikidata, e.g. Catskill -> Greene County), though the run's 362 predictions overall were 0.077 against the 0.06 base. Burst >= 2 kept too few names for any rule, with either probe.
+- Negatives: latent clustering of word roles; list and ordered-compression relation filters; self-training; region decoding alone for label-free probes.
+- Generality: ubiquity (the Zipf head) and burstiness are content-independent statistics; a test on Python source (identifiers versus keywords and operators, scored by Python's tokenizer) is queued.
 
 ## 30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself (kra65 to kra69) - LEARNED RULES WRITE AT 0.95 ON THE GPU; PLANTED FACTS KEPT THROUGH VISIT 5
 
