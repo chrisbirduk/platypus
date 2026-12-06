@@ -133,7 +133,7 @@ def _side_train(rows, steps):
         for st in range(steps):
             ix = torch.randint(0, len(data) - 129, (32,)); x = torch.stack([data[i:i + 128] for i in ix]); y = torch.stack([data[i + 1:i + 129] for i in ix])
             l = F.cross_entropy(m(x)[0].reshape(-1, 256), y.reshape(-1)); _SIDE['opt'].zero_grad(); l.backward(); nn.utils.clip_grad_norm_(m.parameters(), 1.0); _SIDE['opt'].step()
-    m.eval(); _SIDE['steps'] += steps; _SIDE['loss'] = float(l) / 0.6931
+    m.eval(); _SIDE['steps'] += steps; _SIDE['loss'] = float(l.detach()) / 0.6931
 
 
 @torch.no_grad()
