@@ -157,7 +157,7 @@ def _run(model, cfg, vis, label, feat):
                 for s9 in lexs[-3000:]:                                        #   several times: 'Zosalka') is not cut by the probe (kra80 GPU: the last
                     ed9 = sorted({0, len(s9)} | _cover(s9, lex)[0])            #   errors were one cut inside a name, 'Zosal ka', 'Montar qui')
                     for a9, b9 in zip(ed9, ed9[1:]):
-                        if s9[a9:b9] not in lex: SEG[s9[a9:b9]] += 1
+                        if s9[a9:b9] not in lex and b9 - a9 <= 20: SEG[s9[a9:b9]] += 1   # (short stretches only: a repeated sentence is not a unit)
             def av_pick(e, z, s, lx=None):
                 ed, ins = _cover(s, lex if lx is None else lx); cut = probe9(e, z, s) - ins
                 if segmin:
