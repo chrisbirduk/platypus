@@ -10,6 +10,7 @@ spaces removed (store and memory off). The removed spaces only score it. Two rea
     by the byte reader as usual - exactly as read with the spaces (the word-free test of the whole reading path).
 """
 import re
+import collections
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -150,8 +151,20 @@ def _run(model, cfg, vis, label, feat):
             def probe9(e, z, s):
                 with torch.no_grad(): p = torch.sigmoid(pb(torch.cat([z[:-1], z[1:]], -1))[:, 0])
                 return {t for t in range(1, len(s)) if t - 1 < len(p) and float(p[t - 1]) > 0.9}
+            segmin = int(getattr(cfg, 'inf_bytes_av_segmin', 0))
+            SEG = collections.Counter()
+            if segmin:                                                         # kra81: a stretch BETWEEN familiar chunks that recurs whole (a name read
+                for s9 in lexs[-3000:]:                                        #   several times: 'Zosalka') is not cut by the probe (kra80 GPU: the last
+                    ed9 = sorted({0, len(s9)} | _cover(s9, lex)[0])            #   errors were one cut inside a name, 'Zosal ka', 'Montar qui')
+                    for a9, b9 in zip(ed9, ed9[1:]):
+                        if s9[a9:b9] not in lex: SEG[s9[a9:b9]] += 1
             def av_pick(e, z, s, lx=None):
-                ed, ins = _cover(s, lex if lx is None else lx); return {t for t in ed if 0 < t < len(s)} | (probe9(e, z, s) - ins)
+                ed, ins = _cover(s, lex if lx is None else lx); cut = probe9(e, z, s) - ins
+                if segmin:
+                    ed9 = sorted({0, len(s)} | ed)
+                    for a9, b9 in zip(ed9, ed9[1:]):
+                        if SEG.get(s[a9:b9], 0) >= segmin: cut -= set(range(a9 + 1, b9))
+                return {t for t in ed if 0 < t < len(s)} | cut
             avl = (lex, lexH, score(av_pick), score(lambda e, z, s: av_pick(e, z, s, lexH)), av_pick)
         # rule-world facts read on space-free text, spaces put back by the probe
         rwx = re.compile(rb'^(\S+) (is a child of|is a grandchild of|is supervised by|is overseen by) (\S+?)\.$')

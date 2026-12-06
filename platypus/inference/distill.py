@@ -618,13 +618,15 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
     ev = _fm_evidence_fn(S_, eqm if para else None); mean = lambda X: float(np.mean(X)) if X else float('nan')
     same = lambda u, v: bool(u) and bool(v) and (u == v or u.startswith(v + ' ') or v.startswith(u + ' ') or u.startswith(v + '.') or v.startswith(u + '.'))
     old = sorted(k for k, v in L.items() if v < vis)[:int(getattr(cfg, 'inf_fm_consol_n', 64))]
-    rows = []; lgate = int(getattr(cfg, 'inf_fm_ledger_gate', 0))
+    rows = []; lgate = int(getattr(cfg, 'inf_fm_ledger_gate', 0)); lconf = float(getattr(cfg, 'inf_fm_ledger_conf', 0.0)); sim = []
     if old:
         with _dwg_prefetch(model, [(f"It is on record that {A} {r} ".encode('latin-1', 'replace'), int(d)) for A, r, B, d in old], 20):
             for A, r, B, d in old:
                 a, _c = ask(A, r, d); e = ev(A, r); rec = bysub.get(A, {}).get(r)
                 sysr = (rec == B) if rec is not None else (e is not None and same(e, B))
-                lg9 = (rec is None and e is None and lgate and not _fm_teach_ctl(A, r, B) and bool(a) and not a.lower().startswith(_DT_REFUSE))   # kra78 LEDGER GATE: a TAUGHT
+                ok9 = bool(a) and not a.lower().startswith(_DT_REFUSE) and float(_c) >= lconf          # kra81: and the trunk is confident enough
+                lg9 = (rec is None and e is None and lgate and not _fm_teach_ctl(A, r, B) and ok9)   # kra78 LEDGER GATE: a TAUGHT
+                sim.append(dict(ctl=_fm_teach_ctl(A, r, B), a=a, B=B, c=float(_c)))
                 rows.append(dict(age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
                                  sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None)),   #   whose sentence is gone and the
                                  sys2=(sysr or (lg9 and a == B)), wrong2=((not sysr and (rec is not None or e is not None)) or (lg9 and a != B)),   #   name memory never recorded:
@@ -649,6 +651,15 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
         R = [x for x in rows if x['age'] == ag]
         msg += f" | {ag} visit{'s' if ag > 1 else ''} later ({len(R)}): trunk {f(R, 'trunk')}, store {f(R, 'store')}, recorded {f(R, 'rec')}, unknown {f(R, 'unk')}"
     print(msg, flush=True)
+    if sim and int(getattr(cfg, 'inf_fm_evict_sim', 0)):                       # kra81 SIMULATED EVICTION (readout): the store never evicted a ledger
+        def ev9(R, t):                                                        #   sentence in five visits (kra78-kra80), so the ledger gate was never
+            n = max(1, len(R)); ans = [x for x in R if x['a'] and not x['a'].lower().startswith(_DT_REFUSE) and x['c'] >= t]   #   tested: every ledger fact is
+            rt = sum(x['a'] == x['B'] for x in ans) / n; wr = sum(x['a'] != x['B'] for x in ans) / n; return f"right {rt:.2f}, WRONG {wr:.2f}, unknown {1 - rt - wr:.2f}"
+        T9 = [x for x in sim if not x['ctl']]; C9 = [x for x in sim if x['ctl']]  #   asked as if its sentence were gone and never recorded
+        print(f"  [LEDGER GATE, SIMULATED EVICTION | visit {vis + 1}] (readout) every ledger fact as if its read sentence were evicted and never recorded; "
+              f"the gate lets the trunk answer a TAUGHT fact when its confidence (first answer byte) >= t || TAUGHT ({len(T9)}): t 0 {ev9(T9, 0.0)} | t 0.3 {ev9(T9, 0.3)} | "
+              f"t 0.5 {ev9(T9, 0.5)} | t 0.7 {ev9(T9, 0.7)} || NEVER TAUGHT ({len(C9)}; the gate refuses them - shown ungated): t 0 {ev9(C9, 0.0)} | t 0.5 {ev9(C9, 0.5)} "
+              f"|| the gate in use: t {lconf:.2f}", flush=True)
 
 
 def _dw_copy_probe(model, cfg, S_slot, ents, vis):

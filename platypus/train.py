@@ -698,7 +698,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         else:
             if _kfm_: kf_main_on(model,cfg,x.shape[0])                         # Fisher factors of the first domain too (observation only)
             _carry_on(cfg,x.shape[0])                                          # CONTINUOUS CONTEXT on the first domain too
-            try: loss=F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1))
+            try: loss=_iar('next byte',F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1)))
             finally: _carry_off(cfg)
             _KF['on']=False
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)

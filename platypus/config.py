@@ -643,6 +643,8 @@ class Config:
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
     inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
+    inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
+    inf_fm_evict_sim=0              #   6 Dec kra81: readout - every ledger fact asked as if its read sentence were evicted (the gate at several confidence thresholds)
     inf_mem_guard_gb=0.0            #   6 Dec kra80: the memory guard's limit in GB, the same on every card (0 = inf_mem_guard's share of the device, as before); never above 85% of the device
     audit_interf=0                  #   6 Dec kra80: INTERFERENCE AUDIT (platypus.audit) every N-th step: each loss term's gradient alone, cosines between terms (no training effect)
     inf_fm_teach_read=0             #   5 Dec kra76: facts answered right from a read sentence join the sleep's question pool (a fifth held back as control)
@@ -888,6 +890,7 @@ class Config:
     inf_bytes_av_minl=6             #     and is at least this many bytes long
     inf_bytes_av_amin=5             #     with at least this many different bytes before and after it
     inf_bytes_av_hmin=2.0           #     (the entropy version: at least this many bits of neighbour entropy on each side)
+    inf_bytes_av_segmin=0           #     kra81: a stretch between familiar chunks read whole at least this often is not cut inside (0 = off)
     inf_bytes_bprobe_n=600
     inf_bytes_bprobe_slot=0
     inf_bytes_bprobe_side_steps=1500  #   6 Dec kra79b: steps a sleep for the reader's own byte LM on space-free sentences
