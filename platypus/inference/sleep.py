@@ -58,6 +58,17 @@ from platypus.inference.jindex import (
 
 _PHASE_T={}; _PHASE_M={}; _PHASE_PK=[0]; _PHASE_FREE=[0]
 _MW={'on':False,'pk':0,'m':{}}
+
+def _mem_guard_limit(cfg,tot):
+    """kra80: the memory guard's limit (GB) and how it was set. inf_mem_guard_gb > 0 fixes it in GB, so the same run goes lean (or not) on
+    an 80 GB and a 95 GB card alike (kra78: 60% of an 80 GB card fired at 52-55 GB peaks; 60% of a 95 GB card did not); it never exceeds
+    85% of the device, so a small card is still protected. Otherwise inf_mem_guard's share of the device, as before."""
+    gb_=float(getattr(cfg,'inf_mem_guard_gb',0.0)); gq_=float(getattr(cfg,'inf_mem_guard',0.0))
+    if gb_>0:
+        if gb_<=0.85*tot: return gb_,f"the fixed limit {gb_:.0f} GB (device {tot:.0f} GB)"
+        return 0.85*tot,f"85% of {tot:.0f} GB (the fixed limit {gb_:.0f} GB does not fit this card)"
+    return gq_*tot,f"{gq_:.0%} of {tot:.0f} GB"
+
 def _mw_mark(tag_):
     """11 Nov: GPU peak of each stage inside the store-write phase (readout): the peak since the last mark, then reset"""
     if not _MW['on']: return
@@ -143,6 +154,8 @@ def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
             try:
                 from platypus.inference.bytenames import by_refresh; by_refresh(cfg,int(model.__dict__.get('_visit',0)))
             except Exception as e9_: _fail('inference.sleep:bytes'); print(f"  [BYTE NAMES] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
+            if int(getattr(cfg,'inf_bytes_bprobe',0)):                          # 6 Dec kra79: word boundaries from the trunk, no separator byte (readout)
+                from platypus.inference.bprobe import bprobe_readout; bprobe_readout(model,cfg,int(model.__dict__.get('_visit',0)))
         if int(getattr(cfg,'inf_wordfree',0)):                                  # 28 Nov kra62e WORD-FREE READOUT (inference.wordfree; readout only): units found in the stored sentences with spaces removed
             from platypus.inference.wordfree import wordfree_readout; wordfree_readout(model,cfg,_inf_store(model))
         if int(getattr(cfg,'inf_gauss_drift',0)):                               # 11 Nov GAUSSIAN DRIFT READOUT (inference.gaussdrift; readout only)
@@ -183,12 +196,12 @@ def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
         try: _mem_ledger(model,cfg)
         except Exception as e9_: _fail('inference.sleep:110'); print(f"  [inference MEMORY LEDGER] unavailable ({type(e9_).__name__}: {e9_})"[:200],flush=True)
         gq_=float(getattr(cfg,'inf_mem_guard',0.0))
-        if gs_ is not None and gq_>0:                                           # cg26h MEMORY GUARD: if the peak of the visit or the sleep passed gq_ of the device, the next
+        if gs_ is not None and (gq_>0 or float(getattr(cfg,'inf_mem_guard_gb',0.0))>0):                                           # cg26h MEMORY GUARD: if the peak of the visit or the sleep passed gq_ of the device, the next
             try:                                                                #   sleeps run lean - latent readouts skipped, CLS samples halved, rebuildable caches dropped
-                tot_=torch.cuda.get_device_properties(0).total_memory/2**30; pk_=max(gd_[0],gs_[0])
-                if pk_>gq_*tot_:
+                tot_=torch.cuda.get_device_properties(0).total_memory/2**30; pk_=max(gd_[0],gs_[0]); lim_,why_=_mem_guard_limit(cfg,tot_)
+                if pk_>lim_:
                     model.__dict__['_mem_tight']=2; dr_=[k_ for k_ in ('_SCcur','_jepaLin','_jepaP') if model.__dict__.pop(k_,None) is not None]; torch.cuda.empty_cache()
-                    print(f"  [inference MEMORY GUARD] peak {pk_:.1f} GB > {gq_:.0%} of {tot_:.0f} GB: next 2 sleeps lean (latent readouts off, CLS samples halved); caches dropped: {', '.join(dr_) or 'none'}",flush=True)
+                    print(f"  [inference MEMORY GUARD] peak {pk_:.1f} GB > {why_}: next 2 sleeps lean (latent readouts off, CLS samples halved); caches dropped: {', '.join(dr_) or 'none'}",flush=True)
                 elif model.__dict__.get('_mem_tight'): model.__dict__['_mem_tight']-=1
             except Exception: pass
         tb_=float(getattr(cfg,'inf_sleep_budget',0.0)); tt9_=__import__('time').time()-t0_-float(model.__dict__.pop('_jx_secs',0.0))   # (the JEPA index readouts do not count)

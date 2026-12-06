@@ -642,6 +642,12 @@ class Config:
     inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
+    inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
+    inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
+    inf_fm_evict_sim=0              #   6 Dec kra81: readout - every ledger fact asked as if its read sentence were evicted (the gate at several confidence thresholds)
+    inf_mem_guard_gb=0.0            #   6 Dec kra80: the memory guard's limit in GB, the same on every card (0 = inf_mem_guard's share of the device, as before); never above 85% of the device
+    audit_interf=0                  #   6 Dec kra80: INTERFERENCE AUDIT (platypus.audit) every N-th step: each loss term's gradient alone, cosines between terms (no training effect)
+    inf_fm_teach_read=0             #   5 Dec kra76: facts answered right from a read sentence join the sleep's question pool (a fifth held back as control)
     inf_fm_evid=0                   #   4 Dec kra73 EVIDENCE GATE (answer rule, readout): the familiarity gate's second check also passes when the fast
                                     #   store holds a live sentence 'A r ...' (read, not recorded by the name reader); no confidence used
     inf_copy_probe=0                #   3 Dec kra70 READOUT: [IN-CONTEXT COPYING] - a random string written twice, a made-up fact stated then asked (trunk only)
@@ -875,6 +881,21 @@ class Config:
     inf_bytes_iters=6               #   1 Dec kra66-B: hard-EM iterations of the lexicon
     inf_bytes_sep=0.75              #   1 Dec kra66-B: a byte is a learned separator when it is >= 0.4% of bytes and sits at a unit edge this often
     inf_bytes_sep_keep=0.6          #   1 Dec kra66-B: a separator learned before stays one while its edge rate is at least this (hysteresis)
+    inf_bytes_sep_mdl=0             #   5 Dec kra76: separators chosen by description length (any content) instead of edge rates
+    inf_bytes_sep_mdl_n=6000
+    inf_bytes_burst=0               #   5 Dec kra78: a rare token is a name only if BURSTY (Katz, over episodes of the sentences read) at least this (1.5)
+    inf_bytes_bprobe=0              #   6 Dec kra79: readout - word boundaries from the trunk's states on space-free text (self-taught probe); rule-world facts read without spaces
+    inf_bytes_av=0                  #   6 Dec kra80: readout - FAMILIAR CHUNKS by accessor variety + the boundary probe outside them; rule-world facts parsed on space-free text
+    inf_bytes_av_cmin=20            #     a chunk is read at least this often
+    inf_bytes_av_minl=6             #     and is at least this many bytes long
+    inf_bytes_av_amin=5             #     with at least this many different bytes before and after it
+    inf_bytes_av_hmin=2.0           #     (the entropy version: at least this many bits of neighbour entropy on each side)
+    inf_bytes_av_segmin=0           #     kra81: a stretch between familiar chunks read whole at least this often is not cut inside (0 = off)
+    inf_bytes_bprobe_n=600
+    inf_bytes_bprobe_slot=0
+    inf_bytes_bprobe_side_steps=1500  #   6 Dec kra79b: steps a sleep for the reader's own byte LM on space-free sentences
+    inf_bytes_burst_readout=0       #   5 Dec kra78: 1 = burstiness measured and the refusals counted, but NOT applied
+    inf_bytes_burst_ep=40           #   5 Dec kra78: sentences an episode
     inf_bytes_first=1000            #   1 Dec kra66-B: the first lexicon is learned during the first reading once this many sentences are held
     inf_mquake_nl=0                 #   28 Nov kra62f: the MQuAKE memory learns the cloze sentences read with old values KEPT (recency-weighted) and is asked hop by hop by cloze wording
     inf_wordfree=0                  #   28 Nov kra62e WORD-FREE READOUT (inference/wordfree.py; readout only): each sleep, units found in the stored sentences with the spaces removed

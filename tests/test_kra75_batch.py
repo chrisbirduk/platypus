@@ -55,3 +55,20 @@ def test_consolidation_ledger(capsys):
     _fm_consol_report(model, _Cfg(), S_, {}, [], {}, 2, lambda A, r, d: ('Belzomon', 0.9))
     out = capsys.readouterr().out
     assert 'asked again from EARLIER visits (1): TRUNK ALONE right 1.00' in out and 'UNKNOWN (sentence gone, never recorded) 1.00' in out
+
+
+class _CfgL:
+    inf_fm_evid_para = 0; inf_fm_consol = 1; inf_fm_consol_n = 64; inf_fm_ledger_gate = 1; inf_fm_teach_read = 1
+
+
+def test_ledger_gate_lets_the_trunk_answer_a_taught_evicted_fact(capsys):
+    from platypus.inference.distill import _fm_teach_ctl
+    class M: pass
+    A, r, B = 'Quikaed', 'is a child of', 'Belzomon'
+    assert not _fm_teach_ctl(A, r, B)                                          # a taught fact (not in the control fifth)
+    model = M(); S_ = {'it': [{'s': b'Quikaed is a child of Belzomon.', 'd': 0}], 'df': {b'Quikaed': 1}}
+    _fm_consol_report(model, _CfgL(), S_, {}, [(False, 0.5, A, r, 'Lodu', B, 0)], {}, 1, lambda A, r, d: ('x', 0.1))
+    S_['it'][0]['gone'] = 1
+    _fm_consol_report(model, _CfgL(), S_, {}, [], {}, 2, lambda A, r, d: ('Belzomon', 0.9))
+    out = capsys.readouterr().out
+    assert 'UNKNOWN (sentence gone, never recorded) 1.00' in out and 'WITH THE LEDGER GATE (a taught fact whose sentence is gone: the trunk answers): SYSTEM right 1.00, wrong 0.00, unknown 0.00' in out

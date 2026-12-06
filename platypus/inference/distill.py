@@ -603,6 +603,12 @@ def _fm_evid_report(cfg, S_, bysub, A_, B_, K_, nm_list, sub_list, kq_list, vis,
     print(msg, flush=True)
 
 
+def _fm_teach_ctl(A, r, B):
+    """kra76: the never-taught control fifth of the read-answer ledger (fixed by hash)"""
+    import zlib
+    return zlib.crc32(repr(('readans', A, r, B)).encode()) % 5 == 0
+
+
 def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
     """5 Dec kra75 CONSOLIDATION OF READ ANSWERS (readout; nothing changes): planted facts the system answered RIGHT from the read sentence
     (kra74 SYSTEM ANSWER: read, never recorded by the name reader) are kept in a ledger; at every later visit each is asked again: does the
@@ -612,14 +618,19 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
     ev = _fm_evidence_fn(S_, eqm if para else None); mean = lambda X: float(np.mean(X)) if X else float('nan')
     same = lambda u, v: bool(u) and bool(v) and (u == v or u.startswith(v + ' ') or v.startswith(u + ' ') or u.startswith(v + '.') or v.startswith(u + '.'))
     old = sorted(k for k, v in L.items() if v < vis)[:int(getattr(cfg, 'inf_fm_consol_n', 64))]
-    rows = []
+    rows = []; lgate = int(getattr(cfg, 'inf_fm_ledger_gate', 0)); lconf = float(getattr(cfg, 'inf_fm_ledger_conf', 0.0)); sim = []
     if old:
         with _dwg_prefetch(model, [(f"It is on record that {A} {r} ".encode('latin-1', 'replace'), int(d)) for A, r, B, d in old], 20):
             for A, r, B, d in old:
                 a, _c = ask(A, r, d); e = ev(A, r); rec = bysub.get(A, {}).get(r)
                 sysr = (rec == B) if rec is not None else (e is not None and same(e, B))
-                rows.append(dict(age=vis - L[(A, r, B, d)], trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),
-                                 sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None))))
+                ok9 = bool(a) and not a.lower().startswith(_DT_REFUSE) and float(_c) >= lconf          # kra81: and the trunk is confident enough
+                lg9 = (rec is None and e is None and lgate and not _fm_teach_ctl(A, r, B) and ok9)   # kra78 LEDGER GATE: a TAUGHT
+                sim.append(dict(ctl=_fm_teach_ctl(A, r, B), a=a, B=B, c=float(_c)))
+                rows.append(dict(age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
+                                 sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None)),   #   whose sentence is gone and the
+                                 sys2=(sysr or (lg9 and a == B)), wrong2=((not sysr and (rec is not None or e is not None)) or (lg9 and a != B)),   #   name memory never recorded:
+                                 unk2=(rec is None and e is None and not lg9)))                #   the TRUNK answers (it was verified from a read sentence and taught)
     new = 0
     for x in D_ or ():
         if len(x) > 6:
@@ -631,10 +642,24 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
            f"asked again from EARLIER visits ({len(rows)}): TRUNK ALONE right {f(rows, 'trunk')} | still answered from a live read sentence {f(rows, 'store')} | "
            f"now recorded by the name memory {f(rows, 'rec')} | SYSTEM right {f(rows, 'sys')}, wrong {f(rows, 'wrong')}, UNKNOWN (sentence gone, never recorded) "
            f"{f(rows, 'unk')} || control: the trunk on this visit's read-not-recorded facts right {ctl:.2f}")
+    if lgate:                                                                 # kra78: the system answer with the ledger gate
+        msg += f" || WITH THE LEDGER GATE (a taught fact whose sentence is gone: the trunk answers): SYSTEM right {f(rows, 'sys2')}, wrong {f(rows, 'wrong2')}, unknown {f(rows, 'unk2')}"
+    if int(getattr(cfg, 'inf_fm_teach_read', 0)):                             # kra76: taught against the never-taught control fifth
+        T9 = [x for x in rows if not x['ctl']]; C9 = [x for x in rows if x['ctl']]
+        msg += f" || TAUGHT ({len(T9)}): trunk alone {f(T9, 'trunk')} | CONTROL, never taught ({len(C9)}): trunk alone {f(C9, 'trunk')}"
     for ag in sorted(set(x['age'] for x in rows)):
         R = [x for x in rows if x['age'] == ag]
         msg += f" | {ag} visit{'s' if ag > 1 else ''} later ({len(R)}): trunk {f(R, 'trunk')}, store {f(R, 'store')}, recorded {f(R, 'rec')}, unknown {f(R, 'unk')}"
     print(msg, flush=True)
+    if sim and int(getattr(cfg, 'inf_fm_evict_sim', 0)):                       # kra81 SIMULATED EVICTION (readout): the store never evicted a ledger
+        def ev9(R, t):                                                        #   sentence in five visits (kra78-kra80), so the ledger gate was never
+            n = max(1, len(R)); ans = [x for x in R if x['a'] and not x['a'].lower().startswith(_DT_REFUSE) and x['c'] >= t]   #   tested: every ledger fact is
+            rt = sum(x['a'] == x['B'] for x in ans) / n; wr = sum(x['a'] != x['B'] for x in ans) / n; return f"right {rt:.2f}, WRONG {wr:.2f}, unknown {1 - rt - wr:.2f}"
+        T9 = [x for x in sim if not x['ctl']]; C9 = [x for x in sim if x['ctl']]  #   asked as if its sentence were gone and never recorded
+        print(f"  [LEDGER GATE, SIMULATED EVICTION | visit {vis + 1}] (readout) every ledger fact as if its read sentence were evicted and never recorded; "
+              f"the gate lets the trunk answer a TAUGHT fact when its confidence (first answer byte) >= t || TAUGHT ({len(T9)}): t 0 {ev9(T9, 0.0)} | t 0.3 {ev9(T9, 0.3)} | "
+              f"t 0.5 {ev9(T9, 0.5)} | t 0.7 {ev9(T9, 0.7)} || NEVER TAUGHT ({len(C9)}; the gate refuses them - shown ungated): t 0 {ev9(C9, 0.0)} | t 0.5 {ev9(C9, 0.5)} "
+              f"|| the gate in use: t {lconf:.2f}", flush=True)
 
 
 def _dw_copy_probe(model, cfg, S_slot, ents, vis):
@@ -2231,6 +2256,18 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         if int(getattr(cfg, 'inf_distill_false_probe', 1)):
             try: _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=S_)
             except Exception as e9: _fail('inference.distill:false_probe'); print(f"  [DISTILLATION, FALSE MEMORY PROBE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+        if int(getattr(cfg, 'inf_fm_teach_read', 0)):                          # 5 Dec kra76 TEACH READ ANSWERS: facts the system answered RIGHT from a read sentence
+            try:                                                                #   (the consolidation ledger) join the question pool, so sleep teaches the trunk what
+                L9 = model.__dict__.get('_fm_cons', {}) or {}; have9 = {(e['A'], e['r']) for e in ents + held}   #   the store holds; a fixed fifth (by hash) is never
+                add9 = []; ctl9 = 0; inp9 = 0                                  #   taught: the control (the ledger readout compares them)
+                for (A9, r9, B9, d9) in sorted(L9):
+                    if (A9, r9) in have9: inp9 += 1; continue
+                    if _fm_teach_ctl(A9, r9, B9): ctl9 += 1; continue
+                    add9.append(dict(key=('fact', A9, r9, B9), A=A9, r=r9, ans=B9, d=d9, pfs=[f"{A9} {r9} "], seen=1, src=()))
+                ents.extend(add9)
+                print(f"  [TEACH READ ANSWERS | visit {vis + 1}] ledger {len(L9)} facts answered right from a read sentence: already in the question pool {inp9}, "
+                      f"ADDED to the pool {len(add9)}, held back as control {ctl9} (pool now {len(ents)})", flush=True)
+            except Exception as e9: _fail('inference.distill:teach_read'); print(f"  [TEACH READ ANSWERS] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         if int(getattr(cfg, 'inf_copy_probe', 0)):
             try: _dw_copy_probe(model, cfg, S_slot, ents, vis)
             except Exception as e9: _fail('inference.distill:copy_probe'); print(f"  [IN-CONTEXT COPYING] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)

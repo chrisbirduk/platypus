@@ -1,6 +1,7 @@
 """One visit of training (train_domain) and its step-level helpers."""
 from platypus.common import _fail
 import math
+from platypus.audit import ia_begin as _ia_begin, iar as _iar, ia_pre_backward as _ia_pre, ia_after_main as _ia_main, ia_after_distill as _ia_dist
 import numpy as np
 import time
 import torch
@@ -208,6 +209,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if _nsl_>0: _L=cfg.steps_per_task+_nsl_
     _SLP['n']=[0,0]; model.__dict__['_ctrl_bytes']=False
     for step in range(max(_L if (cfg.stream or _nsl_>0) else cfg.steps_per_task,0)):
+        _ia_begin(cfg,step)
         if _nsl_>0:                                                                  # OFFLINE SLEEP PHASE (after the awake steps)
             j_=step-cfg.steps_per_task
             ph_=None if (j_<0 or cfg.sleep_ctrl) else ('nrem' if j_<int(round(_nsl_*float(cfg.sleep_nrem))) else 'rem')
@@ -471,9 +473,10 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             loss=F.cross_entropy(zc_.reshape(-1,256),y.reshape(-1))
             _rw_=float(model.__dict__.get('_real_w',1.0))
             if _rw_!=1.0: loss=loss*_rw_                                                     # REAL-TEXT LOSS WEIGHT (real_w_pass)
+            _iar('next byte',loss)
             if float(getattr(cfg,'inf_carry',0.0))>0:
                 from platypus.inference.carry import carry_loss,carry_disarm
-                if locals().get('_cs_'): loss=loss+float(cfg.inf_carry)*carry_loss(model,cfg,x)
+                if locals().get('_cs_'): loss=loss+_iar('carry',float(cfg.inf_carry)*carry_loss(model,cfg,x))
                 carry_disarm()
             _dw_=float(getattr(cfg,'inf_distill_wake',0.0))>0 and _rw_>0         # 10 Nov INTERLEAVED DISTILLATION: its rows run AFTER this step's backward (below)
             klm=0.0
@@ -520,7 +523,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 kst[1]+=cfg.shunt_old_weight
                 kst[0]+=kt.mean().detach(); kst[2]+=1                    # tensor: no GPU sync per step
                 klm=klm+kd
-            loss=loss+cfg.shunt_old_weight*klm*(cfg.shunt_T**2)/n_old*(max(1,cfg.lwf_every) if FT is not None else 1)
+            loss=loss+_iar('old domains KL',cfg.shunt_old_weight*klm*(cfg.shunt_T**2)/n_old*(max(1,cfg.lwf_every) if FT is not None else 1))
             eb_=1.0+(cfg.dream_early_mult-1.0)*max(0.0,1.0-step/max(1,cfg.dream_early_steps))   # EARLY-VISIT dream boost
             _dterm=0.0
             if _dk0_ is not None: _dk_=_dk0_                                         # (decided before the merged forward)
@@ -569,7 +572,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                             rr_=R_b[torch.tensor(dm_,device=xd.device)]
                             lc_=F.log_softmax(model.heads[dom_id](hfd).float()/cfg.shunt_T,-1)
                             kb_=(tgt_d.exp()*(tgt_d-lc_)).sum(-1)[:,Pp:].mean(-1)
-                            loss=loss+cfg.borrow_w*_dk_*(kb_*rr_).mean()
+                            loss=loss+_iar('borrow',cfg.borrow_w*_dk_*(kb_*rr_).mean())
                         vi_=model.__dict__.pop('_bank_vi',None)
                         if vi_ is not None and vi_[0].shape[0]==ld.shape[0]:                  # STORED TOP-k TARGETS: top-k bytes + one rest bin
                             ktk=_kl_topk(ld,vi_[0],vi_[1])[:,Pp:]
@@ -632,14 +635,14 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                                 bk_=model.blocks[li_]; bk_._cap=False; hs_=bk_.__dict__.pop('_cap_out')[n1_:].float(); U_=model._sabasis[li_]
                                 ds_=(hs_-hts_[li_])@U_; dt_=hts_[li_]@U_
                                 fe_=((ds_**2).sum(-1)*aw_).sum()/((dt_**2).sum(-1)*aw_).sum().clamp(min=1e-8)
-                                loss=loss+cfg.strand_anchor*fe_
+                                loss=loss+_iar('strand anchor',cfg.strand_anchor*fe_)
                                 a_=st_['anc'].setdefault(li_,[0.0,0,U_.shape[1]]); a_[0]+=fe_.detach(); a_[1]+=1; a_[2]=U_.shape[1]
                     for li_ in (cfg.strand_anchor_blocks if anc_ else ()):
                         model.blocks[li_]._cap=False; model.blocks[li_].__dict__.pop('_cap_out',None)
                     wdr=(cfg.dream_weight*model.__dict__.get('_dwp',1.0))*(1.0-cfg.dream_decay*step/_L)*eb_*(_dk_)
                     model.__dict__['_dk_last']=_dk_
                     model.__dict__['_dstep_k']=int(_dk_)            # this step carries dreams standing for k steps
-                    loss=loss+wdr*kdr*(cfg.shunt_T**2); _dwk_=kdr.detach()   # (11 Nov: the dream KL of this step, read by inf_gate_beta)
+                    loss=loss+_iar('dream KL',wdr*kdr*(cfg.shunt_T**2)); _dwk_=kdr.detach()   # (11 Nov: the dream KL of this step, read by inf_gate_beta)
                     for d,a,b in spans:
                         kd_=kr_[a:b].mean(); ds=model.__dict__.setdefault('_dreamstat',{}).setdefault(d,[0.0,0,0.0,0.0,0])
                         ds[0]+=kd_; ds[1]+=1; ds[2]+=wdr; ds[3]+=kd_; ds[4]+=(kd_>1.0).float()
@@ -658,7 +661,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                     for li_ in fab_:
                         bk_=model.blocks[li_]; bk_._cap=False; hs_=bk_.__dict__.pop('_cap_out').float()[:,bi_:]; ht_=hts_[li_][:,bi_:]
                         fe_=((hs_-ht_)**2).mean()/(ht_.pow(2).mean()+1e-8)             # relative error of the block's output on dreams
-                        loss=loss+cfg.feat_anchor*fe_
+                        loss=loss+_iar('feature anchor',cfg.feat_anchor*fe_)
                         a_=fa_s.setdefault(li_,[0.0,0]); a_[0]+=fe_.detach(); a_[1]+=1
                 model.feat_scale.copy_(fsd); model.train(wasd)
                 ktk=(tgt_d.exp()*(tgt_d-ld)).sum(-1)                              # per-token KL (B,T)
@@ -691,15 +694,15 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 dm=model.__dict__.setdefault('_dmax',{}); dm[dd_]=torch.maximum(dm[dd_],kraw_t) if dd_ in dm else kraw_t
                 wdr=(cfg.dream_weight*model.__dict__.get('_dwp',1.0))*(1.0-cfg.dream_decay*step/_L)*eb_
                 ds[2]+=wdr
-                loss=loss+wdr*kdr*(cfg.shunt_T**2)
+                loss=loss+_iar('dream KL',wdr*kdr*(cfg.shunt_T**2))
         else:
             if _kfm_: kf_main_on(model,cfg,x.shape[0])                         # Fisher factors of the first domain too (observation only)
             _carry_on(cfg,x.shape[0])                                          # CONTINUOUS CONTEXT on the first domain too
-            try: loss=F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1))
+            try: loss=_iar('next byte',F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1)))
             finally: _carry_off(cfg)
             _KF['on']=False
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)
-            loss=loss+cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id))
+            loss=loss+_iar('reconstruction',cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id)))
             if step==_L-1 and model.__dict__.get('_rc_stat'):
                 st_=model.__dict__.pop('_rc_stat'); nb_=model.__dict__.pop('_rc_bad',0)
                 print(f"    [replay training] mean loss of a window regenerated from its own memory {st_[0]/max(1,st_[1])/LOG2:.4f} BPC"+(f" | {nb_} non-finite steps skipped" if nb_ else "")+_rs_msg())
@@ -707,7 +710,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if cfg.cd_teacher=='live': model.__dict__.pop('_cd_P',None)              # LIVE TEACHER: no copy - the current weights read the traces
             elif (step==0 and not cfg.cd_fixed) or '_cd_P' not in model.__dict__: model.__dict__['_cd_P']={k_:p_.detach().clone() for k_,p_ in model.named_parameters()}
             _cdf_=_cd_lrf(cfg,x); model.__dict__['_cdf']=_cdf_                          # (cd_lr: conduit update scale)
-            loss=loss+cfg.cd_w*(_cdf_ if model.__dict__.get('_dstep_k') is not None else 1.0)*cd_loss(model,cfg,x,dom_id)
+            loss=loss+_iar('conduit replay',cfg.cd_w*(_cdf_ if model.__dict__.get('_dstep_k') is not None else 1.0)*cd_loss(model,cfg,x,dom_id))
             if step==_L-1:
                 st_=model.__dict__.pop('_cd_stat',None)
                 if not cfg.cd_fixed: model.__dict__.pop('_cd_P',None)
@@ -809,7 +812,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if float(getattr(cfg,'bl_er',0.0))>0:
                 er_=er_loss(model,cfg,dom_id)
                 if er_ is not None: loss=loss+er_
+        _ia_pre(model)
         with _rf('backward'): loss.backward()
+        _ia_main(model)
         if int(getattr(cfg,'inf_smf',0)):                                            # 16 Nov SPARSE MEMORY LAYER: its text phase (own optimiser), background slot use
             from platypus.inference.smf import smf_text_step
             smf_text_step(model,cfg)
@@ -818,6 +823,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             distill_wake_step(model,cfg,olds=olds,dream=locals().get('_dws_',False),dk=locals().get('_dk_',1),dkl=((locals().get('_dwk_') if locals().get('_dwk_') is not None else locals().get('kraw_t')) if (locals().get('_dws_') and float(getattr(cfg,'inf_gate_beta',0.0))>0) else None))                                             #   real forward and its backward changed a tensor in place: autograd error); the
                                                                                      #   gradients add up before the optimiser step and its whitening (11 Nov: options
                                                                                      #   inf_distill_wake_params / inf_distill_wake_proj, see distill_wake_step)
+        _ia_dist(model)
         if _pg is not None:
             with torch.no_grad():
                 R_=model.__dict__.setdefault('_decR',{}); dl_=[]
@@ -1050,6 +1056,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if ka_ is not None:                                  # fused KL statistics -> per old domain (as the loop records them)
         for i_,d in enumerate(olds):
             kst=model.__dict__.setdefault('_klstat',{}).setdefault(d,[0.0,0.0,0]); kst[0]+=ka_[0][i_]; kst[1]+=cfg.shunt_old_weight*ka_[1]; kst[2]+=ka_[1]
+    if int(getattr(cfg,'audit_interf',0)):
+        from platypus.audit import ia_report
+        ia_report(f'domain {dom_id}, this visit')
     if cfg.timing and model.__dict__.get('_tm',{}).get('n'):
         T_=model._tm; n_=T_['n']; ph=['prep','forward+backward','optimiser+gates','rest']; tot=sum(T_['acc'].get(k,0.0) for k in ph)/n_
         wall=time.perf_counter()-_t_dom
