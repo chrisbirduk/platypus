@@ -882,6 +882,11 @@ class Config:
     inf_bytes_sep_mdl_n=6000
     inf_bytes_burst=0               #   5 Dec kra78: a rare token is a name only if BURSTY (Katz, over episodes of the sentences read) at least this (1.5)
     inf_bytes_bprobe=0              #   6 Dec kra79: readout - word boundaries from the trunk's states on space-free text (self-taught probe); rule-world facts read without spaces
+    inf_bytes_av=0                  #   6 Dec kra80: readout - FAMILIAR CHUNKS by accessor variety + the boundary probe outside them; rule-world facts parsed on space-free text
+    inf_bytes_av_cmin=20            #     a chunk is read at least this often
+    inf_bytes_av_minl=6             #     and is at least this many bytes long
+    inf_bytes_av_amin=5             #     with at least this many different bytes before and after it
+    inf_bytes_av_hmin=2.0           #     (the entropy version: at least this many bits of neighbour entropy on each side)
     inf_bytes_bprobe_n=600
     inf_bytes_bprobe_slot=0
     inf_bytes_bprobe_side_steps=1500  #   6 Dec kra79b: steps a sleep for the reader's own byte LM on space-free sentences
