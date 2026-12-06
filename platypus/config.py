@@ -880,6 +880,9 @@ class Config:
     inf_bytes_sep_mdl=0             #   5 Dec kra76: separators chosen by description length (any content) instead of edge rates
     inf_bytes_sep_mdl_n=6000
     inf_bytes_burst=0               #   5 Dec kra78: a rare token is a name only if BURSTY (Katz, over episodes of the sentences read) at least this (1.5)
+    inf_bytes_bprobe=0              #   6 Dec kra79: readout - word boundaries from the trunk's states on space-free text (self-taught probe); rule-world facts read without spaces
+    inf_bytes_bprobe_n=600
+    inf_bytes_bprobe_slot=0
     inf_bytes_burst_readout=0       #   5 Dec kra78: 1 = burstiness measured and the refusals counted, but NOT applied
     inf_bytes_burst_ep=40           #   5 Dec kra78: sentences an episode
     inf_bytes_first=1000            #   1 Dec kra66-B: the first lexicon is learned during the first reading once this many sentences are held

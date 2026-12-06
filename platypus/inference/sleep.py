@@ -143,6 +143,8 @@ def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
             try:
                 from platypus.inference.bytenames import by_refresh; by_refresh(cfg,int(model.__dict__.get('_visit',0)))
             except Exception as e9_: _fail('inference.sleep:bytes'); print(f"  [BYTE NAMES] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
+            if int(getattr(cfg,'inf_bytes_bprobe',0)):                          # 6 Dec kra79: word boundaries from the trunk, no separator byte (readout)
+                from platypus.inference.bprobe import bprobe_readout; bprobe_readout(model,cfg,int(model.__dict__.get('_visit',0)))
         if int(getattr(cfg,'inf_wordfree',0)):                                  # 28 Nov kra62e WORD-FREE READOUT (inference.wordfree; readout only): units found in the stored sentences with spaces removed
             from platypus.inference.wordfree import wordfree_readout; wordfree_readout(model,cfg,_inf_store(model))
         if int(getattr(cfg,'inf_gauss_drift',0)):                               # 11 Nov GAUSSIAN DRIFT READOUT (inference.gaussdrift; readout only)
