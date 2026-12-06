@@ -18,7 +18,7 @@ def test_strip_keeps_space_positions():
 
 
 def test_readout_runs_on_a_tiny_model(capsys):
-    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 64; c.ngram_emb = (2, 3); c.ngram_size = 1024
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 64; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_bytes_bprobe_side_steps = 40
     torch.manual_seed(0); m = Model(c); m.eval()
     rs = random.Random(0); syl = ['ka', 'mi', 'to', 'ra', 'ves', 'lo', 'du', 'sen']
     names = [''.join(rs.choice(syl) for _ in range(3)).capitalize() for _ in range(40)]
