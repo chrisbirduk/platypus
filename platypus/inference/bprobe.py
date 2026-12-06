@@ -81,7 +81,15 @@ def _av_lexicon(rows, cmin=20, minl=6, amin=5, hmin=0.0, maxl=20):
         c = cnt[w]
         if any(cnt.get(w + bytes([ch]), 0) >= 0.9 * c for ch in rv[w] if ch >= 0) or any(cnt.get(bytes([ch]) + w, 0) >= 0.9 * c for ch in lv[w] if ch >= 0): continue
         lex[w] = a9
-    return lex
+    # kra80b: a chunk that a frame usually occurs WITHOUT is not a unit - 'issupervisedbyQui' (a frame plus a name's first syllable, read
+    # 20+ times with 5+ different neighbours) is dropped when a prefix or suffix of it is read at least twice as often (local kra80: such
+    # extensions swallowed name syllables, facts parsed 0.11-0.28 against 0.96-0.99 offline)
+    def sub_more(w):
+        c = cnt[w]
+        for k in range(1, len(w) - minl + 1):
+            if cnt.get(w[k:], 0) >= 2 * c or cnt.get(w[:-k], 0) >= 2 * c: return True
+        return False
+    return {w: a9 for w, a9 in lex.items() if not sub_more(w)}
 
 
 def _cover(s, lex, maxl=20):
