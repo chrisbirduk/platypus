@@ -91,7 +91,7 @@ def _run(model, cfg, vis, label, feat):
         Pk = score(pk_pick); Pp = score(probe)
         # rule-world facts read on space-free text, spaces put back by the probe
         rwx = re.compile(rb'^(\S+) (is a child of|is a grandchild of|is supervised by|is overseen by) (\S+?)\.$')
-        rw = [o for o in list(_BY['res']) if rwx.match(o)][-200:]; ok = nr = 0; ex = []
+        rw = [o for o in list(_BY['res']) if rwx.match(o)][-200:]; ok = nr = 0; ex = []; nn9 = nt9 = 0
         if rw:
             rrows = [_strip(o) for o in rw]; rtr = feat([s for s, _ in rrows])
             for o, (s, _gb), (e, z) in zip(rw, rrows, rtr):
@@ -100,12 +100,15 @@ def _run(model, cfg, vis, label, feat):
                     if t in b: rec.append(32)
                     rec.append(s[t])
                 mm = rwx.match(o); t_ = ByTrip().search(bytes(rec)); nr += 1
+                a9, b9 = mm.group(1), mm.group(3); sa = s.find(a9); sb = s.rfind(b9)      # NAMES found as whole units: a boundary at both edges of
+                nn9 += (sa == 0 and len(a9) in b) + (sb >= 0 and sb in b and (sb + len(b9) in b or sb + len(b9) >= len(s) - 1))   #   each name (the
+                nt9 += 2                                                       #   relation may be one chunk: 'isachildof')
                 if t_ is not None and (t_.group(1), t_.group(2), t_.group(3)) == (mm.group(1), mm.group(2), mm.group(3)): ok += 1
                 elif len(ex) < 3: ex.append(bytes(rec).decode('latin-1'))
         print(f"  [WORD BOUNDARIES FROM {label} | visit {vis + 1}] (readout) {len(rows)} sentences read, spaces removed: "
               f"{int(Y.sum())} confident entropy peaks taught | ENTROPY PEAKS P {Pk[0]:.2f} R {Pk[1]:.2f} F1 {Pk[2]:.2f} | SELF-TAUGHT PROBE P {Pp[0]:.2f} "
               f"R {Pp[1]:.2f} F1 {Pp[2]:.2f} (against the removed spaces) | RULE-WORLD FACTS READ ON SPACE-FREE TEXT (spaces put back by the probe) "
-              f"{ok}/{nr}, misread e.g. {ex}", flush=True)
+              f"{ok}/{nr} | NAMES found as whole units {nn9 / max(1, nt9):.2f} (n {nt9}), misread e.g. {ex}", flush=True)
     except Exception as e9:
         _fail('inference.bprobe'); print(f"  [WORD BOUNDARIES FROM {label}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
 
