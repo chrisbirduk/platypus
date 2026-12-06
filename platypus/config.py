@@ -644,6 +644,11 @@ class Config:
     inf_fm_consol_n=64
     inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
     inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
+    inf_kmc_rulej_e2=0              #   6 Dec kra82: readout - latent search by energy over route J's operators (min over the K most likely bridges), energy abstention
+    inf_kmc_rulej_e2_k=8            #     bridges searched
+    inf_bench_swap=0                #   6 Dec kra82: readout - NAMES ARE REPLACEABLE: candidate stretches of the benchmark documents swapped for others; the trunk's surprise after
+    inf_bench_swap_n=300            #     candidate mentions scored (gold names only score)
+    inf_bench_swap_k=8              #     replacements per mention (the best fit and the median)
     inf_fm_evict_sim=0              #   6 Dec kra81: readout - every ledger fact asked as if its read sentence were evicted (the gate at several confidence thresholds)
     inf_mem_guard_gb=0.0            #   6 Dec kra80: the memory guard's limit in GB, the same on every card (0 = inf_mem_guard's share of the device, as before); never above 85% of the device
     audit_interf=0                  #   6 Dec kra80: INTERFERENCE AUDIT (platypus.audit) every N-th step: each loss term's gradient alone, cosines between terms (no training effect)

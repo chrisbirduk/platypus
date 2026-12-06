@@ -1267,6 +1267,37 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                       f"first hop B {m(oJ['b'])} | COMPOSITE C {m(oJ['c'])} | PURE FAMILIES {m(oJ['pure'])} | NULL (operators fitted on shuffled facts) {m(oJ['null'])} || "
                       f"margin gate >= {thr9}: answers {cov:.2f}, right when answering {pg:.2f} | NEVER-READ families: margin >= gate {np.mean([x >= thr9 for x in mu]) if mu else float('nan'):.2f} (n {len(mu)}), "
                       f"AUC right-vs-never-read {auc:.2f} | predictor {'MLP ' + str(HJ) if HJ else 'linear'}{', B snapped' if SNAP else ''}, gate {thr9:.3f}", flush=True)
+                if int(getattr(cfg, 'inf_kmc_rulej_e2', 0)):                  # 6 Dec kra82 READOUT: LATENT SEARCH BY ENERGY (offline litests/energy_select.py: never-read
+                    try:                                                       #   grandchildren 0.76-0.77, after a change 0.89-1.00, against 0.11-0.15 for a direct predictor):
+                        KB = int(getattr(cfg, 'inf_kmc_rulej_e2_k', 8)); Zn = F.normalize(Z[DI], dim=-1)   #   E(A, C) = min over the K most likely bridges b of
+                        def e2(A, r3):                                         #   (1 - cos(f_r1(A), b)) + (1 - cos(f_r2(b), C)); the answer = the lowest-energy name; the
+                            if r3 not in rules: return None                    #   energy of the best answer decides abstention (never-read subjects should have no low path)
+                            r1, r2 = rules[r3]
+                            if r1 not in OP or r2 not in OP: return None
+                            with torch.no_grad():
+                                e1 = 1 - F.normalize(app(OP[r1], Z[NI[A]]), dim=-1) @ Zn.t(); top = torch.topk(-e1, min(KB, len(DN))).indices
+                                best = torch.full((len(DN),), 9.0, device=Z.device)
+                                for bi in top.tolist():
+                                    best = torch.minimum(best, e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t())
+                                v9, i9 = best.min(0)
+                            return DN[int(i9)], float(v9)
+                        eR = []; eW = []; okE = []; okG = []; pureE = []
+                        for (d, l, r3, C) in tg:
+                            x = e2(l, r3); g = comp(l, r3, OP)
+                            if x is None or g is None: continue
+                            okE.append(x[0] == C); okG.append(g[1] == C); (eR if x[0] == C else eW).append(x[1])
+                            if l in pure: pureE.append(x[0] == C)
+                        eU = [y[1] for y in (e2(l, r3) for (d, l, r3, C) in tuJ) if y is not None]
+                        aucE = np.mean([[float(a_ < b_) + 0.5 * (a_ == b_) for b_ in eU] for a_ in eR]) if eR and eU else float('nan')
+                        cut = []
+                        for q9 in (0.5, 0.75, 0.9):                           # thresholds from the energies of its own answers (label-free quantiles)
+                            if not (eR or eW): break
+                            t9 = float(np.quantile(eR + eW, q9)); ans = [e_ <= t9 for e_ in eR + eW]; rt = sum(e_ <= t9 for e_ in eR)
+                            cut.append(f"keep {q9:.0%} lowest (E <= {t9:.3f}): right when answering {rt / max(1, sum(ans)):.2f}, NEVER-READ answered {np.mean([e_ <= t9 for e_ in eU]) if eU else float('nan'):.2f}")
+                        print(f"  [ROUTE J, LATENT SEARCH BY ENERGY | visit {vis + 1}] (readout) the same targets and operators; answer = argmin over C of min over the {KB} most likely "
+                              f"bridges of E(A, b) + E(b, C) (route J's greedy composite: the single best bridge) || ENERGY SEARCH right {m(okE)} vs GREEDY {m(okG)} (n {len(okE)}) | "
+                              f"PURE FAMILIES {m(pureE)} || ENERGY separates right answers from NEVER-READ subjects: AUC {aucE:.2f} (n {len(eU)} never-read) || " + " | ".join(cut), flush=True)
+                    except Exception as e8: print(f"  [ROUTE J, LATENT SEARCH BY ENERGY | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if HJ and int(getattr(cfg, 'inf_kmc_rulej_cmpobj', 0)):       # 23 Nov kra44 READOUT: the OTHER objective's route J on the same targets (InfoNCE vs
                     try:                                                       #   NON-CONTRASTIVE cosine; local lecun_steps A: non-contrastive objectives as good as InfoNCE)
                         ob2 = 'nce' if OBJ == 'cos' else 'cos'; OP2 = {r: fit(p, obj=ob2) for r, p in rel9.items() if len(p) >= 5}; o2 = {'b': [], 'c': [], 'pure': [], 'mr': [], 'mw': []}

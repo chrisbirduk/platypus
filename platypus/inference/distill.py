@@ -2276,6 +2276,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             except Exception as e9: _fail('inference.distill:bench_recall'); print(f"  [REAL-TEXT RECALL] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
             try: _dw_bench_diag(model, cfg, S_slot, vis)
             except Exception as e9: _fail('inference.distill:bench_diag'); print(f"  [REAL-TEXT RECALL, DIAGNOSTICS] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+            if int(getattr(cfg, 'inf_bench_swap', 0)):                          # 6 Dec kra82: NAMES ARE REPLACEABLE, measured by the trunk (readout)
+                from platypus.inference.swap import bench_swap
+                bench_swap(model, cfg, S_slot, vis)
         cgn9 = int(getattr(cfg, 'inf_compress_gain', 0))
         if cgn9 > 0 and (vis + 1) % cgn9 == 0 and str(getattr(cfg, 'inf_bench', '') or ''):   # 12 Nov COMPRESSION GAIN readout (inference.compress)
             from platypus.inference.compress import compress_gain
