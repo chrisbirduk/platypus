@@ -7302,3 +7302,26 @@ kra85 = kra83 with energy writes off (kra84 visit 3: 73 energy writes at precisi
 - PLATYPUS_CF=0: every readout identical; edits never apply at local scale ("need 8 conclusions"). On the GPU they apply each sleep.
 - PLATYPUS_DREAMS=noreplay (inf_cons mem): identical except real-text recall replayed 0.19 -> 0.17; JEPA dreams do not train locally (15 linked pairs, need 32).
 - Energy selection toy, seed 3 (replicates seed 2): never-read grandchildren, latent search 0.74 against LM 0.22; after a parent changed 0.92 against 0.43; three steps 1.00 against the prior control 0.17.
+
+
+## kra86 on the GPU to visit 4, and kra87 prepared (7 December 2026)
+
+kra86 (seed 5, log to visit 4) against kra85:
+- The reader for confirmation trains on the GPU (60 s at visit 2, 136 s at visit 4); rated confirmation is active again.
+- Confirmed by visit 4: 153 at right 0.88 (kra85: 247 at 0.83). About 18 wrong confirmations against 42, but also 135 right against 205.
+- The step-by-step gate stays open at visit 4 (kra85: shut, nothing answered). Planted answered 0.73, right 1.00; held back 0.16 (3 of 19), right 1.00; pure families 0.21 (5 of 24), right 1.00. Combined answer on held back: right 1.00 against 0.00 in kra85 (stale route J).
+- Route J still retracted 4 step-by-step writes at visit 4, all right; the gate calibrates on them at visit 5. To watch.
+- False-memory probe and gated answers unchanged within noise.
+
+Hedged teaching, offline toy (GRU byte LM, seed 0, rank first among 10, chance 0.10; columns: asked plainly / 'It is on record that' (never trained) / 'probably'):
+
+| condition | read | inferred right | inferred WRONG | held out |
+|---|---|---|---|---|
+| P plain teaching | 0.31/0.35/0.32 | 0.36/0.31/0.36 | 0.35/0.30/0.30 | 0.07/0.07/0.14 |
+| H hedged | 0.23/0.26/0.24 | 0.29/0.28/0.28 | 0.20/0.17/0.20 | 0.11/0.12/0.10 |
+| U hedged + unlikelihood, 1 read wording | 0.15/0.34/0.22 | 0.06/0.23/0.41 | 0.00/0.25/0.30 | 0.06/0.13/0.09 |
+| V hedged + unlikelihood, 4 read wordings | 0.14/0.23/0.28 | 0.01/0.09/0.31 | 0.05/0.05/0.30 | 0.09/0.11/0.10 |
+
+Hedging alone does not separate read from inferred: the byte LM ignores 'probably'. Unlikelihood in one wording suppresses only that wording. In four wordings the suppression carries to the unseen 'on record' wording (wrong 0.05, held out 0.11), and the inference stays usable when asked as one (0.30). Read facts lose some recall (on record 0.26 to 0.23); a control with four wordings and no unlikelihood is queued to separate the cost.
+
+kra87 = kra86 + inf_rti_hedge 1 + inf_rti_hedge_ul 1. The real build already teaches in several wordings (none the test wording), so the GPU 'on record' readout is the same test as the toy's. Readouts: [HEDGED INFERENCES] (asked as read vs as an inference, taught vs held back, right vs wrong) and [PROVENANCE CONTRAST].

@@ -940,6 +940,8 @@ class Config:
     inf_rti_conf_min=1              #   19 Nov kra12: relational records of the pair since the write needed to confirm
     inf_rti_conf_rated=0            #   20 Nov kra17 (MODEL CHANGE when 1): only a record the seeded reader puts in its top half confirms a tentative inference
     inf_rti_reader=0                #   7 Dec kra86 BUG FIX (MODEL CHANGE when 1): train the seeded reader whenever rated confirmation or the reader graph needs it (was: only under inf_premises_wording)
+    inf_rti_hedge=0                 #   7 Dec kra87 (MODEL CHANGE when 1): real-text inferences taught AS INFERENCES ('A probably r C'), never as read facts; readout [HEDGED INFERENCES]
+    inf_rti_hedge_ul=0              #   7 Dec kra87 (MODEL CHANGE when 1): + unlikelihood rows for each taught hedged inference under the plain wording
     inf_rti_conf_q=0.5              #   21 Nov kra21: the reader-score quantile a confirming record must reach (0.5 = top half, kra17; 0.75 = top quarter: offline right 0.708 -> 0.765, right kept 0.33 -> 0.23 of the right writes)
     inf_rti_reconf=0                #   21 Nov kra21 RE-CONFIRMATION (MODEL CHANGE when > 0): a confirmed inference with no relational record of its pair in the documents read since its
                                     #     confirmation, this many visits on, is RETRACTED (no longer taught; unlikelihood rows with inf_rret). Offline tools/retract_min.py: removes 0.35-0.38 of the wrong, 0.19 of the right

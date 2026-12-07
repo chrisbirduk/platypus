@@ -2630,6 +2630,11 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             for e in (model.__dict__.get('_rret_x') or []):
                 sl9 = int(S_slot(e['d']))
                 for fm in FORMS9: rret9.append((fm.format(A=e['A'], r=e['r']).encode('latin-1', 'replace'), (e['ans'] + '.').encode('latin-1', 'replace'), sl9))
+            npu9 = 0
+            for e in (model.__dict__.get('_rti_plainul') or []):            # 7 Dec kra87 PROVENANCE CONTRAST: the taught hedged inference's answer under the PLAIN
+                sl9 = int(S_slot(e['d']))                                      #   wording joins the unlikelihood rows (read-as-fact pushed down)
+                for fm in FORMS9: rret9.append((fm.format(A=e['A'], r=e['r0']).encode('latin-1', 'replace'), (e['ans'] + '.').encode('latin-1', 'replace'), sl9)); npu9 += 1
+            if npu9: print(f"  [PROVENANCE CONTRAST | visit {vis + 1}] next visit: {npu9} plain-wording unlikelihood rows for {len(model.__dict__.get('_rti_plainul') or [])} taught hedged inferences", flush=True)
             print(f"  [RETRACTION | visit {vis + 1}] next visit: {len(model.__dict__.get('_rret_x') or [])} retracted inferences, {len(rret9)} unlikelihood rows, "
                   f"{int(getattr(cfg, 'inf_rret_rows', 8))} a step at weight {float(getattr(cfg, 'inf_rret_w', 0.1)):g}", flush=True)
         rwal9 = {}                                                             # 22 Nov kra30 JEPA STEP-2 ALIGNMENT (inf_rule_world_align): planted chain composites in

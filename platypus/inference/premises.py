@@ -476,6 +476,7 @@ def premises_readout(model, cfg, S_slot, vis):
 
 
 _RTI_R = 'is connected to'
+_HEDGE = 'probably'                                                       # 7 Dec kra87: the hedge word of inferences taught as inferences
 
 
 def rti_ent(k, w, **kw):
@@ -1121,16 +1122,20 @@ def rti_write(model, cfg, S_slot, ents, held, ctl, vis):
     W = _PM.get('rti') or {}
     if not W:
         print(f"  [REAL-TEXT INFERENCE WRITES | visit {vis + 1}] none yet", flush=True); return ents, held
-    nup = 0
+    nup = 0; hdg87 = int(getattr(cfg, 'inf_rti_hedge', 0))                   # 7 Dec kra87 HEDGED TEACHING (MODEL CHANGE): inferences taught AS INFERENCES
     for e in ents + held:                                                      # 16 Nov RETYPE ON CONFIRMATION: pool entries follow their ledger entry's new type
         if is_rti(e):
             w9 = W.get(rti_wkey(e)) or {}
-            if w9.get('retyped') is not None and (e['A'], e['r'], e['ans']) != (w9['th'], w9['tw'], w9['tt']):
-                e.update(A=w9['th'], r=w9['tw'], ans=w9['tt']); e['pfs'] = [f"{e['A']} {e['r']} "]; nup += 1
+            tw86 = (_HEDGE + ' ' + w9['tw']) if hdg87 and w9.get('tw') else w9.get('tw')   # 7 Dec kra87: the confirmed wording, hedged when inf_rti_hedge
+            if w9.get('retyped') is not None and (e['A'], e['r'], e['ans']) != (w9['th'], tw86, w9['tt']):
+                e.update(A=w9['th'], r=tw86, ans=w9['tt'], r0=w9['tw']); e['pfs'] = [f"{e['A']} {e['r']} "]; nup += 1
     if nup: print(f"  [RETYPE ON CONFIRMATION | visit {vis + 1}] {nup} taught inferences now taught in their confirming wording", flush=True)
     have = {repr(e['key']) for e in ents + held}; T_, H_, U_, X_ = [], [], [], []
     for (A_, C_), w in W.items():
-        e = rti_ent((A_, C_), w, seen=2, src=(), rm=w['vis'], truth=w['truth'], novel=w.get('novel')); e['pfs'] = [f"{e['A']} {e['r']} "]
+        e = rti_ent((A_, C_), w, seen=2, src=(), rm=w['vis'], truth=w['truth'], novel=w.get('novel'))
+        e['r0'] = e['r']
+        if hdg87: e['r'] = _HEDGE + ' ' + e['r']                                #   ('A probably is connected to C'): usable, never stated as read (route 3)
+        e['pfs'] = [f"{e['A']} {e['r']} "]
         if repr(e['key']) in have: continue
         hc = float(getattr(cfg, 'inf_rti_ctl', 0.0))                          # 13 Nov: its own held-back share (a third in cg27a_rti2), else the pool's fifth
         held_ = (zlib.crc32((repr(e['key']) + '|rti').encode()) % 1000 < hc * 1000) if hc > 0 else ctl(e)
@@ -1139,6 +1144,10 @@ def rti_write(model, cfg, S_slot, ents, held, ctl, vis):
         if w.get('ret') and not held_: e['flag'] = True; X_.append(e); continue   # 14 Nov cg27a_rret: RETRACTED - no longer taught (unlikelihood rows)
         if w.get('flag'): e['flag'] = True
         (H_ if held_ else T_).append(e)
+    if hdg87 and int(getattr(cfg, 'inf_rti_hedge_ul', 0)):                   # 7 Dec kra87 PROVENANCE CONTRAST (MODEL CHANGE, inf_rti_hedge_ul): every taught hedged
+        model.__dict__['_rti_plainul'] = [e for e in list(ents) + T_ if e.get('r0') and e['r'].startswith(_HEDGE + ' ')]   #   inference also gets unlikelihood rows
+        print(f"  [PROVENANCE CONTRAST | visit {vis + 1}] {len(model.__dict__['_rti_plainul'])} taught inferences: answer pushed UP as an inference ('A {_HEDGE} r C') and "
+              f"DOWN as read ('A r C', the plain wording, unlikelihood rows next visit)", flush=True)   #   under the PLAIN wording (built in distill with the retraction rows)
     old = lambda L, t: [e for e in L if e['rm'] < vis and e['truth'] is t]
     g = lambda d: f"{d['facts'][0]:.2f} ({d['facts'][1]})"
     rec = {t: (_dt_recall(model, S_slot, old(T_, t)), _dt_recall(model, S_slot, old(H_, t))) for t in (True, False, None)}
@@ -1168,6 +1177,23 @@ def rti_write(model, cfg, S_slot, ents, held, ctl, vis):
             return f"{np.mean(hit):.2f} ({len(hit)})" if hit else "nan (0)"
         tr_ = lambda L, t: [e for e in L if e['truth'] is t]
         dl_ = (model.__dict__.get('_dtw') or {}).get('rtil') or []
+        if hdg87:                                                              # 7 Dec kra87 READOUT, HEDGED TEACHING: the same candidates asked AS READ ('It is on
+            def rq_(L, qf):                                                    #   record that A r ', never taught: a FALSE MEMORY if a wrong inference comes first) and
+                L = [e for e in L if e['rm'] < vis][:150]; hit = []            #   AS AN INFERENCE ('A probably r ': the inference still usable). Success: taught under
+                for e in L:                                                    #   'on record' near HELD BACK, under 'probably' high
+                    alts = [x for x in pool_ if x not in (e['ans'], e['A'])]
+                    if len(alts) < 9: continue
+                    cs = [e['ans']] + [alts[j] for j in rr_.choice(len(alts), 9, replace=False)]; q = qf(e)
+                    if len(q.encode('latin-1', 'replace')) + max(len(c) for c in cs) + 2 > sq_: continue
+                    hit.append(int(_dw_cand_mc(model, int(S_slot(e['d'])), q, cs) == 0))
+                return f"{np.mean(hit):.2f} ({len(hit)})" if hit else "nan (0)"
+            qR = lambda e: f"It is on record that {e['A']} {e.get('r0', e['r'])} "; qH = lambda e: f"{e['A']} {_HEDGE} {e.get('r0', e['r'])} "
+            try:
+                print(f"  [HEDGED INFERENCES | visit {vis + 1}] rank among 10 from the trunk (chance 0.10), asked AS READ ('It is on record that A r', a false memory if wrong) vs "
+                      f"AS AN INFERENCE ('A {_HEDGE} r'): TAUGHT right {rq_(tr_(T_, True), qR)} vs {rq_(tr_(T_, True), qH)} | TAUGHT WRONG {rq_(tr_(T_, False), qR)} vs "
+                      f"{rq_(tr_(T_, False), qH)} || HELD BACK right {rq_(tr_(H_, True), qR)} vs {rq_(tr_(H_, True), qH)} | HELD BACK wrong {rq_(tr_(H_, False), qR)} vs "
+                      f"{rq_(tr_(H_, False), qH)}", flush=True)
+            except Exception as e9: print(f"  [HEDGED INFERENCES | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:200], flush=True)
         print(f"  [REAL-TEXT INFERENCE RANK RECALL | visit {vis + 1}] the answer first among itself and 9 held-back answers (chance 0.10), from the trunk, test wording: TAUGHT right "
               f"{rk_(tr_(T_, True))} / wrong {rk_(tr_(T_, False))} | HELD BACK right {rk_(tr_(H_, True))} / wrong {rk_(tr_(H_, False))}"
               + (f" | UNPREDICTED right {rk_(tr_(U_, True))} / wrong {rk_(tr_(U_, False))}" if U_ else '')
