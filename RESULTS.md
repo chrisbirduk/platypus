@@ -7399,6 +7399,9 @@ belief only; route J's and the step-by-step writes and real-text inferences are 
 
 - Hedged teaching with the push-down works at scale: taught WRONG inferences asked as read ('It is on record that A r') come first 0.15 (2 of 13) against
   1.00 in kra86; held back 0.07 (right) / 0.33 (wrong, n 6). Asked as inferences they stay usable (right 0.97, wrong 1.00).
+- CAVEAT: held-back inferences (never taught, never pushed down) also fall when asked as read: 0.07 against 0.36 in kra86 (asked as inferences: 0.36).
+  Every real-text inference has the one generic relation 'is connected to', so the push-down most likely suppresses that question frame for every pair,
+  not the taught facts one by one. It protects, but it is not per-fact provenance; that needs typed inferences in relations that also have read facts.
 - No read-fact cost (the toy predicted one): interleaved taught facts 0.86 vs 0.91, read answers from the trunk alone 0.83 vs 0.83, known facts 0.84 vs 0.86.
 - The gate without self-calibration stays open: visit 5 planted answered 0.75, held back 0.41, pure families 0.33, all right (kra86: shut).
 - Route J's stale held-back answers remain: combined held back right 0.64 (route J 0.15 answered, all wrong; the step by step first 1.00).
