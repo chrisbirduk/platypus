@@ -7267,3 +7267,38 @@ Against kra81 (same seed; kra81_noalign for BPC after PubMed). Recall and consol
 | Names are replaceable, AUC is a gold name: bits / state / combined / rarity | n/a | 0.569 / 0.667 / **0.700** / 0.541 (visit 3: 0.651 / 0.623 / **0.740** / 0.514) |
 
 Notes. The state signal's direction settled with training (visit 1 reversed, 0.37; visits 3-4 0.62-0.67): names change the trunk's state more and its predictions less, as offline. Graduation: more knowledge is held in the private parts (mean rise +0.14 against +0.12), Gutenberg +0.24. Real-text recall remains at chance: the next target (kra85). Overnight local ablations behind the removals: without reconstruction held-out BPC 2.936/2.636/2.593 against 2.955/2.671/2.611; without the parallel JEPA memory every headline readout identical, half the visit-3 sleep.
+
+## kra85 on the GPU: real-text inferences taught at visits 5-6 (7 December 2026, seed 5, six visits)
+
+kra85 = kra83 with energy writes off (kra84 visit 3: 73 energy writes at precision 0.24 took route J from 0.95 to 0.86), run to visit 6, the first run to teach confirmed real-text inferences. Recall = the trunk answering, store and memory off, test wording never taught. Consolidation = written inferences reaching the trunk.
+
+| Readout | Visit 4 (before teaching) | Visit 5 | Visit 6 |
+|---|---|---|---|
+| Confirmed real-text inferences (right) | 247 (0.83) | - | +257 (0.74); all 409 (0.78) |
+| Rank recall among 10 (chance 0.10): TAUGHT right | 0.31 | **0.96** | 0.91 |
+| TAUGHT WRONG (false memories if recalled) | 0.23 | **1.00** | 0.52 (new ones untaught yet; those taught at visit 5: 0.93) |
+| HELD BACK right / wrong | 0.32 / 0.25 | 0.32 / 0.25 | 0.31-0.33 / 0.15-0.22 |
+| Prior control, trained right: own subject - swapped subject | - | +0.75 | - |
+| Step by step, gated: answered (right) | 0.00 (gate t 0.00) | 0.00 | 0.00 |
+| Step-by-step writes kept | 54 (right 1.00) | **0 (53 retracted, right 1.00)** | 0 |
+| Route J held back, right when answered | 0.00 | 0.00 | 0.20 |
+| BPC, six domains | stable (FreeLaw 1.550, GitHub 2.241 at visit 6) | | |
+
+- **Consolidation works and it is memorisation.** Taught right inferences go from 0.31 to 0.96 and survive a visit (0.91); held-back ones stay at 0.31-0.35, so teaching does not generalise to untaught inferences. The swap control (+0.75) shows the recall is knowledge of the subject, not a preference for familiar answer names.
+- **Protection breaks.** The trunk recalls every taught inference, so precision is the false-memory rate: wrong taught inferences recalled 1.00 (visit 5) and 0.93 a visit later.
+- **Bug (kra74 lean preset):** rated confirmation never ran on the GPU since kra74. The seeded reader that scores confirming records was trained only under the inf_premises_wording readout, switched off as readout-only; every run printed "rated confirmation unavailable ... any relational record confirms". Precision 0.83 is what unrated confirmation with two documents gives (kra21-22 with the reader: 0.82-0.83).
+- **Bug (self-calibrated step gate):** 6 step writes retracted on route J's contradiction were right 0.83 (kra83: 5 at 0.80); the gate rose above their confidence to t 0.00, answered nothing from visit 4, and at visit 5 all 53 step writes (right 1.00) were retracted - forgetting of right knowledge. Route J's held-back answers are right 0.00 at visit 4 while the trunk's step by step (ungated) is 0.96: route J is stale after the visit-4 moves.
+- Earlier evidence that limits the fixes: re-confirmation (kra21 GPU) retracted 0.82 right against 0.84 kept - not selective; label-free confirmation has stayed at 0.82-0.83 since kra21.
+
+### kra86 prepared (7 Dec 12:00; branch kra86, d0de560 + test fix 558928d)
+- inf_rti_reader 1 (BUG FIX, MODEL CHANGE): the seeded reader trains whenever rated confirmation or the reader graph needs it; the readout's evaluation stays off.
+- inf_rti_conf_q 0.9: a confirming record in the reader's top tenth (offline 0.766 -> 0.827).
+- inf_kmc_rulej_retract_both 1 (MODEL CHANGE): a step write contradicted by route J is retracted only if the trunk's step by step no longer derives it either.
+- Readout [RULE WORLD, ROUTES DISAGREE]: who is right when route J and the step by step disagree; the answer with the step by step first.
+- Unit: 10 passed (the reader trains on the local distant set: 20,000 seed records, scores for all 128,725 store records, 14 s). Local seed 5 against kra83: every readout identical (BPC v3 2.594 vs 2.593); nothing is confirmed locally by visit 3 and the step gate answers nothing locally, so the fixes are measured on the GPU only.
+- Expected: confirmed precision about 0.85-0.88 with fewer confirmed; step writes kept and the gate answering after visit 4. 0.95 is not expected from filtering: the next route is hedged teaching (inferences taught as inferred; offline toy queued).
+
+### Ablations, local seed 5 (7 Dec, against kra80): closed-form edits and replay are locally untestable
+- PLATYPUS_CF=0: every readout identical; edits never apply at local scale ("need 8 conclusions"). On the GPU they apply each sleep.
+- PLATYPUS_DREAMS=noreplay (inf_cons mem): identical except real-text recall replayed 0.19 -> 0.17; JEPA dreams do not train locally (15 linked pairs, need 32).
+- Energy selection toy, seed 3 (replicates seed 2): never-read grandchildren, latent search 0.74 against LM 0.22; after a parent changed 0.92 against 0.43; three steps 1.00 against the prior control 0.17.
