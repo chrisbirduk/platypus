@@ -46,7 +46,7 @@ def bench_swap(model, cfg, S_slot, vis):
             if acc >= 0.5 * tot: break
             HEAD.add(w); acc += c
         core = lambda w: w.strip('.,;:()"\'')
-        C = []                                                                # (doc text, char start, char end, string)
+        P9 = {}; C = []; SLOT = collections.defaultdict(list); slm = int(getattr(cfg, 'inf_bench_swap_slot', 0))   # (doc text, char start, char end, string, preceding word)
         for d, t in docs:
             ms = tok(t); i = 0
             while i < len(ms):
@@ -55,31 +55,49 @@ def bench_swap(model, cfg, S_slot, vis):
                 j = i
                 while j < len(ms) and ms[j].group(0) not in HEAD and any(ch.isalnum() for ch in ms[j].group(0)) and j - i < 6: j += 1
                 a0 = ms[i].start(); b0 = ms[j - 1].end(); s = t[a0:b0]; s2 = core(s); a1 = a0 + s.find(s2); b1 = a1 + len(s2)
-                if s2 and s2 not in skip: C.append((d, t, a1, b1, s2))
+                pv = ms[i - 1].group(0).lower() if i > 0 else '^'
+                if s2 and s2 not in skip: C.append((d, t, a1, b1, s2)); SLOT[pv].append(s2); P9[(id(t), a1)] = pv
                 i = j
         if len(C) < 50: print(f"  [NAMES ARE REPLACEABLE | visit {vis + 1}] too few candidates ({len(C)})", flush=True); return
         pool = [c[4] for c in C]; dfc = collections.Counter(s9 for _d9, s9 in set((id(c[1]), c[4]) for c in C))   # documents a candidate string occurs in
         pick = [C[int(i)] for i in rs.permutation(len(C))[:int(getattr(cfg, 'inf_bench_swap_n', 300))]]
-        rows = []
+        rows = []; nslot = 0
+        from platypus.inference.distill import _ws_hidden
         for d, t, a, b, s in pick:
             sl = int(S_slot(d)); lo = max(0, a - (L0 - W - 40)); ctxe = min(len(t), b + W)
             reps = []
+            if slm:
+                sp = [x for x in SLOT.get(P9.get((id(t), a), ''), []) if x != s]
+                for i in (rs.permutation(len(sp))[:K] if sp else []): reps.append(sp[int(i)])
+                nslot += len(reps) >= K // 2
             for i in rs.permutation(len(pool))[:4 * K]:
                 if pool[int(i)] != s and len(reps) < K: reps.append(pool[int(i)])
             vers = [t[lo:ctxe]] + [t[lo:a] + r + t[b:ctxe] for r in reps]
             vb = [v.encode('latin-1', 'replace')[:L0] for v in vers]; n_ctx = len(t[b:ctxe].encode('latin-1', 'replace'))
             if n_ctx < 4 or any(len(v) >= L0 for v in vb): continue
-            X, _M = _ws_batch(model, vb); lp = F.log_softmax(_ws_run(model, X, sl), -1)
+            X, _M = _ws_batch(model, vb)
+            if slm: lg9, H9 = _ws_hidden(model, lambda: _ws_run(model, X, sl)); lp = F.log_softmax(lg9, -1); H9 = H9.float()
+            else: lp = F.log_softmax(_ws_run(model, X, sl), -1); H9 = None
             def ctxbits(j):
                 L = len(vb[j]); ts = range(L - n_ctx, L)
                 return float(np.mean([-float(lp[j, t9 - 1, int(X[j, t9])]) / np.log(2) for t9 in ts]))
             b0 = ctxbits(0); dl = [ctxbits(j) - b0 for j in range(1, len(vb))]
-            rows.append((s in gold, False, min(dl), float(np.median(dl)), dfc[s], s))
+            dz = [0.0]
+            if H9 is not None and n_ctx >= 3:                                 # last-block state after each context byte but the last, against the original's
+                L0v = len(vb[0]); h0 = H9[0, L0v - n_ctx:L0v - 1]
+                dz = [float((1 - F.cosine_similarity(H9[j, len(vb[j]) - n_ctx:len(vb[j]) - 1], h0, dim=-1)).mean()) for j in range(1, len(vb))]
+            rows.append((s in gold, False, min(dl), float(np.median(dl)), dfc[s], s, min(dz), float(np.median(dz))))
         if len(rows) < 30: print(f"  [NAMES ARE REPLACEABLE | visit {vis + 1}] too few scored ({len(rows)})", flush=True); return
+        def zs(v): v = np.asarray(v, float); return (v - v.mean()) / (v.std() or 1.0)
         def line(R, name):
             lab = [int(r[0]) for r in R]
-            return (f"{name} (n {len(R)}, gold share {np.mean(lab):.2f}): BEST-FIT swap {_auc([-r[2] for r in R], lab):.3f} | MEDIAN swap {_auc([-r[3] for r in R], lab):.3f} | "
-                    f"rarity {_auc([-r[4] for r in R], lab):.3f}")
+            out = (f"{name} (n {len(R)}, gold share {np.mean(lab):.2f}{f', slot-matched for {nslot / len(R):.2f}' if slm else ''}): BEST-FIT swap {_auc([-r[2] for r in R], lab):.3f} | "
+                   f"MEDIAN swap {_auc([-r[3] for r in R], lab):.3f} | rarity {_auc([-r[4] for r in R], lab):.3f}")
+            if slm:
+                cb = list(zs([r[6] for r in R]) - zs([r[2] for r in R])); cm = list(zs([r[7] for r in R]) - zs([r[3] for r in R]))
+                out += (f" | STATE change best fit {_auc([r[6] for r in R], lab):.3f}, median {_auc([r[7] for r in R], lab):.3f} | COMBINED z(state) - z(bits) best fit "
+                        f"{_auc(cb, lab):.3f}, median {_auc(cm, lab):.3f} | combined + rarity {_auc(list(np.asarray(cb) + zs([-r[4] for r in R])), lab):.3f}")
+            return out
         nm9 = [r for r in rows if r[0]]; nn9 = [r for r in rows if not r[0]]
         print(f"  [NAMES ARE REPLACEABLE | visit {vis + 1}] (readout) {len(docs)} benchmark documents read, {len(C)} label-free candidate stretches (Zipf-head runs), "
               f"{len(rows)} mentions each swapped for {K} others; the trunk's bits on the next {W} bytes (store and memory off) || AUC 'is a gold name' (numbers and dates "

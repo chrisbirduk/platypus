@@ -649,6 +649,9 @@ class Config:
     inf_bench_swap=0                #   6 Dec kra82: readout - NAMES ARE REPLACEABLE: candidate stretches of the benchmark documents swapped for others; the trunk's surprise after
     inf_bench_swap_n=300            #     candidate mentions scored (gold names only score)
     inf_bench_swap_k=8              #     replacements per mention (the best fit and the median)
+    inf_bench_swap_slot=0           #   7 Dec kra83: 1 = SLOT-MATCHED replacements (other candidates read after the same preceding word; random ones only to fill up;
+                                    #     offline 0.66 against 0.60 random) + the change in the trunk's last-block STATE beside the change in bits, and the
+                                    #     COMBINED score z(state change) - z(bits change): names change the state more but the predictions less
     inf_fm_evict_sim=0              #   6 Dec kra81: readout - every ledger fact asked as if its read sentence were evicted (the gate at several confidence thresholds)
     inf_mem_guard_gb=0.0            #   6 Dec kra80: the memory guard's limit in GB, the same on every card (0 = inf_mem_guard's share of the device, as before); never above 85% of the device
     audit_interf=0                  #   6 Dec kra80: INTERFERENCE AUDIT (platypus.audit) every N-th step: each loss term's gradient alone, cosines between terms (no training effect)
