@@ -646,6 +646,10 @@ class Config:
     inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
     inf_kmc_rulej_e2=0              #   6 Dec kra82: readout - latent search by energy over route J's operators (min over the K most likely bridges), energy abstention
     inf_kmc_rulej_e2_k=8            #     bridges searched
+    inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
+                                    #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the
+                                    #     energies of NEVER-READ subjects (abstains otherwise), B holds a recorded r2 fact and no edit blocks it (needs inf_kmc_rulej_e2)
+    inf_kmc_rulej_e2_write_q=0.05   #     the never-read energy quantile used as the cut
     inf_bench_swap=0                #   6 Dec kra82: readout - NAMES ARE REPLACEABLE: candidate stretches of the benchmark documents swapped for others; the trunk's surprise after
     inf_bench_swap_n=300            #     candidate mentions scored (gold names only score)
     inf_bench_swap_k=8              #     replacements per mention (the best fit and the median)

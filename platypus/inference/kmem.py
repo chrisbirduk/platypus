@@ -1267,20 +1267,22 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                       f"first hop B {m(oJ['b'])} | COMPOSITE C {m(oJ['c'])} | PURE FAMILIES {m(oJ['pure'])} | NULL (operators fitted on shuffled facts) {m(oJ['null'])} || "
                       f"margin gate >= {thr9}: answers {cov:.2f}, right when answering {pg:.2f} | NEVER-READ families: margin >= gate {np.mean([x >= thr9 for x in mu]) if mu else float('nan'):.2f} (n {len(mu)}), "
                       f"AUC right-vs-never-read {auc:.2f} | predictor {'MLP ' + str(HJ) if HJ else 'linear'}{', B snapped' if SNAP else ''}, gate {thr9:.3f}", flush=True)
+                E2F = None; E2T = None
                 if int(getattr(cfg, 'inf_kmc_rulej_e2', 0)):                  # 6 Dec kra82 READOUT: LATENT SEARCH BY ENERGY (offline litests/energy_select.py: never-read
                     try:                                                       #   grandchildren 0.76-0.77, after a change 0.89-1.00, against 0.11-0.15 for a direct predictor):
                         KB = int(getattr(cfg, 'inf_kmc_rulej_e2_k', 8)); Zn = F.normalize(Z[DI], dim=-1)   #   E(A, C) = min over the K most likely bridges b of
                         def e2(A, r3):                                         #   (1 - cos(f_r1(A), b)) + (1 - cos(f_r2(b), C)); the answer = the lowest-energy name; the
-                            if r3 not in rules: return None                    #   energy of the best answer decides abstention (never-read subjects should have no low path)
+                            if r3 not in rules or A not in NI: return None     #   energy of the best answer decides abstention (never-read subjects should have no low path)
                             r1, r2 = rules[r3]
                             if r1 not in OP or r2 not in OP: return None
                             with torch.no_grad():
                                 e1 = 1 - F.normalize(app(OP[r1], Z[NI[A]]), dim=-1) @ Zn.t(); top = torch.topk(-e1, min(KB, len(DN))).indices
-                                best = torch.full((len(DN),), 9.0, device=Z.device)
+                                best = torch.full((len(DN),), 9.0, device=Z.device); bb = torch.zeros(len(DN), dtype=torch.long, device=Z.device)
                                 for bi in top.tolist():
-                                    best = torch.minimum(best, e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t())
+                                    eb = e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t(); lo = eb < best
+                                    best = torch.where(lo, eb, best); bb = torch.where(lo, torch.full_like(bb, bi), bb)
                                 v9, i9 = best.min(0)
-                            return DN[int(i9)], float(v9)
+                            return DN[int(i9)], float(v9), DN[int(bb[int(i9)])]   # (answer C, its energy, the bridge B on its lowest path)
                         eR = []; eW = []; okE = []; okG = []; pureE = []
                         for (d, l, r3, C) in tg:
                             x = e2(l, r3); g = comp(l, r3, OP)
@@ -1289,6 +1291,8 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             if l in pure: pureE.append(x[0] == C)
                         eU = [y[1] for y in (e2(l, r3) for (d, l, r3, C) in tuJ) if y is not None]
                         aucE = np.mean([[float(a_ < b_) + 0.5 * (a_ == b_) for b_ in eU] for a_ in eR]) if eR and eU else float('nan')
+                        E2F = e2                                               # 7 Dec kra84: kept for ENERGY WRITES (inf_kmc_rulej_e2_write) below; the energy cut is set
+                        if len(eU) >= 20: E2T = float(np.quantile(eU, float(getattr(cfg, 'inf_kmc_rulej_e2_write_q', 0.05))))   #   on NEVER-READ subjects (the model knows it never read them)
                         cut = []
                         for q9 in (0.5, 0.75, 0.9):                           # thresholds from the energies of its own answers (label-free quantiles)
                             if not (eR or eW): break
@@ -1409,21 +1413,30 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                     except Exception as e9: print(f"  [ROUTE J, LATENT PROGRAM SEARCH | visit {vis + 1}] unavailable ({type(e9).__name__}: {str(e9)[:100]})", flush=True)
                 if int(getattr(cfg, 'inf_kmc_rulej_write', 0)) and (src.startswith('LEARNED') or int(getattr(cfg, 'inf_kmc_rulecomp_oracle_write', 0))):
                     hasr = {(e['A'], str(e['r']).strip()) for e in fs0}; RW = model.__dict__.setdefault('_ra_written', {}); nw = 0; ok_ = []; why = {'margin': 0, 'same name': 0, 'B has no recorded r2 fact': 0}
+                    E2W = int(getattr(cfg, 'inf_kmc_rulej_e2_write', 0)); nE = 0; okE9 = []
                     for e in fs0:
                         for r3, (r1, r2) in rules.items():
                             if str(e['r']).strip() != r1 or (e['A'], r3) in hasr: continue
-                            x = comp(e['A'], r3, OP)
+                            x = comp(e['A'], r3, OP); viaE = False
                             if x is None: continue
-                            if x[2] < thr9: why['margin'] += 1; continue
+                            if x[2] < thr9:
+                                try: y9 = E2F(e['A'], r3) if (E2W and E2F is not None and E2T is not None) else None   # 7 Dec kra84 ENERGY WRITES: the greedy composite failed the margin
+                                except Exception: y9 = None
+                                if y9 is None or y9[1] > E2T: why['margin'] += 1; continue   #   gate; latent search proposes (B, C) on its lowest-energy path, written only
+                                x = (y9[2], y9[0], 0.0); viaE = True                         #   below the never-read energy cut (abstains otherwise); the guards below still apply
                             if len({e['A'], x[0], x[1]}) < 3: why['same name'] += 1; continue
                             if (x[0], r2) not in hasr: why['B has no recorded r2 fact'] += 1; continue
                             if ovr_block(r3, e['A'], x[0], x[1]): why.setdefault('edited premise (kra57 override)', 0); why['edited premise (kra57 override)'] += 1; continue
-                            if (r3, e['A'], x[1]) not in RW: RW[(r3, e['A'], x[1])] = vis; nw += 1
+                            if (r3, e['A'], x[1]) not in RW: RW[(r3, e['A'], x[1])] = vis; nw += 1; nE += viaE
                             model.__dict__.setdefault('_ra_bridge', {})[(r3, e['A'], x[1])] = x[0]
                             m_ = {ph['grand']: W.get('parent', {}), ph['skip']: W.get('mgr', {})}.get(r3)
-                            if m_ is not None and e['A'] in m_: ok_.append(x[1] == m_.get(m_.get(e['A'])))
+                            if m_ is not None and e['A'] in m_:
+                                ok_.append(x[1] == m_.get(m_.get(e['A'])))
+                                if viaE: okE9.append(ok_[-1])
                     print(f"  [ROUTE J WRITES | visit {vis + 1}] MODEL CHANGE, {src}: {nw} new composites written ({len(RW)} so far) | refused: " + ", ".join(f"{k} {v}" for k, v in why.items())
-                          + f" | precision against the rule world's truth {np.mean(ok_) if ok_ else float('nan'):.2f} (n {len(ok_)}; a subject with no composite counts as wrong)", flush=True)
+                          + f" | precision against the rule world's truth {np.mean(ok_) if ok_ else float('nan'):.2f} (n {len(ok_)}; a subject with no composite counts as wrong)"
+                          + (f" || ENERGY WRITES (latent search where the greedy margin refused; energy <= {E2T if E2T is not None else float('nan'):.3f}, the never-read cut): "
+                             f"{nE} written, precision {np.mean(okE9) if okE9 else float('nan'):.2f} (n {len(okE9)})" if E2W else ''), flush=True)
                     MV = W.get('moves') or {}
                     def tru9(A, r3, C):                                         # truth after any move READ so far (the moved leaf's new composite)
                         mv9 = MV.get(A)

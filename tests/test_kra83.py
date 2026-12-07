@@ -31,4 +31,4 @@ def test_slot_swap_readout_runs(capsys, monkeypatch):
     bench_swap(m, c, lambda d: 0, 1)
     out = capsys.readouterr().out
     assert 'NAMES ARE REPLACEABLE | visit 2' in out and 'unavailable' not in out, out[-600:]
-    assert 'slot-matched for' in out and 'STATE change best fit' in out and 'COMBINED z(state) - z(bits)' in out, out[-600:]
+    assert 'slot-matched for' in out and 'STATE change best fit' in out and 'COMBINED z(state) - z(bits)' in out and 'BOTH LESS' in out, out[-600:]

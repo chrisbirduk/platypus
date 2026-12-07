@@ -95,8 +95,10 @@ def bench_swap(model, cfg, S_slot, vis):
                    f"MEDIAN swap {_auc([-r[3] for r in R], lab):.3f} | rarity {_auc([-r[4] for r in R], lab):.3f}")
             if slm:
                 cb = list(zs([r[6] for r in R]) - zs([r[2] for r in R])); cm = list(zs([r[7] for r in R]) - zs([r[3] for r in R]))
-                out += (f" | STATE change best fit {_auc([r[6] for r in R], lab):.3f}, median {_auc([r[7] for r in R], lab):.3f} | COMBINED z(state) - z(bits) best fit "
-                        f"{_auc(cb, lab):.3f}, median {_auc(cm, lab):.3f} | combined + rarity {_auc(list(np.asarray(cb) + zs([-r[4] for r in R])), lab):.3f}")
+                c2 = list(-zs([r[6] for r in R]) - zs([r[2] for r in R])); c2m = list(-zs([r[7] for r in R]) - zs([r[3] for r in R]))   # kra84: the GPU trunk (kra83 visit 1) moved
+                out += (f" | STATE change best fit {_auc([r[6] for r in R], lab):.3f}, median {_auc([r[7] for r in R], lab):.3f} | COMBINED z(state) - z(bits) best fit "   #   LESS on names in both
+                        f"{_auc(cb, lab):.3f}, median {_auc(cm, lab):.3f} | combined + rarity {_auc(list(np.asarray(cb) + zs([-r[4] for r in R])), lab):.3f}"
+                        f" | BOTH LESS -z(state) - z(bits) best fit {_auc(c2, lab):.3f}, median {_auc(c2m, lab):.3f}, + rarity {_auc(list(np.asarray(c2) + zs([-r[4] for r in R])), lab):.3f}")
             return out
         nm9 = [r for r in rows if r[0]]; nn9 = [r for r in rows if not r[0]]
         print(f"  [NAMES ARE REPLACEABLE | visit {vis + 1}] (readout) {len(docs)} benchmark documents read, {len(C)} label-free candidate stretches (Zipf-head runs), "
