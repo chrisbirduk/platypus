@@ -2087,6 +2087,16 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                             f"{np.mean(an) if an else float('nan'):.2f} (route J {np.mean(jn) if jn else float('nan'):.2f}, step by step {np.mean(sn) if sn else float('nan'):.2f})")
                 print(f"  [RULE WORLD, COMBINED ANSWER | visit {vis + 1}] route J's gated composite (this or the last sleep's), else the step-by-step gated answer: HELD BACK {cmb(sh)} || "
                       f"PURE FAMILIES {cmb(su)}", flush=True)
+                def cmb86(L):                                                  # 7 Dec kra86 READOUT: route J and the trunk's step by step DISAGREE (kra83/85 GPU visit 4:
+                    sf, dj, ds, nd = [], [], [], 0                              #   route J's held-back answers right 0.00, the step by step's 0.96): who is right, and the
+                    for (x, b, c_, conf, Bt) in L:                              #   answer with the trunk's step by step FIRST (ungated where route J also answers)
+                        rj = RJ9.get((x[3], rw[x[2]])); rjc = rj[0] if rj and rj[1] else None; sc = c_ if b is not None and c_ else None
+                        if rjc is not None and sc is not None and rjc != sc: nd += 1; dj.append(rjc == x[4]); ds.append(sc == x[4])
+                        if sc is not None and (rjc is not None or gt((x, b, c_, conf, Bt))): sf.append(sc == x[4])
+                        elif rjc is not None: sf.append(rjc == x[4])
+                    p8 = lambda v: f"{np.mean(v):.2f}" if v else 'n/a'
+                    return f"{len(L)}: they disagree on {nd} (right: route J {p8(dj)}, step by step {p8(ds)}) | STEP FIRST answered {len(sf) / max(1, len(L)):.2f}, right {p8(sf)}"
+                print(f"  [RULE WORLD, ROUTES DISAGREE | visit {vis + 1}] kra86 readout: HELD BACK {cmb86(sh)} || PURE FAMILIES {cmb86(su)}", flush=True)
             if int(getattr(cfg, 'inf_rule_steps_write', 0)):                  # 23 Nov kra47 MODEL CHANGE: STEP-BY-STEP WRITES - where route J abstained (never written),
                 RW = model.__dict__.setdefault('_ra_written', {}); BR = model.__dict__.setdefault('_ra_bridge', {})   #   a GATED step-by-step answer is written as a
                 WRm = model.__dict__.setdefault('_rm_written', {}); SSW = model.__dict__.setdefault('_ss_written', {})   #   composite (taught like route J's writes); every

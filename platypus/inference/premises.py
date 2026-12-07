@@ -22,6 +22,12 @@ from platypus.common import _fail
 from platypus.inference.compress import _cg_auc, _cg_bits
 
 _PM = {}
+
+
+class _SkipEval86(Exception):
+    """kra86: the seeded reader was trained for confirmation only; skip the wording readout's evaluation."""
+
+
 _SENT = re.compile(r'[^.!?]+[.!?]*')
 
 
@@ -272,7 +278,12 @@ def premises_readout(model, cfg, S_slot, vis):
                            f"B's own surprise {a9(-ov)} | distance {a9(dv)} | agreement (other documents) {a9(np.log1p(ag))} | gain + distance + agreement (ranks) {a9(rk2(gv) + rk2(dv) + rk2(np.log1p(ag)))}")
         except Exception as e: _fail('inference.premises:subst'); msg.append(f"SUBSTITUTION READER unavailable ({type(e).__name__}: {e})"[:160])
     scE = {}
-    if int(getattr(cfg, 'inf_premises_wording', 0)) and len(RB) >= 100 and nD >= 1000:   # 19 Nov kra9 SELF-TRAINED WORDING READER (label-free; labels for evaluation):
+    _PM.pop('rdscore', None)                                                   # 7 Dec kra86: never reuse an earlier readout's scores (lengths differ: the fallback line says so)
+    rdr86 = int(getattr(cfg, 'inf_rti_reader', 0)) and (int(getattr(cfg, 'inf_rti_conf_rated', 0)) or float(getattr(cfg, 'inf_rcode_reader', 0.0)) > 0)   # 7 Dec kra86 BUG FIX
+    wrd86 = int(getattr(cfg, 'inf_premises_wording', 0)); t86 = time.time()   #   (MODEL CHANGE): the seeded reader feeds RATED CONFIRMATION and the reader's graph, but
+    if (wrd86 or rdr86) and len(RB) >= 100 and nD >= 1000:                    #   trained only under the wording READOUT, off in the lean presets since kra74 - every GPU run
+                                                                               #   since confirmed on any record. inf_rti_reader 1 trains it for them; the evaluation stays off.
+                                                                               # 19 Nov kra9 SELF-TRAINED WORDING READER (label-free; labels for evaluation):
         try:                                                                   #   usefulness over time (would the stored pair predict the other name when one turns up
             from sklearn.feature_extraction.text import HashingVectorizer       #   again? hits minus misses, weighted by surprise) gives pseudo-labels on the store's
             from sklearn.linear_model import LogisticRegression                  #   records seen in other documents; a logistic regression on the words between the
@@ -327,6 +338,10 @@ def premises_readout(model, cfg, S_slot, vis):
                 if float(getattr(cfg, 'inf_rcode_reader', 0.0)) > 0:          # the reader's score for every store record (the compressed fact table's graph, kra13)
                     _PM['rdscore'] = np.concatenate([clf.decision_function(hv.transform([txw(RD[i]) for i in range(j, min(nD, j + 200000))])) for j in range(0, nD, 200000)])
                 if kn9 or rv9: msg.append(f"READER TEACHING: + {kn9} records of confirmed inferences, + {rv9} ReVerb phrase records, multi-instance rounds {int(getattr(cfg, 'inf_premises_mi', 0))}")
+                if rdr86: print(f"  [READER FOR CONFIRMATION | visit {vis + 1}] kra86: seeded reader trained on {len(ps9) + len(ng9)} records ({len(ps9)} related); scores for "
+                                f"{0 if _PM.get('rdscore') is None else len(_PM['rdscore'])} of {nD} store records (rated confirmation, reader graph); evaluation "
+                                f"{'on' if wrd86 else 'off'}; {time.time() - t86:.0f} s", flush=True)
+                if not wrd86: raise _SkipEval86()                              # kra86: the readout's evaluation only under inf_premises_wording
                 def ev(L, own_of, yy):
                     sw = clf.decision_function(hv.transform([txw(r) for r in L])); dv_ = -np.array([r[5] for r in L], float)
                     uu = np.array([usew(r, own_of(r)) for r in L]); sn = ~np.isnan(uu); rk3 = lambda x: np.argsort(np.argsort(x, kind='stable'), kind='stable').astype(float)
@@ -385,6 +400,7 @@ def premises_readout(model, cfg, S_slot, vis):
                     msg.append(f"STATE READER (the trunk's own states, last block; {k9} + {k9} pseudo-labelled training records) || benchmark records: STATES {a8(sB9, yB)} | word counts {a8(swB, yB)} | "
                                f"states + words (ranks) {a8(rk8(sB9) + rk8(swB), yB)} || held-out distant {len(tS)}: STATES {a8(sD9, yD9)} | word counts {a8(swD, yD9)} | "
                                f"states + words {a8(rk8(sD9) + rk8(swD), yD9)} || CURVE over readouts (visit: benchmark AUC): " + ", ".join(f"{v_}: {a_:.3f}" for v_, a_ in _PM['states_curve']))
+        except _SkipEval86: pass
         except Exception as e: _fail('inference.premises:wording'); msg.append(f"WORDING READER unavailable ({type(e).__name__}: {e})"[:160])
         if int(getattr(cfg, 'inf_premises_parse', 0)) and locals().get('clf') is not None:     # 19 Nov kra10 PARSER READER (readout; spaCy en_core_web_sm, an outside parser, by the user's
             try:                                                               #   decision): the dependency path between the two names in the record's text (labels, the

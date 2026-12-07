@@ -931,6 +931,7 @@ class Config:
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep
     inf_kmc_rulej_retract_contra=0  #   23 Nov kra47 MODEL CHANGE: step-by-step writes retracted when route J (gate + seeds) contradicts them
+    inf_kmc_rulej_retract_both=0    #   7 Dec kra86 (MODEL CHANGE when 1): a step write is retracted on route J's contradiction only if the step-by-step route no longer derives it either
     inf_kmc_rulej_search=0          #   23 Nov kra44 READOUT: LATENT PROGRAM SEARCH over route J's operators from each composite's recorded examples
     inf_kmc_rulej_adopt=0           #   2 Dec kra69: 1 = rules found by route J's latent program search (composite relations of the rule world) are ADOPTED as rules for writes and step-by-step answers; 2 = every relation with 5+ recorded facts searched (no oracle list)
     inf_kmc_rulej_adopt_min=0.8     #   2 Dec kra69: the adopted program must be right on at least this share of the composite's recorded examples (local checks: lower, to exercise the path)
@@ -938,6 +939,7 @@ class Config:
     inf_rti_fade=4                  #   19 Nov kra12: visits after which an unconfirmed tentative inference fades (removed; never taught against)
     inf_rti_conf_min=1              #   19 Nov kra12: relational records of the pair since the write needed to confirm
     inf_rti_conf_rated=0            #   20 Nov kra17 (MODEL CHANGE when 1): only a record the seeded reader puts in its top half confirms a tentative inference
+    inf_rti_reader=0                #   7 Dec kra86 BUG FIX (MODEL CHANGE when 1): train the seeded reader whenever rated confirmation or the reader graph needs it (was: only under inf_premises_wording)
     inf_rti_conf_q=0.5              #   21 Nov kra21: the reader-score quantile a confirming record must reach (0.5 = top half, kra17; 0.75 = top quarter: offline right 0.708 -> 0.765, right kept 0.33 -> 0.23 of the right writes)
     inf_rti_reconf=0                #   21 Nov kra21 RE-CONFIRMATION (MODEL CHANGE when > 0): a confirmed inference with no relational record of its pair in the documents read since its
                                     #     confirmation, this many visits on, is RETRACTED (no longer taught; unlikelihood rows with inf_rret). Offline tools/retract_min.py: removes 0.35-0.38 of the wrong, 0.19 of the right
