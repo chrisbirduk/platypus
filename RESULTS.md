@@ -7325,3 +7325,9 @@ Hedged teaching, offline toy (GRU byte LM, seed 0, rank first among 10, chance 0
 Hedging alone does not separate read from inferred: the byte LM ignores 'probably'. Unlikelihood in one wording suppresses only that wording. In four wordings the suppression carries to the unseen 'on record' wording (wrong 0.05, held out 0.11), and the inference stays usable when asked as one (0.30). Read facts lose some recall (on record 0.26 to 0.23); a control with four wordings and no unlikelihood is queued to separate the cost.
 
 kra87 = kra86 + inf_rti_hedge 1 + inf_rti_hedge_ul 1. The real build already teaches in several wordings (none the test wording), so the GPU 'on record' readout is the same test as the toy's. Readouts: [HEDGED INFERENCES] (asked as read vs as an inference, taught vs held back, right vs wrong) and [PROVENANCE CONTRAST].
+
+### kra86 on the GPU, visit 5
+
+- Taught real-text inferences, recall from the trunk (test wording, rank among 10): right 0.97 (90), WRONG 1.00 (13); held back right 0.36 (44), wrong 0.17 (6). Rated confirmation halved the wrong inferences taught (13 against kra85's 26) but each one is still learned as a false memory; kra87's hedged teaching targets this.
+- The step-by-step gate shut at visit 5, one visit later than kra85: self-calibrated on 4 contradicted writes (all right at visit 4), it answered 0.03 of planted and 0.00 of held back. Combined answer on held back: 0.16 answered, right 0.00 (route J). Where the two routes disagree, the step by step is right 4 of 4 and route J 0 of 4.
+- kra87 therefore also turns the self-calibration off (inf_rule_steps_selfcal 0); the gate keeps its calibration on planted composites (kra86 visit 4: held back answered right 1.00).
