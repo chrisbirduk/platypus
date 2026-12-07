@@ -7356,3 +7356,41 @@ Belief in the latent traces (litests/belief_toy.py): a trace (code of A, relatio
 With structure, bad-chain wrong inferences sit at 2.5x the energy of right ones (no answer 0.28-0.30); bad-premise ones are not caught. A provenance head added nothing over energy. Caveats: a clean functional world with jointly learned codes and read facts fitted almost exactly.
 
 kra88 drops words for belief: no hedged teaching, and real-text inferences are no longer taught to the trunk (all held back, inf_rti_ctl 1.0), so the trunk learns only what it read; belief is to live in the latent traces. kra88 = kra86 + the step gate without self-calibration + the GPU readout of this (inf_kmc_rulej_belief 1, readout only): route J's DIRECT energy (the composite relation's own operator, fitted on what was read) for ON RECORD and DERIVED energy (the rule through latent bridges) for PROBABLY, on read, written right / wrong, held-back, retracted and never-read composites.
+
+## Belief in the latent: harder offline tests (7 December 2026, evening)
+
+**Structure and drift** (litests/belief_toy2.py; codes fixed, operators fitted only on what was read, as route J): with name codes built partly from
+their parents' codes (structure 0, 0.5, 0.8) the direct (composite) operator still separates read from derived composites perfectly (AUC 1.00); drift of the
+codes between fitting and asking is what breaks it (drift 0.5: answers collapse, true first ~0.1, separation 0.96-0.99; drift 1.0: separation 0.81-0.86).
+Misread premises are never caught (AUC 0.45-0.61).
+
+**Consolidating belief over 10 sleeps** (litests/belief_life.py; codes drift 0.05 a sleep, the store keeps 3 sleeps, mgr one-hops 10% misread; 'on record'
+calibrated on read facts still in the store). Seeds 0 / 1:
+
+| | not consolidated | consolidated as beliefs | consolidated as facts |
+|---|---|---|---|
+| inferences still answered right after 10 sleeps | 0.48 / 0.37 | 0.70 / 0.67 | 1.00 / 0.99 |
+| wrong inferences said ON RECORD (false memory) | 0.00 / 0.00 | 0.00 / 0.00 | 0.89 / 0.79 |
+| right inferences said ON RECORD (never read) | 0.00 / 0.00 | 0.00 / 0.01 | 0.80 / 0.87 |
+| never-written questions said PROBABLY (right) | 0.93 / 0.90 (0.20 / 0.18) | 0.70 / 0.77 (0.26 / 0.26) | 0.10 / 0.04 (0.84 / 0.83) |
+
+Calibrating 'on record' on every fact ever read failed (forgotten facts inflated the threshold to ~1.0 and everything was 'on record'): the threshold must
+come from what the system can still vouch for. 'Probably' is too permissive for answers derived on the fly; it needs its own calibration.
+
+**Typed composition on real relations** (litests/real_compose.py; DocRED distant, 50,000 Wikipedia documents, Wikidata relations; rules mined from read
+facts; route J-style operators). With codes from the name x document incidence alone, composition fails (derived 0.38-0.83, below the frequency prior on
+two of three rules). With codes learned jointly with the operators on read facts, held-out two-hop facts come first among 10:
+
+| rule | n | derived (latent) | direct | prior | symbolic |
+|---|---|---|---|---|---|
+| capital of o located in => country | 114 | 0.99 | 0.98 | 0.77 | 0.99 |
+| has part o citizenship => country of origin | 68 | 0.97 | 0.87 | 0.84 | 0.94 |
+| member of o country of origin => citizenship | 68 | 1.00 | 0.94 | 0.90 | 1.00 |
+| head of government o work location => capital | 21 | 1.00 | 0.95 | 0.57 | 1.00 |
+| chairperson o citizenship => country | 46 | 1.00 | 0.83 | 0.59 | 1.00 |
+
+With good codes the direct operator generalises, so never-read facts are said ON RECORD 0.15-0.77 (right 0.82-1.00): energy alone does not give provenance.
+
+**Design for kra89** (after kra88's readout): the trunk learns only what was read; 'on record' is decided by the store (a matching record), energy carries
+belief only; route J's and the step-by-step writes and real-text inferences are consolidated as belief traces in the latent operators, not as trunk rows;
+'probably' calibrated separately for stored beliefs and on-the-fly derivations; belief traces replayed and codes anchored against drift.
