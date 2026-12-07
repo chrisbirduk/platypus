@@ -7245,3 +7245,25 @@ Every figure is in the entries above, with its conditions; GPU runs are pass 1, 
 **Negatives.** The accelerated-learning toy (inference on vs off, 4-32 readings) showed no acceleration: imprecise writes displace true facts. Learning speed as a truth signal stays at chance. A local runner bug ran every local check before 25 Nov on seed 1 regardless of LR_SEED.
 
 **Next.** kra58 visits 4-10 (edits, route J to visit 10); kra59 local check; kra60 (the reader's old premise marked replaced, the JEPA gate late in a run); a validation build on two seeds with the test aids off.
+
+## kra83 on the GPU: reconstruction and the parallel JEPA memory removed (7 December 2026, seed 5, four visits)
+
+Against kra81 (same seed; kra81_noalign for BPC after PubMed). Recall and consolidation are kept apart: recall = the trunk answering, store and memory off; consolidation = facts first answered from a read sentence, asked again later.
+
+| Readout (visit 4) | kra81 | kra83 |
+|---|---|---|
+| BPC after all four visits: Gutenberg / Wikipedia / ArXiv / PubMed | 1.996 / 2.074 / 2.064 / 1.714 | **1.752 / 1.943 / 1.952 / 1.593** |
+| Forgetting of old domains (visit 3, then 4) | Gutenberg -0.06, Wikipedia +0.01 | +0.02 / +0.02 at visit 3, then flat or better after PubMed |
+| Sleep, visit 4 | 3,051 s | **1,071 s** |
+| Trunk's own chain, store off: planted / never planted / pure families (C right) | 0.65 / 0.40 / 0.31 | **0.97 / 0.69 / 0.81** |
+| Step by step (route J plans, the trunk answers each hop): planted / never written / pure (C right) | 0.70 / 0.22 / 0.14 | **0.96 / 0.96 / 0.93** |
+| Step by step, gated: right when answered | 0.97-1.00 | **1.00** everywhere |
+| Route J writes (precision) | 234 (0.95) | 234 (0.95) |
+| Energy search: right / AUC against never-read / 75% kept: right, never-read answered | n/a | 0.90 / **0.99** / 0.99, 0.03 |
+| Consolidation, earlier facts trunk alone; system wrong | 0.83; 0.00 | 0.83; 0.00 |
+| Simulated eviction, gate 0.5: never-taught fact | WRONG 1.00 | **unknown 1.00** |
+| Confidence AUC known vs never-read | 0.94 | 0.95 |
+| Real-text recall from the weights (chance 0.10) | 0.09 | 0.09 |
+| Names are replaceable, AUC is a gold name: bits / state / combined / rarity | n/a | 0.569 / 0.667 / **0.700** / 0.541 (visit 3: 0.651 / 0.623 / **0.740** / 0.514) |
+
+Notes. The state signal's direction settled with training (visit 1 reversed, 0.37; visits 3-4 0.62-0.67): names change the trunk's state more and its predictions less, as offline. Graduation: more knowledge is held in the private parts (mean rise +0.14 against +0.12), Gutenberg +0.24. Real-text recall remains at chance: the next target (kra85). Overnight local ablations behind the removals: without reconstruction held-out BPC 2.936/2.636/2.593 against 2.955/2.671/2.611; without the parallel JEPA memory every headline readout identical, half the visit-3 sleep.
