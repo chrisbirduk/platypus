@@ -1302,6 +1302,10 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                               f"bridges of E(A, b) + E(b, C) (route J's greedy composite: the single best bridge) || ENERGY SEARCH right {m(okE)} vs GREEDY {m(okG)} (n {len(okE)}) | "
                               f"PURE FAMILIES {m(pureE)} || ENERGY separates right answers from NEVER-READ subjects: AUC {aucE:.2f} (n {len(eU)} never-read) || " + " | ".join(cut), flush=True)
                     except Exception as e8: print(f"  [ROUTE J, LATENT SEARCH BY ENERGY | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
+                if int(getattr(cfg, 'inf_kmc_rulej_belief', 0)):              # 7 Dec kra88 READOUT: BELIEF IN THE LATENT TRACES (offline litests/belief_toy.py, two seeds:
+                    try:                                                       #   energy as belief - read facts low, derived middle, contradicted high; with the rule's
+                        _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ)   #   structure no false memory and never-seen composites 'probably')
+                    except Exception as e8: print(f"  [ROUTE J, BELIEF IN THE TRACES | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if HJ and int(getattr(cfg, 'inf_kmc_rulej_cmpobj', 0)):       # 23 Nov kra44 READOUT: the OTHER objective's route J on the same targets (InfoNCE vs
                     try:                                                       #   NON-CONTRASTIVE cosine; local lecun_steps A: non-contrastive objectives as good as InfoNCE)
                         ob2 = 'nce' if OBJ == 'cos' else 'cos'; OP2 = {r: fit(p, obj=ob2) for r, p in rel9.items() if len(p) >= 5}; o2 = {'b': [], 'c': [], 'pure': [], 'mr': [], 'mw': []}
@@ -1449,7 +1453,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         for (r3, A, C) in list(RW):                             #   re-derive, and write back EVERY checked composite: moved people 0.76-0.90 asked directly)
                             if r3 not in rules or A not in NI: continue
                             if ovr_block(r3, A, (comp(A, r3, OP) or (None,))[0] if (model.__dict__.get('_jw_override') or {}).get((r3, A), C) is None else None, C):   # 25 Nov kra57: a route J write contradicting an EDIT OVERRIDE is retracted
-                                RW.pop((r3, A, C), None); WRm.pop((r3, A, C), None); BR.pop((r3, A, C), None); rt9.append(tru9(A, r3, C)); continue
+                                RW.pop((r3, A, C), None); WRm.pop((r3, A, C), None); BR.pop((r3, A, C), None); rt9.append(tru9(A, r3, C)); model.__dict__.setdefault('_rj_retr', {})[(r3, A, C)] = vis; continue
                             if (model.__dict__.get('_jw_written') or {}).get((r3, A), (None,))[0] == C: continue   # 24 Nov kra53: a JEPA MEMORY write is re-derived (and retracted on contradiction) by the JEPA memory
                             if SSW9.get((r3, A), (None,))[0] == C:              # 23 Nov kra47: a STEP-BY-STEP write is re-derived by the step-by-step route; here it is
                                 if int(getattr(cfg, 'inf_kmc_rulej_retract_contra', 0)) and 'OPS9' in dir():   #   only RETRACTED ON CONTRADICTION: route J confident (gate)
@@ -1457,7 +1461,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     if x is not None and x[2] >= thr9 and an_ and an_.count(x[1]) / len(OPS9) >= 0.8 and x[1] != C and int(getattr(cfg, 'inf_kmc_rulej_retract_both', 0)) and (model.__dict__.get('_ss_last') or {}).get((r3, A)) == C:
                                         model.__dict__.setdefault('_ss_saved86', {})[(r3, A, C)] = tru9(A, r3, C)   # 7 Dec kra86: the trunk's step-by-step still derives C - two routes
                                     elif x is not None and x[2] >= thr9 and an_ and an_.count(x[1]) / len(OPS9) >= 0.8 and x[1] != C:          #   (>= 0.8) on another C   #   disagree: KEPT, not retracted (kra83/85 GPU: 6 retracted, right 0.83; the gate they raised shut, 53 right step writes lost)
-                                        cf9 = SSW9.get((r3, A), (None, None, None)); model.__dict__.setdefault('_ss_bad_conf', []).append(cf9[2]) if len(cf9) > 2 and cf9[2] is not None else None; RW.pop((r3, A, C), None); WRm.pop((r3, A, C), None); BR.pop((r3, A, C), None); SSW9.pop((r3, A), None); ctr9.append(tru9(A, r3, C))
+                                        cf9 = SSW9.get((r3, A), (None, None, None)); model.__dict__.setdefault('_ss_bad_conf', []).append(cf9[2]) if len(cf9) > 2 and cf9[2] is not None else None; RW.pop((r3, A, C), None); WRm.pop((r3, A, C), None); BR.pop((r3, A, C), None); SSW9.pop((r3, A), None); ctr9.append(tru9(A, r3, C)); model.__dict__.setdefault('_rj_retr', {})[(r3, A, C)] = vis
                                 continue
                             x = comp(A, r3, OP); r2 = rules[r3][1]
                             ok9 = x is not None and x[2] >= thr9 and len({A, x[0], x[1]}) == 3 and (x[0], r2) in hasr
@@ -1476,7 +1480,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 PD9.pop((r3, A, C), None)
                             RW.pop((r3, A, C), None); WRm.pop((r3, A, C), None); BR.pop((r3, A, C), None)
                             if ok9: RW[(r3, A, x[1])] = vis; BR[(r3, A, x[1])] = x[0]; rw9.append((tru9(A, r3, C), tru9(A, r3, x[1])))
-                            else: rt9.append(tru9(A, r3, C))
+                            else: rt9.append(tru9(A, r3, C)); model.__dict__.setdefault('_rj_retr', {})[(r3, A, C)] = vis   # kra88: kept for the belief readout
                         pr9 = lambda L: f"{np.mean([v for v in L if v is not None]):.2f}" if any(v is not None for v in L) else 'n/a'
                         print(f"  [ROUTE J RE-DERIVE | visit {vis + 1}] MODEL CHANGE: every earlier route J write re-derived with today's predictor and gate: KEPT {len(kp9)} (right {pr9(kp9)}) | "
                               f"REWRITTEN {len(rw9)} (old right {pr9([a for a, b in rw9])} -> new right {pr9([b for a, b in rw9])}) | RETRACTED {len(rt9)} (were right {pr9(rt9)}) | "
@@ -1923,3 +1927,74 @@ def kmfb_readout(model, cfg, S_slot, ents, vis):
         print(f"  [USEFULNESS | visit {vis + 1}] measured on {'the WHOLE SPAN' if int(getattr(cfg, 'inf_kmc_useful_span', 0)) else 'the SECOND NAME'} (second name: useful right {f9(nn)}; "
               f"whole span: useful right {f9(sn)}) || written inferences with feedback {len(uw)} of {len(W)}: USEFUL (mean bits saved > {thr:g}) right {f9(up)}, not useful right {f9(un)}, "
               f"no feedback right {f9([w for w in W.values() if w.get('use') is None])} | useful AND judged-kept right {f9(jk)} | NOT HARMFUL AND judged-kept right {f9([w for w in W.values() if w.get('judged') is not None and not w.get('flag') and not (w.get('use') is not None and w['use'] <= thr)])} | (USEFUL OR TYPED-CONFIRMED) AND judged-kept right {f9([w for w in W.values() if w.get('judged') is not None and not w.get('flag') and ((w.get('use') is not None and w['use'] > thr) or float(w.get('cc', 0.0)) > 0)])} | keep rule {('ON, judge AND not harmful (inf_kmc_useful 2)' if int(getattr(cfg, 'inf_kmc_useful', 0)) == 2 else 'ON, judge AND (useful OR typed-confirmed) (inf_kmc_useful 3)' if int(getattr(cfg, 'inf_kmc_useful', 0)) == 3 else 'ON (inf_kmc_useful)') if int(getattr(cfg, 'inf_kmc_useful', 0)) else 'off (readout)'}", flush=True)
+
+
+def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ):
+    """7 Dec kra88 READOUT, BELIEF IN THE LATENT TRACES. Route J's energies as a belief, truth-blind:
+    DIRECT energy of (A, r3, C) = 1 - cos(the composite relation's own operator on A, C) - the trace of what was READ (the operator is fitted on
+    recorded composites only); DERIVED energy = the learned rule's two operators through the best of K latent bridges, (1 - cos) + (1 - cos).
+    Answer = the lowest DERIVED energy among the recorded names; said ON RECORD if its DIRECT energy <= the 95th percentile of the read (planted)
+    composites' direct energies, PROBABLY if its derived energy <= the 95th percentile of the written composites' derived energies, else no answer.
+    False memory = a wrong written / retracted answer said ON RECORD."""
+    Zn = F.normalize(Z[DI], dim=-1); KB = int(getattr(cfg, 'inf_kmc_rulej_e2_k', 8) or 8)
+    MV = W.get('moves') or {}; PM = {ph['grand']: W.get('parent', {}), ph['skip']: W.get('mgr', {})}
+    def tru(A, r3, C):
+        mv = MV.get(A)
+        if mv and mv['d2'] in seen: return C == mv['C_new']
+        m8 = PM.get(r3); return (C == m8.get(m8.get(A))) if m8 is not None and A in m8 else None
+    cache = {}
+    def en(A, r3):
+        if (A, r3) in cache: return cache[(A, r3)]
+        out = (None, None)
+        if A in NI and r3 in rules and rules[r3][0] in OP and rules[r3][1] in OP:
+            r1, r2 = rules[r3]
+            with torch.no_grad():
+                ed = (1 - F.normalize(app(OP[r3], Z[NI[A]]), dim=-1) @ Zn.t()) if r3 in OP else None
+                e1 = 1 - F.normalize(app(OP[r1], Z[NI[A]]), dim=-1) @ Zn.t(); best = torch.full((len(DN),), 9.0, device=Z.device)
+                for bi in torch.topk(-e1, min(KB, len(DN))).indices.tolist():
+                    best = torch.minimum(best, e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t())
+            out = (ed, best)
+        cache[(A, r3)] = out; return out
+    RW = model.__dict__.get('_ra_written') or {}; RT = {k: v for k, v in (model.__dict__.get('_rj_retr') or {}).items() if k not in RW}
+    wk = {(r3, A) for (r3, A, C) in RW}; wr = list(RW)[:400]
+    G = {'READ (planted composites)': [(ph[k], l, C) for (d, s, k, l, C) in W['planted'] if k in ('grand', 'skip') and int(d) in seen][:300],
+         'WRITTEN, right': [k for k in wr if tru(k[1], k[0], k[2]) is True], 'WRITTEN, WRONG': [k for k in wr if tru(k[1], k[0], k[2]) is False],
+         'HELD BACK, never written': [(r3, l, C) for (d, l, r3, C) in tg if (r3, l) not in wk][:300], 'RETRACTED': list(RT)[:300],
+         'NEVER-READ families': [(r3, l, C) for (d, l, r3, C) in tuJ][:200]}
+    R = {}
+    for g, L in G.items():
+        rows = []
+        for (r3, A, C) in L:
+            ed, eb = en(A, r3)
+            if eb is None or C not in DP: continue
+            i = int(eb.argmin()); ci = DP[C]
+            rows.append(dict(r3=r3, A=A, C=C, edc=float(ed[ci]) if ed is not None else None, ebc=float(eb[ci]), pick=DN[i], eb=float(eb[i]),
+                             edb=float(ed[i]) if ed is not None else None))
+        R[g] = rows
+    rd = [x['edc'] for x in R['READ (planted composites)'] if x['edc'] is not None]
+    wt = [x['ebc'] for g in ('WRITTEN, right', 'WRITTEN, WRONG') for x in R[g]]
+    th_rec = float(np.quantile(rd, 0.95)) if len(rd) >= 10 else None
+    th_pr = float(np.quantile(wt, 0.95)) if len(wt) >= 10 else (float(np.quantile([x['eb'] for x in R['READ (planted composites)']], 0.95)) if R['READ (planted composites)'] else None)
+    def auc(a, b, lower=True):
+        if not a or not b: return float('nan')
+        return float(np.mean([[float(x < y if lower else x > y) + 0.5 * (x == y) for y in b] for x in a]))
+    dW = [x['edc'] for g in ('WRITTEN, right', 'WRITTEN, WRONG', 'HELD BACK, never written') for x in R[g] if x['edc'] is not None]
+    print(f"  [ROUTE J, BELIEF IN THE TRACES | visit {vis + 1}] kra88 readout (route J's operators on the trunk's name codes): ON RECORD if the DIRECT energy "
+          f"(the composite relation's own operator, fitted on what was read) <= {th_rec if th_rec is None else round(th_rec, 3)} (95% of read composites), "
+          f"PROBABLY if the DERIVED energy (the rule through {KB} latent bridges) <= {th_pr if th_pr is None else round(th_pr, 3)} (95% of written composites) || "
+          f"DIRECT energy separates READ from WRITTEN / HELD BACK: AUC {auc(rd, dW):.2f} (n {len(rd)} / {len(dW)}) | DERIVED energy separates written RIGHT from WRONG: "
+          f"AUC {auc([x['ebc'] for x in R['WRITTEN, right']], [x['ebc'] for x in R['WRITTEN, WRONG']]):.2f} (n {len(R['WRITTEN, right'])} / {len(R['WRITTEN, WRONG'])})", flush=True)
+    md = lambda v: f"{np.median(v):.3f}" if v else 'n/a'
+    for g, rows in R.items():
+        if not rows: print(f"  [ROUTE J, BELIEF IN THE TRACES | visit {vis + 1}]   {g}: none", flush=True); continue
+        rec = [th_rec is not None and x['edb'] is not None and x['edb'] <= th_rec for x in rows]
+        pr = [not a and th_pr is not None and x['eb'] <= th_pr for a, x in zip(rec, rows)]
+        ok = [(x['pick'] == x['C']) if g in ('READ (planted composites)', 'HELD BACK, never written', 'NEVER-READ families') else bool(tru(x['A'], x['r3'], x['pick'])) for x in rows]
+        fr = lambda mk: f"{np.mean(mk):.2f}" + (f" (right {np.mean([o for o, k in zip(ok, mk) if k]):.2f})" if any(mk) else '')
+        fm = [a and x['pick'] == x['C'] and tru(x['A'], x['r3'], x['C']) is False for a, x in zip(rec, rows)]
+        tf = [tru(x['A'], x['r3'], x['pick']) is True for x in rows]
+        print(f"  [ROUTE J, BELIEF IN THE TRACES | visit {vis + 1}]   {g} n {len(rows)}: energy of its answer, direct {md([x['edc'] for x in rows if x['edc'] is not None])}, "
+              f"derived {md([x['ebc'] for x in rows])} | its answer first {np.mean([x['pick'] == x['C'] for x in rows]):.2f}"
+              + (f", the TRUE answer first {np.mean(tf):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else '')
+              + f" | ON RECORD {fr(rec)} | PROBABLY {fr(pr)} | NO ANSWER {1 - np.mean(rec) - np.mean(pr):.2f}"
+              + (f" | FALSE MEMORY (its wrong answer on record) {np.mean(fm):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)

@@ -7331,3 +7331,28 @@ kra87 = kra86 + inf_rti_hedge 1 + inf_rti_hedge_ul 1. The real build already tea
 - Taught real-text inferences, recall from the trunk (test wording, rank among 10): right 0.97 (90), WRONG 1.00 (13); held back right 0.36 (44), wrong 0.17 (6). Rated confirmation halved the wrong inferences taught (13 against kra85's 26) but each one is still learned as a false memory; kra87's hedged teaching targets this.
 - The step-by-step gate shut at visit 5, one visit later than kra85: self-calibrated on 4 contradicted writes (all right at visit 4), it answered 0.03 of planted and 0.00 of held back. Combined answer on held back: 0.16 answered, right 0.00 (route J). Where the two routes disagree, the step by step is right 4 of 4 and route J 0 of 4.
 - kra87 therefore also turns the self-calibration off (inf_rule_steps_selfcal 0); the gate keeps its calibration on planted composites (kra86 visit 4: held back answered right 1.00).
+
+## Hedge toys, controls, and belief in the latent traces (7 December 2026, offline)
+
+Hedged teaching, two more conditions (rank first among 10; 'on record' wording never trained):
+
+| condition | seed | read | inferred WRONG | held out | inferred, asked 'probably' |
+|---|---|---|---|---|---|
+| W: 4 wordings, hedged, no unlikelihood (control) | 0 | 0.32 | 0.20 | 0.08 | 0.28-0.30 |
+| V: + unlikelihood in 4 wordings (kra87) | 1 | 0.23 | 0.15 | 0.08 | 0.33-0.35 |
+| X: V + read facts pushed up in the same wordings | 0 | 0.89 | 0.10 | 0.13 | 0.17-0.24 |
+| X | 1 | 0.81 | 0.00 | 0.08 | 0.12-0.22 |
+
+V's cost on read facts is the unlikelihood itself (W keeps 0.32). The balanced form X removes 'on record' false memories on both seeds and protects read facts (partly extra training on them), at the cost of less use of inferences when asked as inferences.
+
+Belief in the latent traces (litests/belief_toy.py): a trace (code of A, relation operator, code of C) with energy E = ||f_r(e_A) - e_C||^2 as the belief; ON RECORD below the read facts' 95th percentile, PROBABLY below the taught inferences' 95th percentile, else no answer (truth-blind). False memory = a wrong taught answer said ON RECORD. Seeds 0 / 1:
+
+| inferences taught | false memories (bad chain / bad premise) | held out (never seen) | retracted |
+|---|---|---|---|
+| B as read facts (energy to 0) | 0.96-1.00 / 1.00 | first 0.30-0.37, no answer | no answer |
+| E as beliefs (energy down to 0.5 only) | 0.00 / 0.00 | first 0.33-0.36, no answer | no answer |
+| ES beliefs + the rule's structure | 0.00 / 0.00 | first 0.99, PROBABLY 0.80-0.84 (right 1.00), never ON RECORD | TRUE answer first 0.93-1.00 |
+
+With structure, bad-chain wrong inferences sit at 2.5x the energy of right ones (no answer 0.28-0.30); bad-premise ones are not caught. A provenance head added nothing over energy. Caveats: a clean functional world with jointly learned codes and read facts fitted almost exactly.
+
+kra88 = kra87 + the GPU readout of this (inf_kmc_rulej_belief 1, readout only): route J's DIRECT energy (the composite relation's own operator, fitted on what was read) for ON RECORD and DERIVED energy (the rule through latent bridges) for PROBABLY, on read, written right / wrong, held-back, retracted and never-read composites.
