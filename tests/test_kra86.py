@@ -46,7 +46,7 @@ def test_reader_trains_without_wording(capsys, monkeypatch):
     from platypus.model import Model
     c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024
     c.inf_premises = 1; c.inf_premises_path = DIST; c.inf_premises_wording = 0; c.inf_rti_reader = 1; c.inf_rti_conf_rated = 1
-    c.inf_rcode_reader = 0.5; c.inf_premises_seed = 2000; c.inf_premises_seed_ctx = 1; c.inf_premises_visits = 2
+    c.inf_bench = 'embedded'; c.inf_rcode_reader = 0.5; c.inf_premises_seed = 2000; c.inf_premises_seed_ctx = 1; c.inf_premises_visits = 2
     torch.manual_seed(0); m = Model(c); m.eval(); m.__dict__['_t2s'] = {0: 0, 1: 1, 2: 2}
     monkeypatch.setattr(P, '_rti_propose', lambda *a, **k: None)
     P._PM.clear(); P.premises_readout(m, c, lambda d: 0, 1)
