@@ -495,6 +495,6 @@
  "inf_bench_swap": 1,
  "recon_w": 0,
  "inf_bench_swap_slot": 1,
- "inf_kmc_rulej_e2_write": 1,
+ "inf_kmc_rulej_e2_write": 0,
  "inf_kmc_rulej_e2_write_q": 0.05
 }
