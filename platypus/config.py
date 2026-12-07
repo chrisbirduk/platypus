@@ -932,6 +932,7 @@ class Config:
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep
     inf_kmc_rulej_retract_contra=0  #   23 Nov kra47 MODEL CHANGE: step-by-step writes retracted when route J (gate + seeds) contradicts them
+    inf_kmc_rulej_stepwins=0        #   7 Dec kra88 (MODEL CHANGE when 1): a route J write is retracted where the trunk's GATED step by step answers otherwise
     inf_kmc_rulej_retract_both=0    #   7 Dec kra86 (MODEL CHANGE when 1): a step write is retracted on route J's contradiction only if the step-by-step route no longer derives it either
     inf_kmc_rulej_search=0          #   23 Nov kra44 READOUT: LATENT PROGRAM SEARCH over route J's operators from each composite's recorded examples
     inf_kmc_rulej_adopt=0           #   2 Dec kra69: 1 = rules found by route J's latent program search (composite relations of the rule world) are ADOPTED as rules for writes and step-by-step answers; 2 = every relation with 5+ recorded facts searched (no oracle list)

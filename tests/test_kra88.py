@@ -10,12 +10,12 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_default_off():
-    assert int(Config().inf_kmc_rulej_belief) == 0
+    assert int(Config().inf_kmc_rulej_belief) == 0 and int(Config().inf_kmc_rulej_stepwins) == 0
 
 
 def test_preset():
     d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra88.overrides.json')))
-    assert d['inf_kmc_rulej_belief'] == 1 and d['inf_rti_hedge'] == 0 and d['inf_rti_hedge_ul'] == 0 and d['inf_rti_ctl'] == 1.0 and d['inf_rule_steps_selfcal'] == 0
+    assert d['inf_kmc_rulej_belief'] == 1 and d['inf_rti_hedge'] == 0 and d['inf_rti_hedge_ul'] == 0 and d['inf_rti_ctl'] == 1.0 and d['inf_rule_steps_selfcal'] == 0 and d['inf_kmc_rulej_stepwins'] == 1
     assert 'LAB_OVR_FILE=configs/presets/cg27a_kra88.overrides.json' in open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra88_pass1.env')).read()
 
 

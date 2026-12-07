@@ -2064,6 +2064,7 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
             if int(getattr(cfg, 'inf_rule_steps_selfcal', 0)) and BADC:        #   step write later RETRACTED ON CONTRADICTION (kra47 visit 5: new step writes
                 th = max(th, max(BADC) + 1e-3); TH9 = {k_: max(v_, th) for k_, v_ in TH9.items()}   #   0.40 right; the 3 contradicted ones were all wrong)
             gt = lambda o: o[1] is not None and o[3] >= TH9.get(o[0][2], th)
+            model.__dict__['_ss_gated'] = {(rw[o[0][2]], o[0][3]): o[2] for o in sh + su if gt(o) and o[2]}   # 7 Dec kra88: the GATED step-by-step answers (route J's stale writes, inf_kmc_rulej_stepwins)
             def fs(L):
                 if not L: return "0"
                 pl_ = [o for o in L if o[1] is not None]; g_ = [o for o in pl_ if gt(o)]

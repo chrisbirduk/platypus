@@ -504,5 +504,6 @@
  "inf_rti_hedge": 0,
  "_inf_rti_hedge": "kra87 (MODEL CHANGE): confirmed real-text inferences taught AS INFERENCES ('A probably r C') - usable, never stated as read (kra85: taught WRONG inferences recalled 1.00 as read facts). Readout [HEDGED INFERENCES]: asked as read vs as an inference",
  "inf_rti_hedge_ul": 0,
- "inf_kmc_rulej_belief": 1
+ "inf_kmc_rulej_belief": 1,
+ "inf_kmc_rulej_stepwins": 1
 }

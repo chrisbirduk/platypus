@@ -7394,3 +7394,13 @@ With good codes the direct operator generalises, so never-read facts are said ON
 **Design for kra89** (after kra88's readout): the trunk learns only what was read; 'on record' is decided by the store (a matching record), energy carries
 belief only; route J's and the step-by-step writes and real-text inferences are consolidated as belief traces in the latent operators, not as trunk rows;
 'probably' calibrated separately for stored beliefs and on-the-fly derivations; belief traces replayed and codes anchored against drift.
+
+### kra87 on the GPU, visit 5 (different Pile text from kra86 after data timeouts; the real-text store is identical)
+
+- Hedged teaching with the push-down works at scale: taught WRONG inferences asked as read ('It is on record that A r') come first 0.15 (2 of 13) against
+  1.00 in kra86; held back 0.07 (right) / 0.33 (wrong, n 6). Asked as inferences they stay usable (right 0.97, wrong 1.00).
+- No read-fact cost (the toy predicted one): interleaved taught facts 0.86 vs 0.91, read answers from the trunk alone 0.83 vs 0.83, known facts 0.84 vs 0.86.
+- The gate without self-calibration stays open: visit 5 planted answered 0.75, held back 0.41, pure families 0.33, all right (kra86: shut).
+- Route J's stale held-back answers remain: combined held back right 0.64 (route J 0.15 answered, all wrong; the step by step first 1.00).
+- kra88 adds inf_kmc_rulej_stepwins 1: a route J write is retracted where the trunk's gated step by step answers otherwise. kra88 keeps belief out of the
+  wording (the author's direction): real-text inferences are not taught; kra87's figures are the bar the latent route has to meet.
