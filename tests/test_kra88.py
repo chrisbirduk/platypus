@@ -15,7 +15,7 @@ def test_default_off():
 
 def test_preset():
     d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra88.overrides.json')))
-    assert d['inf_kmc_rulej_belief'] == 1 and d['inf_rti_hedge'] == 1 and d['inf_rule_steps_selfcal'] == 0
+    assert d['inf_kmc_rulej_belief'] == 1 and d['inf_rti_hedge'] == 0 and d['inf_rti_hedge_ul'] == 0 and d['inf_rti_ctl'] == 1.0 and d['inf_rule_steps_selfcal'] == 0
     assert 'LAB_OVR_FILE=configs/presets/cg27a_kra88.overrides.json' in open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra88_pass1.env')).read()
 
 

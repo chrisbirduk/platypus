@@ -135,7 +135,7 @@
  "inf_rti_code": 1,
  "inf_rcode_k": 512,
  "inf_rcode_hold": 0.1,
- "inf_rti_ctl": 0.333,
+ "inf_rti_ctl": 1.0,
  "_inf_rti_code": "THE ONE MODEL CHANGE: choose the inferences to write by the compressed fact table (name codes) on held-out pairs",
  "_inf_rti_ctl": "control: a third of written inferences held back by their own hash",
  "_inf_rcode_k": "512 dims: offline the code needs room once noisy distant records are added (code-512 AUC 0.618 -> 0.698 with 30k distant documents; 128 dims was diluted)",
@@ -501,8 +501,8 @@
  "_inf_rti_reader": "kra86 BUG FIX (MODEL CHANGE): the seeded reader is trained whenever rated confirmation or the reader graph needs it. It trained only under the inf_premises_wording readout, off since kra74 lean: every GPU run since printed 'rated confirmation unavailable ... any relational record confirms'",
  "inf_kmc_rulej_retract_both": 1,
  "_inf_kmc_rulej_retract_both": "kra86 (MODEL CHANGE): a step-by-step write contradicted by route J is retracted only if the trunk's step by step no longer derives it either (kra83/85 GPU: 6 retracted, right 0.83; the self-calibrated gate they raised shut at t 0.00 and 53 right step writes were lost at visit 5)",
- "inf_rti_hedge": 1,
+ "inf_rti_hedge": 0,
  "_inf_rti_hedge": "kra87 (MODEL CHANGE): confirmed real-text inferences taught AS INFERENCES ('A probably r C') - usable, never stated as read (kra85: taught WRONG inferences recalled 1.00 as read facts). Readout [HEDGED INFERENCES]: asked as read vs as an inference",
- "inf_rti_hedge_ul": 1,
+ "inf_rti_hedge_ul": 0,
  "inf_kmc_rulej_belief": 1
 }
