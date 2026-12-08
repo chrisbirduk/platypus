@@ -2666,6 +2666,12 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"{int(getattr(cfg, 'inf_rchain_rows', 8))} rows a step", flush=True)
             except Exception as e9:
                 _fail('inference.distill:rchain'); print(f"  [REAL-TEXT CHAINS] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True); rch9 = None
+        if int(getattr(cfg, 'inf_lc', 0)) and (vis + 1) % max(1, int(getattr(cfg, 'inf_lc_every', 2))) == 0:   # 8 Dec kra90 LEARNED LATENT COMPOSITION on
+            try:                                                               #   the trunk's codes of the distant records (readout; latcomp.py)
+                from platypus.inference.latcomp import lc_readout
+                lc_readout(model, cfg, vis)
+            except Exception as e9:
+                _fail('inference.distill:latcomp'); print(f"  [LATENT COMPOSITION] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         if int(getattr(cfg, 'inf_mquake', 0)) > 0:                            # 26 Nov MQuAKE PORT: the trunk's step-by-step multi-hop answers (readout only)
             try:
                 from platypus.inference.mquake import mq_trunk_readout

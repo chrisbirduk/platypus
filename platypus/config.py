@@ -661,6 +661,11 @@ class Config:
     inf_belief_read_ex=0            #   8 Dec kra89c: belief traces also refit composites the reader recorded none of, on the composites READ in the text of visited domains
     inf_belief_null_q=0.0           #   8 Dec kra89d: when > 0 the stored-belief cut is capped at this quantile of the operator's best direct energy on subjects with no record or belief
     inf_belief_null_neg=0           #   8 Dec kra89e: when 1 the belief traces also push the best direct energy of subjects held nothing for (no record, no belief) above inf_belief_neg
+    inf_lc=0                        #   8 Dec kra90 (readout): LEARNED LATENT COMPOSITION vs ENFORCED RULES vs both on the trunk's codes of the distant records (latcomp.py)
+    inf_lc_every=2                  #     every N visits
+    inf_lc_docs=2000                #     distant documents used (20% test, 34% of the rest told)
+    inf_lc_steps=3000               #     composition training steps
+    inf_lc_q=1500                   #     queries at most
     inf_kmc_rulej_e2_k=8            #     bridges searched
     inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
                                     #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the
