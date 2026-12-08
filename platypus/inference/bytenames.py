@@ -449,5 +449,7 @@ def by_install(S_=None, cfg=None):
         _set_global('_INF_NAME', ByName()); _set_global('_INF_TRIP', ByTrip())
         _set_global('_nm_isname', by_isname); _set_global('_NM_REL', ByRel()); _set_global('_NM_WORD', ByName())
         _BY['on'] = True
+    if cfg is not None and int(getattr(cfg, 'inf_kmi_bytenames', 0)) and not _BY.get('kmi'):   # 8 Dec kra90c: the key memory's subject and parse
+        _set_global('_KMI_RUN', ByName()); _BY['kmi'] = True                     #   spans come from the byte-name reader, not the capital-letter regex
     if S_ is not None: _BY['df'] = S_.setdefault('df', {}); _BY['sticky'] = S_.get('sticky')
     if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40))

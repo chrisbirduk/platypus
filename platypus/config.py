@@ -584,7 +584,7 @@ class Config:
     inf_rchain=0                    #   22 Nov (MODEL CHANGE when 1) REAL-TEXT CHAINS (inference/realchain.py): containment chains from the distant records; premises of all
                                     #     chains taught as question rows in inf_rchain_frames wordings, train chains in the arrow form 'A in B > C.'; readout on chains
                                     #     whose bridge was never in a taught chain [REAL-TEXT CHAINS, THE TRUNK'S OWN]
-    inf_rchain_loc=1                #     bridge and end must be places (automatic type LOC): 'in' also catches dates ('Paris in 1771')
+    inf_rchain_loc=1                #     bridge and end must be places (automatic type LOC): 'in' also catches dates ('Paris in 1771'); 2 (8 Dec kra90c) = LABEL-FREE: no gold types, the end must itself be read as contained in something
     inf_rchain_arrowprem=0          #     22 Nov: each real-text premise also taught this many times as 'B > C.'
     inf_rchain_crel=''              #     22 Nov: the composite's own relation ('is within'); empty = 'in', the same prompt as first premises worded 'in' (kra32: test heads never chain)
     inf_rchain_oracle=''            #     only records whose pair carries one of these gold relations (e.g. 'P131,P17,P30,P361'; an oracle reader); empty = the reader as is
@@ -666,6 +666,7 @@ class Config:
     inf_lc_docs=2000                #     distant documents used (20% test, 34% of the rest told)
     inf_lc_steps=3000               #     composition training steps
     inf_lc_q=1500                   #     queries at most
+    inf_kmi_bytenames=0             #   8 Dec kra90c (MODEL CHANGE when 1, with byte names): the key memory's subject and statement spans come from the byte-name reader, not the capital-letter regex _KMI_RUN
     inf_kmc_rulej_e2_k=8            #     bridges searched
     inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
                                     #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the

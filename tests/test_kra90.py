@@ -43,3 +43,30 @@ def test_readout_runs(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert '[LATENT COMPOSITION | visit 2]' in out, out
     assert 'skipped' in out or ('ORIGINAL first among candidates' in out and 'A+B HYBRID' in out and 'RENAMED' in out), out
+
+
+def test_kra90c_preset_and_label_free_paths():
+    d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra90c.overrides.json')))
+    d0 = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra90.overrides.json')))
+    diff = {k for k in set(d) | set(d0) if not k.startswith('_') and d.get(k) != d0.get(k)}
+    assert diff == {'inf_kmi_bytenames', 'inf_rchain_loc', 'inf_rti_typed', 'inf_reader_chunk'}, diff
+    assert d['inf_rti_typed'] == 0 and d['inf_reader_chunk'] == 0 and d['inf_rchain_loc'] == 2 and d['inf_kmi_bytenames'] == 1
+    env = open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra90c_pass1.env')).read()
+    assert 'LAB_OVR_FILE=configs/presets/cg27a_kra90c.overrides.json' in env and env.startswith('# Preset: cg27a_kra90c_pass1') and "'" not in env.split('\n')[0]
+    assert int(Config().inf_kmi_bytenames) == 0 and int(Config().inf_rchain_loc) == 1
+    src = open(os.path.join(HERE, 'platypus', 'inference', 'realchain.py')).read()
+    assert "loc == 2 and C_ not in HT" in src and "loc0 == 1 and" in src
+
+
+def test_kra90c_byte_spans_replace_regex():
+    import platypus.inference.kmem as K
+    import platypus.inference.bytenames as B
+    c = Config(); c.inf_kmi_bytenames = 1
+    old = K._KMI_RUN
+    try:
+        B._BY['on'] = True; B._BY.pop('kmi', None)
+        B.by_install(None, c)
+        assert isinstance(K._KMI_RUN, B.ByName)
+    finally:
+        from platypus.common import _set_global
+        _set_global('_KMI_RUN', old); B._BY.pop('kmi', None)

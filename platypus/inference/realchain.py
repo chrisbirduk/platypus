@@ -35,7 +35,7 @@ def rchain_build(cfg, vis):
     HT = collections.defaultdict(collections.Counter); TY0 = _PM.get('TY') or {}; loc0 = int(getattr(cfg, 'inf_rchain_loc', 1))
     for r in R:
         if r[0] >= ndv or not (1 <= r[5] <= 8) or r[1] == r[2]: continue
-        if loc0 and (TY0.get(r[2]) != 'LOC' or TY0.get(r[1]) in ('TIME', 'NUM', 'PER')): continue   # the partner a place, the head not a date, number or person
+        if loc0 == 1 and (TY0.get(r[2]) != 'LOC' or TY0.get(r[1]) in ('TIME', 'NUM', 'PER')): continue   # the partner a place, the head not a date, number or person (DocRED's gold types)
         w = _rnorm(r[3])
         if w in _CW and (not orc or (PRD.get((r[1], r[2])) or set()) & orc): HT[r[1]][(w, r[2])] += 1
     CL = []; TY = _PM.get('TY') or {}; loc = int(getattr(cfg, 'inf_rchain_loc', 1))   # bridge and end must be places (the record names' automatic type):
@@ -44,7 +44,9 @@ def rchain_build(cfg, vis):
         if B_ not in HT: continue
         (w2, C_), _ = HT[B_].most_common(1)[0]
         if C_ in (A_, B_) or len(f"Records show that {A_} {w1} {B_} > {C_}.") > 110: continue
-        if loc and not (TY.get(B_) == 'LOC' and TY.get(C_) == 'LOC'): continue
+        if loc == 1 and not (TY.get(B_) == 'LOC' and TY.get(C_) == 'LOC'): continue
+        if loc == 2 and C_ not in HT: continue                                  # 8 Dec kra90c LABEL-FREE: the end must itself be read as contained in something
+                                                                               #   (places are; dates and numbers rarely are) - no gold entity types
         CL.append((A_, w1, B_, w2, C_))
     tq = float(getattr(cfg, 'inf_rchain_testq', 0.3))
     BT = {c[2] for c in CL if _hash(c[2], 'rcb') < tq * 1000}
