@@ -31,6 +31,15 @@ def _pseudo(rr):
 
 
 def lc_readout(model, cfg, vis):
+    """readout only: the global torch RNG is restored afterwards, so training after it is unchanged (kra90 local visit 3 drifted by a row)"""
+    st = torch.get_rng_state()
+    try:
+        return _lc_readout(model, cfg, vis)
+    finally:
+        torch.set_rng_state(st)
+
+
+def _lc_readout(model, cfg, vis):
     from platypus.inference.premises import _PM, _load_distant
     from platypus.inference.kmem import _km_prefix_states
     _load_distant(cfg); R = _PM.get('R') or []; ND = int(_PM.get('ND', 0)); PRD = _PM.get('PRD') or {}
