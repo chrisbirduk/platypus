@@ -69,4 +69,4 @@ def test_kra90c_byte_spans_replace_regex():
         assert isinstance(K._KMI_RUN, B.ByName)
     finally:
         from platypus.common import _set_global
-        _set_global('_KMI_RUN', old); B._BY.pop('kmi', None)
+        _set_global('_KMI_RUN', old); K._KMI_RUN = old; B._BY.pop('kmi', None)
