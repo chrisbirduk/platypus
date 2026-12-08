@@ -141,3 +141,30 @@ def test_kra89d_preset_and_null_cap(capsys):
     K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC)
     out = capsys.readouterr().out
     assert 'subjects with no record or belief' in out and 'unavailable' not in out, out
+
+
+def test_kra89e_preset_and_null_negatives():
+    d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89e.overrides.json')))
+    d89 = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89d.overrides.json')))
+    diff = {k for k in set(d) | set(d89) if not k.startswith('_') and d.get(k) != d89.get(k)}
+    assert diff == {'inf_belief_null_neg'}, diff
+    env = open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89e_pass1.env')).read()
+    assert 'LAB_OVR_FILE=configs/presets/cg27a_kra89e.overrides.json' in env and env.startswith('# Preset: cg27a_kra89e_pass1') and "'" not in env.split('\n')[0]
+    assert int(Config().inf_belief_null_neg) == 0
+    src = open(os.path.join(HERE, 'platypus', 'inference', 'kmem.py')).read()
+    assert 'fit(rd8, bel=bl, neg=ng, nul=nu8)' in src and 'a not in tst8' in src
+    # the null hinge as used in route J's fit: beliefs stay near tau while unknown subjects' BEST energy rises above neg,
+    # and unknown subjects never trained on (the evaluation's) follow
+    torch.manual_seed(2)
+    D = 16; N = 120; Z = F.normalize(torch.randn(N, D), dim=-1); DI = torch.arange(0, 20)
+    read = [(i, i % 20) for i in range(20, 50)]; bel = [(i, (i * 3) % 20) for i in range(50, 65)]
+    nul = list(range(65, 105)); held = list(range(105, 120))
+    net = torch.nn.Sequential(torch.nn.Linear(D, 256), torch.nn.GELU(), torch.nn.Linear(256, D)); o = torch.optim.Adam(net.parameters(), lr=1e-3)
+    A = torch.tensor([a for a, b in read]); B = torch.tensor([b for a, b in read]); bA = torch.tensor([a for a, b in bel]); bC = torch.tensor([b for a, b in bel]); uA = torch.tensor(nul)
+    E = lambda a, c: 1 - (F.normalize(net(Z[a]), dim=-1) * Z[DI][c]).sum(-1)
+    best = lambda a: 1 - (F.normalize(net(Z[a]), dim=-1) @ Z[DI].t()).max(-1).values
+    for _ in range(1500):
+        l = (E(A, B)).mean() + F.relu(E(bA, bC) - 0.3).mean() + 0.5 * F.relu(0.6 - best(uA)).mean(); o.zero_grad(); l.backward(); o.step()
+    with torch.no_grad():
+        eb, eu, eh = float(E(bA, bC).max()), float(best(uA).min()), float(best(torch.tensor(held)).median())
+    assert eb < 0.35 and eu > 0.5 and eh > eb, (eb, eu, eh)

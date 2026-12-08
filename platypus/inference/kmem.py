@@ -1182,11 +1182,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                 if HJ:                                                         # 19 Nov kra7: a JEPA-style PREDICTOR per relation (MLP, InfoNCE over the recorded names' codes,
                     Zd = Z.detach()                                            #   temperature 0.05) - the linear operator holds about D facts; the synthetic world showed the
                     OBJ = str(getattr(cfg, 'inf_kmc_rulej_obj', 'nce'))       # 23 Nov kra44: 'cos' = NON-CONTRASTIVE predictor (1 - cosine to the answer's code, no
-                    def fit(pairs, shuffle=False, seed=11, obj=None, bel=(), neg=()):    #   negatives; the trunk's codes are fixed, so nothing can collapse); 'nce' = InfoNCE (default)
+                    def fit(pairs, shuffle=False, seed=11, obj=None, bel=(), neg=(), nul=()):    #   negatives; the trunk's codes are fixed, so nothing can collapse); 'nce' = InfoNCE (default)
                         g9 = torch.Generator().manual_seed(seed)               #   MLP holds 2,200 (first hop 1.00) and its top-1 minus top-2 margin rejects unrecorded subjects
                         TAU9 = float(getattr(cfg, 'inf_belief_tau', 0.3)); NG9 = float(getattr(cfg, 'inf_belief_neg', 0.6))   # 8 Dec kra89 BELIEF TRACES: bel = written
                         bA = torch.tensor([NI[a] for a, b in bel], device=Z.device, dtype=torch.long); bC = torch.tensor([DP[b] for a, b in bel], device=Z.device, dtype=torch.long)   #   composites
                         nA = torch.tensor([NI[a] for a, b in neg], device=Z.device, dtype=torch.long); nC = torch.tensor([DP[b] for a, b in neg], device=Z.device, dtype=torch.long)   #   (hinge to TAU9), neg = retracted (pushed above NG9)
+                        uA = torch.tensor([NI[a] for a in nul], device=Z.device, dtype=torch.long)
                         with torch.random.fork_rng(devices=[]):                # a fixed init without touching the run's own random stream
                             torch.manual_seed(seed); net = torch.nn.Sequential(torch.nn.Linear(D9, HJ), torch.nn.GELU(), torch.nn.Linear(HJ, HJ), torch.nn.GELU(), torch.nn.Linear(HJ, D9)).to(Z.device)
                         A_ = torch.tensor([NI[a] for a, b in pairs], device=Z.device); yb = torch.tensor([DP[b] for a, b in pairs], device=Z.device)
@@ -1203,6 +1204,9 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 if len(nA):                                    # a retracted write: its energy pushed above NG9
                                     kn = torch.randint(0, len(nA), (min(128, len(nA)),), generator=g9).to(Z.device)
                                     l9 = l9 + 0.5 * F.relu(NG9 - (1 - (F.normalize(net(Zd[nA[kn]]), dim=-1) * Zd[DI][nC[kn]]).sum(-1))).mean()
+                                if len(nul):                                   # 8 Dec kra89e: a subject the system holds NOTHING for under this relation (no record,
+                                    ku = torch.randint(0, len(uA), (min(128, len(uA)),), generator=g9).to(Z.device)   #   no belief): its BEST energy over every
+                                    l9 = l9 + 0.5 * F.relu(NG9 - (1 - (F.normalize(net(Zd[uA[ku]]), dim=-1) @ Zd[DI].t()).max(-1).values)).mean()   #   name pushed above NG9
                                 o9.zero_grad(); l9.backward(); o9.step()
                         net.eval(); return net
                     app = lambda O_, v: O_(v)
@@ -1221,11 +1225,16 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             if r3 not in OP and len(rd8) < 5: continue
                             bl = [(A, C) for (r, A, C) in RW8 if r == r3 and A in NI and C in DP and (A, r3) not in rec8]
                             ng = [(A, C) for (r, A, C) in RT8 if r == r3 and A in NI and C in DP and (r, A, C) not in RW8 and (A, r3) not in rec8]
-                            if bl or ng: OP[r3] = fit(rd8, bel=bl, neg=ng); BT8[r3] = (len(bl), len(ng), len(rd8))
+                            nu8 = []
+                            if int(getattr(cfg, 'inf_belief_null_neg', 0)):    # 8 Dec kra89e: the subjects held NOTHING for under r3 as negatives (label-free: only the
+                                tst8 = {l for _, l, _, _ in tg} | {l for _, l, _, _ in tuJ}   #   system's own record and ledger decide it); the evaluation's subjects
+                                hb8 = {A for A, C in bl} | {A for A, C in ng}  #   are left out, so the answer path measures generalisation to unknowns
+                                nu8 = [a for a in sorted(NI) if (a, r3) not in rec8 and a not in hb8 and a not in tst8][:600]
+                            if bl or ng: OP[r3] = fit(rd8, bel=bl, neg=ng, nul=nu8); BT8[r3] = (len(bl), len(ng), len(rd8), len(nu8))
                         model.__dict__['_bt_n'] = BT8
                         print(f"  [BELIEF TRACES | visit {vis + 1}] MODEL CHANGE: the composite relations' own operators refitted on what was READ (energy to 0) plus the write ledger as "
                               f"BELIEFS (energy pulled down only to {float(getattr(cfg, 'inf_belief_tau', 0.3))}) and retracted writes as NEGATIVES (pushed above {float(getattr(cfg, 'inf_belief_neg', 0.6))}) || "
-                              + (" | ".join(f"'{r}': {n[0]} beliefs, {n[1]} negatives, {n[2]} read" for r, n in BT8.items()) or "no beliefs yet"), flush=True)
+                              + (" | ".join(f"'{r}': {n[0]} beliefs, {n[1]} negatives, {n[2]} read" + (f", {n[3]} subjects held nothing for (pushed above {float(getattr(cfg, 'inf_belief_neg', 0.6))})" if n[3] else '') for r, n in BT8.items()) or "no beliefs yet"), flush=True)
                     except Exception as e8: print(f"  [BELIEF TRACES | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 H1R = int(getattr(cfg, 'inf_kmc_rulej_hop1_rec', 0)); REC9 = {(e['A'], str(e['r']).strip()): e['ans'] for e in fsJ}   # 25 Nov kra61
                 def ovr_block(r3, A, bridge, C):                               # kra57-58 EDIT OVERRIDE / ABSTENTION; kra61: an abstaining subject (override None) may take route J's
