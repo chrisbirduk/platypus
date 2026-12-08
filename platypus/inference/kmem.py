@@ -2086,6 +2086,17 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
         if ed is not None: bel.append(float(ed[DP[C]]))
     fly = [x['eb'] for g in ('WRITTEN, right', 'WRITTEN, WRONG', 'HELD BACK, never written', 'RETRACTED') for x in R[g] if x['rec'] is None]
     th_b = float(np.quantile(bel, 0.95)) if len(bel) >= 10 else None; th_f = float(np.quantile(fly, FQ)) if len(fly) >= 10 else None
+    NQ = float(getattr(cfg, 'inf_belief_null_q', 0) or 0); ndesc = ''
+    if NQ > 0 and th_b is not None:                                            # 8 Dec kra89d: the STORED cut must also sit below the operator's response to subjects the system
+        tst = {x['A'] for g in ('HELD BACK, never written', 'NEVER-READ families') for x in R[g]}   #   holds NOTHING for (no record, no belief; the evaluation's own subjects
+        kn = {(A, r3) for (A, r3) in REC} | {(A, r3) for (r3, A, C) in RW}  #   excluded): cut = min(95% of beliefs, the NQ quantile of those subjects' best direct energy)
+        nul = []
+        for r3 in rules:
+            if r3 not in OP: continue
+            for A in [a for a in NI if (a, r3) not in kn and a not in tst][:300]:
+                with torch.no_grad(): nul.append(float((1 - F.normalize(app(OP[r3], Z[NI[A]]), dim=-1) @ Zn.t()).min()))
+        if len(nul) >= 10:
+            th_n = float(np.quantile(nul, NQ)); ndesc = f", capped by the {NQ:.0%} quantile of the best direct energy on {len(nul)} subjects with no record or belief ({th_n:.3f})"; th_b = min(th_b, th_n)
     FP = float(getattr(cfg, 'inf_belief_fly_prec', 0) or 0); cal = []; cdesc = ''
     if FP > 0:                                                                 # 8 Dec kra89b: calibrate the on-the-fly cut on the system's OWN RECORDS - the derivation (bridges
         for (A, r3), C in REC.items():                                         #   only; the composite's own operator, fitted on the record, is not used) run on recorded
@@ -2101,7 +2112,7 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
         cdesc = (f"calibrated on {len(cal)} recorded composite keys: precision >= {FP:.2f} up to derived energy {th_f if th_f is None else round(th_f, 3)} "
                  f"(covers {cov / max(1, len(cal)):.2f} of them; derivation right on all of them {np.mean([o for e_, o in cal]) if cal else float('nan'):.2f})")
     print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] kra89: ON RECORD only from the store's provenance index (the key was READ; {len(REC)} keys) | else PROBABLY in a latent "
-          f"BELIEF band - STORED (consolidated traces, direct energy <= {th_b if th_b is None else round(th_b, 3)}: 95% of {len(bel)} ledger beliefs) or ON THE FLY "
+          f"BELIEF band - STORED (consolidated traces, direct energy <= {th_b if th_b is None else round(th_b, 3)}: 95% of {len(bel)} ledger beliefs{ndesc}) or ON THE FLY "
           + (f"({cdesc})" if FP > 0 else f"(derived energy <= {th_f if th_f is None else round(th_f, 3)}: {FQ:.0%} of the system's own {len(fly)} unrecorded answers)")
           + (f" | provenance index: {nread} composite keys from the text read (not recorded by the reader)" if nread else '') + " | else NO ANSWER", flush=True)
     for g, rows in R.items():

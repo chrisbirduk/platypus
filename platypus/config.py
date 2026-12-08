@@ -659,6 +659,7 @@ class Config:
                                     #     the derivation, run on recorded composite keys (bridges only, the record never used), reproduces the record with this precision
     inf_belief_rec_read=0           #   8 Dec kra89b: the provenance index also covers composites READ in the text of visited domains when the reader did not record them
     inf_belief_read_ex=0            #   8 Dec kra89c: belief traces also refit composites the reader recorded none of, on the composites READ in the text of visited domains
+    inf_belief_null_q=0.0           #   8 Dec kra89d: when > 0 the stored-belief cut is capped at this quantile of the operator's best direct energy on subjects with no record or belief
     inf_kmc_rulej_e2_k=8            #     bridges searched
     inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
                                     #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the

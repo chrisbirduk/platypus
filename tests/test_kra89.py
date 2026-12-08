@@ -121,3 +121,23 @@ def test_kra89c_preset_and_provenance(capsys):
     out = capsys.readouterr().out
     wr = [x for x in out.split('\n') if 'WRITTEN, right n' in x][0]
     assert 'ON RECORD 0.33' in wr and 'PROVENANCE ERROR (unread key on record) 0.00' in wr, wr
+
+
+def test_kra89d_preset_and_null_cap(capsys):
+    d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89d.overrides.json')))
+    d89 = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89c.overrides.json')))
+    diff = {k for k in set(d) | set(d89) if not k.startswith('_') and d.get(k) != d89.get(k)}
+    assert diff == {'inf_belief_null_q'}, diff
+    env = open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89d_pass1.env')).read()
+    assert 'LAB_OVR_FILE=configs/presets/cg27a_kra89d.overrides.json' in env and env.startswith('# Preset: cg27a_kra89d_pass1') and "'" not in env.split('\n')[0]
+    assert float(Config().inf_belief_null_q) == 0.0
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    for i, mid in enumerate(['M%d' % j for j in range(8)]):
+        m.__dict__['_ra_written'][(ph['grand'], mid, 'R0')] = 1
+    for j in range(20):
+        NI['F%d' % j] = len(NI)
+    Z = torch.cat([Z, F.normalize(torch.randn(20, 16), dim=-1)])
+    c = Config(); c.inf_belief_answer = 1; c.inf_belief_null_q = 0.05
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC)
+    out = capsys.readouterr().out
+    assert 'subjects with no record or belief' in out and 'unavailable' not in out, out
