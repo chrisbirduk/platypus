@@ -1330,7 +1330,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ)   #   structure no false memory and never-seen composites 'probably')
                     except Exception as e8: print(f"  [ROUTE J, BELIEF IN THE TRACES | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if int(getattr(cfg, 'inf_belief_answer', 0)):                 # 8 Dec kra89 READOUT: THE SYSTEM ANSWER PATH (provenance index, then latent energy, else none)
-                    try: _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, {(e['A'], str(e['r']).strip()): e['ans'] for e in fsJ})
+                    try:
+                        REC8 = {(e['A'], str(e['r']).strip()): e['ans'] for e in fsJ}; nr8 = 0
+                        if int(getattr(cfg, 'inf_belief_rec_read', 0)):     # 8 Dec kra89b: provenance = the text READ (the reader records no composites locally)
+                            for (d_, s_, k_, a_, c_) in W['planted']:
+                                if k_ in ('grand', 'skip') and int(d_) in seen and (a_, ph[k_]) not in REC8: REC8[(a_, ph[k_])] = c_; nr8 += 1
+                        _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC8, nr8)
                     except Exception as e8: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if HJ and int(getattr(cfg, 'inf_kmc_rulej_cmpobj', 0)):       # 23 Nov kra44 READOUT: the OTHER objective's route J on the same targets (InfoNCE vs
                     try:                                                       #   NON-CONTRASTIVE cosine; local lecun_steps A: non-contrastive objectives as good as InfoNCE)
@@ -2032,7 +2037,7 @@ def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN,
               + (f" | FALSE MEMORY (its wrong answer on record) {np.mean(fm):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
 
 
-def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC):
+def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC, nread=0):
     """8 Dec kra89 READOUT, THE SYSTEM ANSWER PATH (no wording carries belief; the status is where the answer came from and its latent energy):
     ON RECORD  only when the store's PROVENANCE INDEX has the key (A, r3) - the composite was READ; the answer is the recorded one;
     PROBABLY   else, when the lowest-energy answer lies in a BELIEF band of the latent operators: STORED (the composite relation's own operator,
@@ -2075,9 +2080,24 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
         if ed is not None: bel.append(float(ed[DP[C]]))
     fly = [x['eb'] for g in ('WRITTEN, right', 'WRITTEN, WRONG', 'HELD BACK, never written', 'RETRACTED') for x in R[g] if x['rec'] is None]
     th_b = float(np.quantile(bel, 0.95)) if len(bel) >= 10 else None; th_f = float(np.quantile(fly, FQ)) if len(fly) >= 10 else None
+    FP = float(getattr(cfg, 'inf_belief_fly_prec', 0) or 0); cal = []; cdesc = ''
+    if FP > 0:                                                                 # 8 Dec kra89b: calibrate the on-the-fly cut on the system's OWN RECORDS - the derivation (bridges
+        for (A, r3), C in REC.items():                                         #   only; the composite's own operator, fitted on the record, is not used) run on recorded
+            if r3 not in rules or C not in DP: continue                        #   composite keys; the cut is the largest derived energy whose cumulative precision against
+            ed, eb = en(A, r3)                                                 #   the record is >= FP (no cut, so NO ANSWER, when none reaches it)
+            if eb is None: continue
+            i = int(eb.argmin()); cal.append((float(eb[i]), DN[i] == C))
+            if len(cal) >= 600: break
+        cal.sort(); th_f = None; h8 = 0; cov = 0
+        for j, (e_, o_) in enumerate(cal, 1):
+            h8 += o_
+            if j >= 10 and h8 / j >= FP: th_f = e_; cov = j
+        cdesc = (f"calibrated on {len(cal)} recorded composite keys: precision >= {FP:.2f} up to derived energy {th_f if th_f is None else round(th_f, 3)} "
+                 f"(covers {cov / max(1, len(cal)):.2f} of them; derivation right on all of them {np.mean([o for e_, o in cal]) if cal else float('nan'):.2f})")
     print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] kra89: ON RECORD only from the store's provenance index (the key was READ; {len(REC)} keys) | else PROBABLY in a latent "
           f"BELIEF band - STORED (consolidated traces, direct energy <= {th_b if th_b is None else round(th_b, 3)}: 95% of {len(bel)} ledger beliefs) or ON THE FLY "
-          f"(derived energy <= {th_f if th_f is None else round(th_f, 3)}: {FQ:.0%} of the system's own {len(fly)} unrecorded answers) | else NO ANSWER", flush=True)
+          + (f"({cdesc})" if FP > 0 else f"(derived energy <= {th_f if th_f is None else round(th_f, 3)}: {FQ:.0%} of the system's own {len(fly)} unrecorded answers)")
+          + (f" | provenance index: {nread} composite keys from the text read (not recorded by the reader)" if nread else '') + " | else NO ANSWER", flush=True)
     for g, rows in R.items():
         if not rows: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g}: none", flush=True); continue
         st = []

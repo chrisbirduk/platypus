@@ -85,3 +85,20 @@ def test_belief_hinge_fit():
     with torch.no_grad():
         er, eb, en = float(E(A, B).mean()), float(E(bA, bC).mean()), float(E(nA, nC).min())
     assert er < 0.1 and 0.2 < eb < 0.35 and en >= 0.55, (er, eb, en)
+
+
+def test_kra89b_preset_and_answer_fixes(capsys):
+    d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89b.overrides.json')))
+    d89 = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89.overrides.json')))
+    diff = {k for k in set(d) | set(d89) if not k.startswith('_') and d.get(k) != d89.get(k)}
+    assert diff == {'inf_belief_fly_prec', 'inf_belief_rec_read'}, diff
+    env = open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89b_pass1.env')).read()
+    assert 'LAB_OVR_FILE=configs/presets/cg27a_kra89b.overrides.json' in env and env.startswith('# Preset: cg27a_kra89b_pass1') and "'" not in env.split('\n')[0]
+    c = Config(); assert float(c.inf_belief_fly_prec) == 0.0 and int(c.inf_belief_rec_read) == 0
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    c.inf_belief_answer = 1; c.inf_belief_fly_prec = 0.99
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, 4)
+    out = capsys.readouterr().out
+    assert 'calibrated on 10 recorded composite keys' in out and '4 composite keys from the text read' in out and 'unavailable' not in out, out
+    nv = [l for l in out.split('\n') if 'NEVER-READ' in l and ' n ' in l][0]
+    assert 'ON RECORD 0.00' in nv, nv

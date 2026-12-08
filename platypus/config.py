@@ -655,6 +655,9 @@ class Config:
     inf_belief_answer=0             #   8 Dec kra89: readout - the SYSTEM ANSWER PATH: on record only from the store's provenance index (the key was read), else
                                     #     the latent energy decides (stored belief / on-the-fly derivation, each with its own label-free cut), else no answer
     inf_belief_fly_q=0.75           #   8 Dec kra89: on-the-fly cut = this quantile of the derived energies of the system's own unrecorded answers
+    inf_belief_fly_prec=0.0         #   8 Dec kra89b: when > 0 the on-the-fly cut is calibrated on the system's OWN RECORDS instead: the largest derived energy at which
+                                    #     the derivation, run on recorded composite keys (bridges only, the record never used), reproduces the record with this precision
+    inf_belief_rec_read=0           #   8 Dec kra89b: the provenance index also covers composites READ in the text of visited domains when the reader did not record them
     inf_kmc_rulej_e2_k=8            #     bridges searched
     inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
                                     #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the
