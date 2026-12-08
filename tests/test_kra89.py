@@ -102,3 +102,22 @@ def test_kra89b_preset_and_answer_fixes(capsys):
     assert 'calibrated on 10 recorded composite keys' in out and '4 composite keys from the text read' in out and 'unavailable' not in out, out
     nv = [l for l in out.split('\n') if 'NEVER-READ' in l and ' n ' in l][0]
     assert 'ON RECORD 0.00' in nv, nv
+
+
+def test_kra89c_preset_and_provenance(capsys):
+    d = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89c.overrides.json')))
+    d89 = json.load(open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89b.overrides.json')))
+    diff = {k for k in set(d) | set(d89) if not k.startswith('_') and d.get(k) != d89.get(k)}
+    assert diff == {'inf_belief_read_ex'}, diff
+    env = open(os.path.join(HERE, 'configs', 'presets', 'cg27a_kra89c_pass1.env')).read()
+    assert 'LAB_OVR_FILE=configs/presets/cg27a_kra89c.overrides.json' in env and env.startswith('# Preset: cg27a_kra89c_pass1') and "'" not in env.split('\n')[0]
+    assert int(Config().inf_belief_read_ex) == 0
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    # a written key that was also READ in the text is on record but is NOT a provenance error
+    l = [k for k in m.__dict__['_ra_written']][0][1]; par = W['parent']
+    W['planted'].append((0, '', 'grand', l, par[par[l]])); REC[(l, ph['grand'])] = par[par[l]]
+    c = Config(); c.inf_belief_answer = 1
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC)
+    out = capsys.readouterr().out
+    wr = [x for x in out.split('\n') if 'WRITTEN, right n' in x][0]
+    assert 'ON RECORD 0.33' in wr and 'PROVENANCE ERROR (unread key on record) 0.00' in wr, wr

@@ -1213,14 +1213,19 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         RW8 = model.__dict__.get('_ra_written') or {}; RT8 = model.__dict__.get('_rj_retr') or {}   #   the composite relation's own operator is refitted on what was
                         rec8 = {(e['A'], str(e['r']).strip()) for e in fsJ}; BT8 = {}   #   READ plus every write in the ledger as a BELIEF (hinge to tau) and every retracted write
                         for r3 in rules:                                       #   as a negative; the written composites themselves are never recorded facts
-                            if r3 not in OP: continue
+                            rd8 = list(rel9.get(r3, []))
+                            if int(getattr(cfg, 'inf_belief_read_ex', 0)):     # 8 Dec kra89c: the composites READ in the text of visited domains are what was read when
+                                kq8 = [k for k, v in ph.items() if v == r3]; hv8 = {a for a, b in rd8}   #   the reader recorded none under r3 (kra89b local: no operator, so
+                                rd8 += [(a_, b_) for (d_, s_, k_, a_, b_) in W['planted'] if k_ in kq8 and int(d_) in seen and a_ in NI and b_ in DP and a_ not in hv8]   #   no beliefs)
+                                rec8 |= {(a, r3) for a, b in rd8}
+                            if r3 not in OP and len(rd8) < 5: continue
                             bl = [(A, C) for (r, A, C) in RW8 if r == r3 and A in NI and C in DP and (A, r3) not in rec8]
                             ng = [(A, C) for (r, A, C) in RT8 if r == r3 and A in NI and C in DP and (r, A, C) not in RW8 and (A, r3) not in rec8]
-                            if bl or ng: OP[r3] = fit(rel9[r3], bel=bl, neg=ng); BT8[r3] = (len(bl), len(ng))
+                            if bl or ng: OP[r3] = fit(rd8, bel=bl, neg=ng); BT8[r3] = (len(bl), len(ng), len(rd8))
                         model.__dict__['_bt_n'] = BT8
                         print(f"  [BELIEF TRACES | visit {vis + 1}] MODEL CHANGE: the composite relations' own operators refitted on what was READ (energy to 0) plus the write ledger as "
                               f"BELIEFS (energy pulled down only to {float(getattr(cfg, 'inf_belief_tau', 0.3))}) and retracted writes as NEGATIVES (pushed above {float(getattr(cfg, 'inf_belief_neg', 0.6))}) || "
-                              + (" | ".join(f"'{r}': {n[0]} beliefs, {n[1]} negatives, {len(rel9[r])} read" for r, n in BT8.items()) or "no beliefs yet"), flush=True)
+                              + (" | ".join(f"'{r}': {n[0]} beliefs, {n[1]} negatives, {n[2]} read" for r, n in BT8.items()) or "no beliefs yet"), flush=True)
                     except Exception as e8: print(f"  [BELIEF TRACES | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 H1R = int(getattr(cfg, 'inf_kmc_rulej_hop1_rec', 0)); REC9 = {(e['A'], str(e['r']).strip()): e['ans'] for e in fsJ}   # 25 Nov kra61
                 def ovr_block(r3, A, bridge, C):                               # kra57-58 EDIT OVERRIDE / ABSTENTION; kra61: an abstaining subject (override None) may take route J's
@@ -2064,6 +2069,7 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
          'WRITTEN, right': [k for k in wr if tru(k[1], k[0], k[2]) is True], 'WRITTEN, WRONG': [k for k in wr if tru(k[1], k[0], k[2]) is False],
          'HELD BACK, never written': [(r3, l, C) for (d, l, r3, C) in tg if (r3, l) not in wk][:300], 'RETRACTED': list(RT)[:300],
          'NEVER-READ families': [(r3, l, C) for (d, l, r3, C) in tuJ][:200]}
+    PL8 = {(a_, ph[k_]) for (d_, s_, k_, a_, b_) in W['planted'] if k_ in ('grand', 'skip') and int(d_) in seen}
     R = {}
     for g, L in G.items():
         rows = []
@@ -2111,7 +2117,7 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
             mk = [k in keys for k, a in st]
             return f"{np.mean(mk):.2f}" + (f" (right {np.mean([o for o, k_ in zip(ok, mk) if k_]):.2f})" if any(mk) and g != 'NEVER-READ families' else '')
         fm = np.mean([k == 'R' and tru(x['A'], x['r3'], a) is False for (k, a), x in zip(st, rows)])
-        pe = np.mean([k == 'R' for k, a in st]) if g != 'READ (planted composites)' else None
+        pe = np.mean([k == 'R' and (x['A'], x['r3']) not in PL8 for (k, a), x in zip(st, rows)]) if g != 'READ (planted composites)' else None   # kra89c: unread = not in the text read
         print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g} n {len(rows)}: ON RECORD {fr('R')} | PROBABLY {fr('SF')} [stored {fr('S')}, on the fly {fr('F')}] | "
               f"NO ANSWER {fr('N')}" + (f" | PROVENANCE ERROR (unread key on record) {pe:.2f}" if pe is not None else '')
               + (f" | FALSE MEMORY {fm:.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
