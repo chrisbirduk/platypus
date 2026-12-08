@@ -1182,8 +1182,11 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                 if HJ:                                                         # 19 Nov kra7: a JEPA-style PREDICTOR per relation (MLP, InfoNCE over the recorded names' codes,
                     Zd = Z.detach()                                            #   temperature 0.05) - the linear operator holds about D facts; the synthetic world showed the
                     OBJ = str(getattr(cfg, 'inf_kmc_rulej_obj', 'nce'))       # 23 Nov kra44: 'cos' = NON-CONTRASTIVE predictor (1 - cosine to the answer's code, no
-                    def fit(pairs, shuffle=False, seed=11, obj=None):                    #   negatives; the trunk's codes are fixed, so nothing can collapse); 'nce' = InfoNCE (default)
+                    def fit(pairs, shuffle=False, seed=11, obj=None, bel=(), neg=()):    #   negatives; the trunk's codes are fixed, so nothing can collapse); 'nce' = InfoNCE (default)
                         g9 = torch.Generator().manual_seed(seed)               #   MLP holds 2,200 (first hop 1.00) and its top-1 minus top-2 margin rejects unrecorded subjects
+                        TAU9 = float(getattr(cfg, 'inf_belief_tau', 0.3)); NG9 = float(getattr(cfg, 'inf_belief_neg', 0.6))   # 8 Dec kra89 BELIEF TRACES: bel = written
+                        bA = torch.tensor([NI[a] for a, b in bel], device=Z.device, dtype=torch.long); bC = torch.tensor([DP[b] for a, b in bel], device=Z.device, dtype=torch.long)   #   composites
+                        nA = torch.tensor([NI[a] for a, b in neg], device=Z.device, dtype=torch.long); nC = torch.tensor([DP[b] for a, b in neg], device=Z.device, dtype=torch.long)   #   (hinge to TAU9), neg = retracted (pushed above NG9)
                         with torch.random.fork_rng(devices=[]):                # a fixed init without touching the run's own random stream
                             torch.manual_seed(seed); net = torch.nn.Sequential(torch.nn.Linear(D9, HJ), torch.nn.GELU(), torch.nn.Linear(HJ, HJ), torch.nn.GELU(), torch.nn.Linear(HJ, D9)).to(Z.device)
                         A_ = torch.tensor([NI[a] for a, b in pairs], device=Z.device); yb = torch.tensor([DP[b] for a, b in pairs], device=Z.device)
@@ -1194,11 +1197,31 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 k9 = torch.randint(0, len(A_), (min(256, len(A_)),), generator=g9).to(Z.device)
                                 if (obj or OBJ) == 'cos': l9 = (1 - (F.normalize(net(Zd[A_[k9]]), dim=-1) * Zd[DI][yb[k9]]).sum(-1)).mean()
                                 else: l9 = F.cross_entropy(F.normalize(net(Zd[A_[k9]]), dim=-1) @ Zd[DI].t() / 0.05, yb[k9])
+                                if len(bA):                                    # a belief: its energy pulled down to TAU9, never below (a read fact's energy is about 0)
+                                    kb = torch.randint(0, len(bA), (min(128, len(bA)),), generator=g9).to(Z.device)
+                                    l9 = l9 + F.relu((1 - (F.normalize(net(Zd[bA[kb]]), dim=-1) * Zd[DI][bC[kb]]).sum(-1)) - TAU9).mean()
+                                if len(nA):                                    # a retracted write: its energy pushed above NG9
+                                    kn = torch.randint(0, len(nA), (min(128, len(nA)),), generator=g9).to(Z.device)
+                                    l9 = l9 + 0.5 * F.relu(NG9 - (1 - (F.normalize(net(Zd[nA[kn]]), dim=-1) * Zd[DI][nC[kn]]).sum(-1))).mean()
                                 o9.zero_grad(); l9.backward(); o9.step()
                         net.eval(); return net
                     app = lambda O_, v: O_(v)
                 else: app = lambda O_, v: v @ O_
                 OP = {r: fit(p) for r, p in rel9.items() if len(p) >= 5}; ON = {r: fit(p, True) for r, p in rel9.items() if len(p) >= 5}
+                if HJ and int(getattr(cfg, 'inf_belief_traces', 0)):           # 8 Dec kra89 MODEL CHANGE, BELIEF TRACES (offline litests/belief_life.py, 10 sleeps: beliefs kept
+                    try:                                                       #   0.67-0.70 vs 0.37-0.48 unconsolidated, FALSE MEMORY 0.00 vs 0.79-0.89 consolidated as facts):
+                        RW8 = model.__dict__.get('_ra_written') or {}; RT8 = model.__dict__.get('_rj_retr') or {}   #   the composite relation's own operator is refitted on what was
+                        rec8 = {(e['A'], str(e['r']).strip()) for e in fsJ}; BT8 = {}   #   READ plus every write in the ledger as a BELIEF (hinge to tau) and every retracted write
+                        for r3 in rules:                                       #   as a negative; the written composites themselves are never recorded facts
+                            if r3 not in OP: continue
+                            bl = [(A, C) for (r, A, C) in RW8 if r == r3 and A in NI and C in DP and (A, r3) not in rec8]
+                            ng = [(A, C) for (r, A, C) in RT8 if r == r3 and A in NI and C in DP and (r, A, C) not in RW8 and (A, r3) not in rec8]
+                            if bl or ng: OP[r3] = fit(rel9[r3], bel=bl, neg=ng); BT8[r3] = (len(bl), len(ng))
+                        model.__dict__['_bt_n'] = BT8
+                        print(f"  [BELIEF TRACES | visit {vis + 1}] MODEL CHANGE: the composite relations' own operators refitted on what was READ (energy to 0) plus the write ledger as "
+                              f"BELIEFS (energy pulled down only to {float(getattr(cfg, 'inf_belief_tau', 0.3))}) and retracted writes as NEGATIVES (pushed above {float(getattr(cfg, 'inf_belief_neg', 0.6))}) || "
+                              + (" | ".join(f"'{r}': {n[0]} beliefs, {n[1]} negatives, {len(rel9[r])} read" for r, n in BT8.items()) or "no beliefs yet"), flush=True)
+                    except Exception as e8: print(f"  [BELIEF TRACES | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 H1R = int(getattr(cfg, 'inf_kmc_rulej_hop1_rec', 0)); REC9 = {(e['A'], str(e['r']).strip()): e['ans'] for e in fsJ}   # 25 Nov kra61
                 def ovr_block(r3, A, bridge, C):                               # kra57-58 EDIT OVERRIDE / ABSTENTION; kra61: an abstaining subject (override None) may take route J's
                     ov = (model.__dict__.get('_jw_override') or {}).get((r3, A), C)   #   composite when its bridge is the edited premise the JEPA memory READ (the reader's record
@@ -1306,6 +1329,9 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                     try:                                                       #   energy as belief - read facts low, derived middle, contradicted high; with the rule's
                         _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ)   #   structure no false memory and never-seen composites 'probably')
                     except Exception as e8: print(f"  [ROUTE J, BELIEF IN THE TRACES | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
+                if int(getattr(cfg, 'inf_belief_answer', 0)):                 # 8 Dec kra89 READOUT: THE SYSTEM ANSWER PATH (provenance index, then latent energy, else none)
+                    try: _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, {(e['A'], str(e['r']).strip()): e['ans'] for e in fsJ})
+                    except Exception as e8: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if HJ and int(getattr(cfg, 'inf_kmc_rulej_cmpobj', 0)):       # 23 Nov kra44 READOUT: the OTHER objective's route J on the same targets (InfoNCE vs
                     try:                                                       #   NON-CONTRASTIVE cosine; local lecun_steps A: non-contrastive objectives as good as InfoNCE)
                         ob2 = 'nce' if OBJ == 'cos' else 'cos'; OP2 = {r: fit(p, obj=ob2) for r, p in rel9.items() if len(p) >= 5}; o2 = {'b': [], 'c': [], 'pure': [], 'mr': [], 'mw': []}
@@ -1971,10 +1997,11 @@ def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN,
         rows = []
         for (r3, A, C) in L:
             ed, eb = en(A, r3)
-            if eb is None or C not in DP: continue
-            i = int(eb.argmin()); ci = DP[C]
-            rows.append(dict(r3=r3, A=A, C=C, edc=float(ed[ci]) if ed is not None else None, ebc=float(eb[ci]), pick=DN[i], eb=float(eb[i]),
-                             edb=float(ed[i]) if ed is not None else None))
+            if eb is None: continue
+            if C not in DP and g != 'NEVER-READ families': continue            # 8 Dec kra89: never-read answers are not recorded names - kept (its OWN answer's energies)
+            i = int(eb.argmin()); ci = DP.get(C)
+            rows.append(dict(r3=r3, A=A, C=C, edc=(float(ed[ci]) if ed is not None and ci is not None else None), ebc=(float(eb[ci]) if ci is not None else float(eb[i])),
+                             pick=DN[i], eb=float(eb[i]), edb=float(ed[i]) if ed is not None else None))
         R[g] = rows
     rd = [x['edc'] for x in R['READ (planted composites)'] if x['edc'] is not None]
     wt = [x['ebc'] for g in ('WRITTEN, right', 'WRITTEN, WRONG') for x in R[g]]
@@ -2003,3 +2030,68 @@ def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN,
               + (f", the TRUE answer first {np.mean(tf):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else '')
               + f" | ON RECORD {fr(rec)} | PROBABLY {fr(pr)} | NO ANSWER {1 - np.mean(rec) - np.mean(pr):.2f}"
               + (f" | FALSE MEMORY (its wrong answer on record) {np.mean(fm):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
+
+
+def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC):
+    """8 Dec kra89 READOUT, THE SYSTEM ANSWER PATH (no wording carries belief; the status is where the answer came from and its latent energy):
+    ON RECORD  only when the store's PROVENANCE INDEX has the key (A, r3) - the composite was READ; the answer is the recorded one;
+    PROBABLY   else, when the lowest-energy answer lies in a BELIEF band of the latent operators: STORED (the composite relation's own operator,
+               where belief traces are consolidated, direct energy <= the 95th percentile of the write ledger's own beliefs) or ON THE FLY
+               (the rule through K latent bridges, derived energy <= the inf_belief_fly_q quantile of the system's own unrecorded answers);
+    NO ANSWER  otherwise. All cuts label-free. False memory = a wrong answer said ON RECORD; provenance error = an unread key said ON RECORD."""
+    Zn = F.normalize(Z[DI], dim=-1); KB = int(getattr(cfg, 'inf_kmc_rulej_e2_k', 8) or 8); FQ = float(getattr(cfg, 'inf_belief_fly_q', 0.75))
+    MV = W.get('moves') or {}; PM = {ph['grand']: W.get('parent', {}), ph['skip']: W.get('mgr', {})}
+    def tru(A, r3, C):
+        mv = MV.get(A)
+        if mv and mv['d2'] in seen: return C == mv['C_new']
+        m8 = PM.get(r3); return (C == m8.get(m8.get(A))) if m8 is not None and A in m8 else None
+    def en(A, r3):
+        if not (A in NI and r3 in rules and rules[r3][0] in OP and rules[r3][1] in OP): return None, None
+        r1, r2 = rules[r3]
+        with torch.no_grad():
+            ed = (1 - F.normalize(app(OP[r3], Z[NI[A]]), dim=-1) @ Zn.t()) if r3 in OP else None
+            e1 = 1 - F.normalize(app(OP[r1], Z[NI[A]]), dim=-1) @ Zn.t(); best = torch.full((len(DN),), 9.0, device=Z.device)
+            for bi in torch.topk(-e1, min(KB, len(DN))).indices.tolist(): best = torch.minimum(best, e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t())
+        return ed, best
+    RW = model.__dict__.get('_ra_written') or {}; RT = {k: v for k, v in (model.__dict__.get('_rj_retr') or {}).items() if k not in RW}
+    wk = {(r3, A) for (r3, A, C) in RW}; wr = list(RW)[:400]
+    G = {'READ (planted composites)': [(ph[k], l, C) for (d, s, k, l, C) in W['planted'] if k in ('grand', 'skip') and int(d) in seen][:300],
+         'WRITTEN, right': [k for k in wr if tru(k[1], k[0], k[2]) is True], 'WRITTEN, WRONG': [k for k in wr if tru(k[1], k[0], k[2]) is False],
+         'HELD BACK, never written': [(r3, l, C) for (d, l, r3, C) in tg if (r3, l) not in wk][:300], 'RETRACTED': list(RT)[:300],
+         'NEVER-READ families': [(r3, l, C) for (d, l, r3, C) in tuJ][:200]}
+    R = {}
+    for g, L in G.items():
+        rows = []
+        for (r3, A, C) in L:
+            ed, eb = en(A, r3)
+            if eb is None: continue
+            e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin())
+            rows.append(dict(r3=r3, A=A, C=C, rec=REC.get((A, r3)), pick=DN[i], ed=(float(ed[i]) if ed is not None else 9.0), eb=float(eb[i])))
+        R[g] = rows
+    bel = []                                                                   # the STORED band: the direct energies of the write ledger's own beliefs at their answers
+    for (r3, A, C) in list(RW)[:600]:
+        if (A, r3) in REC or C not in DP: continue
+        ed, eb = en(A, r3)
+        if ed is not None: bel.append(float(ed[DP[C]]))
+    fly = [x['eb'] for g in ('WRITTEN, right', 'WRITTEN, WRONG', 'HELD BACK, never written', 'RETRACTED') for x in R[g] if x['rec'] is None]
+    th_b = float(np.quantile(bel, 0.95)) if len(bel) >= 10 else None; th_f = float(np.quantile(fly, FQ)) if len(fly) >= 10 else None
+    print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] kra89: ON RECORD only from the store's provenance index (the key was READ; {len(REC)} keys) | else PROBABLY in a latent "
+          f"BELIEF band - STORED (consolidated traces, direct energy <= {th_b if th_b is None else round(th_b, 3)}: 95% of {len(bel)} ledger beliefs) or ON THE FLY "
+          f"(derived energy <= {th_f if th_f is None else round(th_f, 3)}: {FQ:.0%} of the system's own {len(fly)} unrecorded answers) | else NO ANSWER", flush=True)
+    for g, rows in R.items():
+        if not rows: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g}: none", flush=True); continue
+        st = []
+        for x in rows:
+            if x['rec'] is not None: st.append(('R', x['rec']))
+            elif th_b is not None and x['ed'] <= th_b: st.append(('S', x['pick']))
+            elif th_f is not None and x['eb'] <= th_f: st.append(('F', x['pick']))
+            else: st.append(('N', None))
+        ok = [a is not None and (a == x['C'] if g in ('READ (planted composites)', 'HELD BACK, never written') else bool(tru(x['A'], x['r3'], a))) for (k, a), x in zip(st, rows)]
+        def fr(keys):
+            mk = [k in keys for k, a in st]
+            return f"{np.mean(mk):.2f}" + (f" (right {np.mean([o for o, k_ in zip(ok, mk) if k_]):.2f})" if any(mk) and g != 'NEVER-READ families' else '')
+        fm = np.mean([k == 'R' and tru(x['A'], x['r3'], a) is False for (k, a), x in zip(st, rows)])
+        pe = np.mean([k == 'R' for k, a in st]) if g != 'READ (planted composites)' else None
+        print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g} n {len(rows)}: ON RECORD {fr('R')} | PROBABLY {fr('SF')} [stored {fr('S')}, on the fly {fr('F')}] | "
+              f"NO ANSWER {fr('N')}" + (f" | PROVENANCE ERROR (unread key on record) {pe:.2f}" if pe is not None else '')
+              + (f" | FALSE MEMORY {fm:.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)

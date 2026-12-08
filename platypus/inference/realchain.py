@@ -95,7 +95,7 @@ def rchain_rows(cfg, vis, sl):
             P.extend([(f"{h} > ".encode('latin-1', 'replace'), (t + '.').encode('latin-1', 'replace'), sl)] * int(getattr(cfg, 'inf_rchain_arrowprem', 0)))   # 22 Nov arrow premise frame
             for pw in [x for x in _PARAW if x != _crel(cfg).strip()][:int(getattr(cfg, 'inf_rchain_paraw', 0))]:   # 22 Nov kra38 PARAPHRASED CONTAINMENT WORDINGS
                 P.append((f"{h} {pw} ".encode('latin-1', 'replace'), (t + '.').encode('latin-1', 'replace'), sl))   #   (the rule world's premw: 1 wording 0.15-0.19, 4 -> 0.55-0.67)
-    for A_, (B_, C_, v_) in (_RC.get('selfw') or {}).items():                  # 24 Nov kra48 SELF-WRITTEN CHAINS: the trunk's own GATED step-by-step conclusions on
+    for A_, (B_, C_, v_) in ({} if int(getattr(cfg, 'inf_belief_notrunk', 0)) else (_RC.get('selfw') or {})).items():   # 24 Nov kra48 SELF-WRITTEN CHAINS (8 Dec kra89: not taught under inf_belief_notrunk): the trunk's own GATED step-by-step conclusions on
         C.append((f"{A_} {_crel(cfg)} ".encode('latin-1', 'replace'), f"{B_} > {C_}.".encode('latin-1', 'replace'), sl))   #   untaught chains, taught as chains
     for (A_, w1, B_, w2, C_) in trn:                                           # 22 Nov kra32 visits 4-5: with the chain asked as 'A in ' - the SAME prompt as a first premise
         r1 = _crel(cfg)                                                        #   worded 'in' - test heads answer their premise ('A in B.', format 0.20) and never chain;
@@ -262,4 +262,4 @@ def _selfwrite(model, cfg, vis, sl):
     gl = [bool((PRD9.get((c[0], y)) or set()) & GC9) for c, b, y in nw if PRD9.get((c[0], y)) or (c[0], y) in PRD9]
     print(f"  [REAL-TEXT SELF-WRITTEN CHAINS | visit {vis + 1}] MODEL CHANGE: gated step-by-step answers on {len(pool)} untaught chains (no test head or bridge) -> NEW {len(nw)} ({sc(nw)}; "
           f"gold-labelled {len(gl)}: true {np.mean(gl) if gl else float('nan'):.2f}) | earlier ones re-derived: KEPT {len(kp)}, RETRACTED {len(rt)} "
-          f"(were as recorded {np.mean([w[1] == c[4] for c, w in rt]) if rt else float('nan'):.2f}) | {len(SW)} self-written chains taught", flush=True)
+          f"(were as recorded {np.mean([w[1] == c[4] for c, w in rt]) if rt else float('nan'):.2f}) | {len(SW)} self-written chains {'kept as beliefs, NOT taught to the trunk' if int(getattr(cfg, 'inf_belief_notrunk', 0)) else 'taught'}", flush=True)

@@ -7407,3 +7407,32 @@ belief only; route J's and the step-by-step writes and real-text inferences are 
 - Route J's stale held-back answers remain: combined held back right 0.64 (route J 0.15 answered, all wrong; the step by step first 1.00).
 - kra88 adds inf_kmc_rulej_stepwins 1: a route J write is retracted where the trunk's gated step by step answers otherwise. kra88 keeps belief out of the
   wording (the author's direction): real-text inferences are not taught; kra87's figures are the bar the latent route has to meet.
+
+### kra88 on the GPU, visits 3-5 (same Pile text as kra87)
+
+- Real-text inferences not taught: held-back recall 0.25-0.28, so kra87's frame suppression came from the push-down rows.
+- The step gate stays open; combined held-back right 1.00 at visit 5. Step-wins never fired (no disagreement left to resolve).
+- Belief in the traces: derived energy separates right answers from never-read families, AUC 0.98; keeping the 75% lowest gives 0.99 right
+  with never-read answered 0.03-0.04. Derived energy separates written right from wrong at AUC 0.80 / 0.72. Direct energy cannot tell read
+  from derived (AUC 0.56), as the offline typed-composition test predicted: 'on record' has to come from the store.
+- BPC visits 4 / 5: 1.623 / 1.542 (kra87: 1.625 / 1.545). Local safety run (seed 5, 3 visits): identical to kra86 (final BPC 2.593 vs 2.594).
+
+### Ablations and the JEPA trunk, second seeds (8 December 2026, local)
+
+- No borrow, seed 6 (against kra86 seed 6): confidence AUC 0.88 vs 0.87 - seed 5's drop (0.88 -> 0.77) does not replicate; BPC +0.013 and
+  consolidation -0.03, both inside seed noise. Borrow is harmless but not load-bearing.
+- Next-unit latent prediction on a small byte GRU (litests/jepa_trunk.py, word-free units cut at bigram surprise), seed 1: held-out BPC 2.257 vs
+  2.277 (seed 0: 2.276 vs 2.284) - the small BPC gain replicates; the memorisation gain does not (taught wording 0.59 vs 0.69; seed 0 0.75 vs 0.70);
+  two-hop composites stay at chance on both seeds. Cost 1.3x per step.
+
+### kra89 prepared (8 Dec; branch kra89)
+
+Belief carried in the latent traces, not the trunk and not the wording:
+- inf_belief_notrunk 1 (MODEL CHANGE): route J / step / JEPA writes and the real-text self-written chains are not taught to the trunk.
+- inf_belief_traces 1 (MODEL CHANGE): the composite relations' own operators are refitted each sleep on what was read plus the write ledger as
+  beliefs (hinge: energy pulled down only to tau 0.3) and retracted writes as negatives (pushed above 0.6).
+- inf_belief_answer 1 (readout [SYSTEM ANSWER PATH]): ON RECORD only from the store's provenance index; else PROBABLY when the answer lies in a
+  latent belief band - stored traces by direct energy (95% of the ledger's own beliefs) or on-the-fly derivations by derived energy (75% of the
+  system's own unrecorded answers); else no answer. All cuts label-free.
+- The kra88 belief readout now covers never-read families (their answers are not recorded names; the energies of the model's own answer are used).
+- Code anchoring (inf_kmc_rulej_zema 0.8) was already on since kra54.

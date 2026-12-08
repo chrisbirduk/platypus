@@ -646,6 +646,15 @@ class Config:
     inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
     inf_kmc_rulej_e2=0              #   6 Dec kra82: readout - latent search by energy over route J's operators (min over the K most likely bridges), energy abstention
     inf_kmc_rulej_belief=0          #   7 Dec kra88: readout - belief in the latent traces (direct energy = what was read, derived = the rule; on record / probably / no answer)
+    inf_belief_traces=0             #   8 Dec kra89 (MODEL CHANGE when 1): route J / step / JEPA writes consolidated as BELIEF TRACES in the composite relation's own
+                                    #     operator - a hinge pulls each written composite's direct energy down only to inf_belief_tau (never to a read fact's level);
+                                    #     retracted writes are negatives (energy pushed above inf_belief_neg); replayed every sleep from the write ledger
+    inf_belief_tau=0.3              #   8 Dec kra89: the energy a belief trace is pulled down to (read facts: about 0 under the 'cos' objective)
+    inf_belief_neg=0.6              #   8 Dec kra89: the energy a retracted write is pushed above
+    inf_belief_notrunk=0            #   8 Dec kra89 (MODEL CHANGE when 1): written composites are NOT taught to the trunk (all kept with the held-back control); the trunk learns only what was read
+    inf_belief_answer=0             #   8 Dec kra89: readout - the SYSTEM ANSWER PATH: on record only from the store's provenance index (the key was read), else
+                                    #     the latent energy decides (stored belief / on-the-fly derivation, each with its own label-free cut), else no answer
+    inf_belief_fly_q=0.75           #   8 Dec kra89: on-the-fly cut = this quantile of the derived energies of the system's own unrecorded answers
     inf_kmc_rulej_e2_k=8            #     bridges searched
     inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
                                     #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the
