@@ -99,13 +99,6 @@ class Config:
     polar_diag=False                # print, once per domain, whether token angles separate old from new content (no training effect)
     data_free=False                 # NO stored samples: sensitivity from each domain's last live batches, orthogonal
     cov_every=10; cov_tokens=512    # data-free covariance sampling: every N steps, token subsample size
-    topic_k=16; topic_h=1024; topic_window=128
-    topic_center='running'          # profiles centred on a running mean: 'running' (centroids stored centred: drift as the mean
-    topic_cover=0.05                # head-coverage: a topic 'knows' a domain if it got >= this share of its training contexts
-    topic_temp=0.03                 # softness of topic assignment (centred cosine / temp)
-    topic_new=0.2                   # a context is 'unmatched' when its best centred cosine is below this
-    topic_jump=0.05; topic_gap=50   # open a topic when the unmatched share jumps this far above its long-term level
-    topic_lr=0.2; topic_mature=300.0
     reserve_mult=0                  # 0 = off (growth as before); 16 = x16 state and MLP units allocated at init
     init_state_mult=2.0             # initially active state units = d_state * this (2.0 ~ first-domain width of the growth runs)
     init_mlp_mult=1.0               # initially active MLP units = 2*d_model * this
@@ -214,7 +207,6 @@ class Config:
                                     #   AND its BPC is within infer_delta_rep of its reference, else a NEW slot (cg8: the representation jump flagged every
                                     #   revisit, the loss jump only half; the loss jump flagged every new domain)
     infer_margin=0.6
-    infer_delta_rep=0.6
     infer_drift_fix=0               # cg20x ROUTING FIX: slot gaps corrected for trunk drift, measured on each slot's own dream-bank rows (see route_fix)
     infer_proto_gap=0.0             # cg14d: >0 = with the gap rule, a clear prototype overrides only if ITS slot's BPC is within this many bits of that slot's
                                     #   own reference. All 4 overrides so far: correct ones (Gutenberg) +0.013 / +0.088 / +0.102, the wrong one (cg14 visit 14:
@@ -226,23 +218,7 @@ class Config:
     ctx_carry=False                 # CONTINUOUS CONTEXT: every batch row is a lane that reads its part of the shard in order, and each block's delta-rule
     ctx_lanes=False                 #   control: the same lanes (consecutive segments) without carrying the memory
     ctx_bptt=1                      # WRITE-PATH TRAINING ON REAL TEXT (with ctx_carry): every training row is K = ctx_bptt CONSECUTIVE segments of its lane
-    ctx_bptt_from=1                 #   CURRICULUM (short first - essential in the passkey test): visits 1..ctx_bptt_from train single segments, later
-    oracle_batches=64
-    oracle_lams=(1e-2,1e-1,1.0,10.0)
-    oracle_scales=(0.25,0.5,1.0)        #   S* also scaled by each of these (the trunk was trained reading memories of the delta rule's own scale)
-    oracle_gd_lr=0.01
-    oracle_persist=True             #   also the PERSISTENT-READ oracle: S* read at EVERY position (out += scale S* k~, no decay) instead of as the window's
-    oracle_pscales=(0.1,0.25,0.5,1.0)   #   initial state (which the short-horizon decay gates fade within the window); oracle_gd optimises it too
-    oracle_adapter=()               #   ranks of a LOW-RANK ADAPTER ORACLE: per domain, x += B (A hn) beside every block's MLP (A random, B zero, as LoRA),
-    oracle_ad_steps=300
-    oracle_ad_lr=0.003
     real_w_pass=()                  # REAL-TEXT LOSS WEIGHT PER PASS, e.g. (1.0, 0.0): in pass 2 the weights get NO gradient from the real text's labels (the
-    mk_dream=0                      # MEMORY-KEYED DREAMS (context distillation from episodic memory): every mk_every steps the delta-rule memories at the end
-    mk_every=4
-    mk_rows=8
-    mk_pool=128
-    mk_w=1.0
-    mk_teacher='mem'                #   'mem' = teacher reads with the snapshot memory; 'none' = control (teacher without memory: self-distillation)
     recon_w=0.0                     # REPLAY TRAINING (memory as a CONDUIT): with real-text gradient on, recon_rows windows per step are encoded into their
     recon_rows=8                    #   end-of-window delta-rule memory (differentiable) and the model is trained to REGENERATE each window starting from its
     recon_mark=False                # REPLAY TRAINING v2 (harness encoder/decoder): each of recon_rows random cd_seg-byte SEGMENTS is encoded into its
@@ -304,8 +280,6 @@ class Config:
     cd_floor_every=4                #   at weight 0: only every this-many-th conduit call generates (to keep measuring), the others skip
     cd_buf=0.0                      # v9f REPLAY BUFFER: share of each pass-2 conduit step's windows taken (at random) from a short-lived buffer
     cd_buf_visits=2                 #   of OTHER domains' verified replay windows, kept for this many later visits
-    cd_buf_per_step=1               #   windows stored per conduit step
-    cd_buf_cap=400                  #   max windows kept per domain visit
     cd_buf_detach=False             # v9g: buffered windows read with their domain's head + private units DETACHED (they train the shared trunk only)
     cd_graph=False                  # SPEED: conduit replay generation recorded as CUDA GRAPHS (one per byte position and batch size; replayed with one
                                     #   launch instead of hundreds). The SAME model forward as the eager path (same kernels for the same batch size);
@@ -370,48 +344,16 @@ class Config:
     cd_fixed=False                  # conduit teacher FIXED for the whole no-real-text phase: the weights at its first conduit step (= end of the last
                                     #   real-text pass; the harness 'hippocampus'), instead of each visit's start (whose replay skill erodes)
     recon_diag=False                # at the run end: REPLAY FIDELITY per domain - held-out BPC of a window read starting from ITS OWN snapshot vs from none
-    mk_gen='mem'                    #   'mem' = dreams generated starting from the snapshot memory; 'none' = from an empty memory (pure self-dreams control)
     ctx_jump=0                      #   >0: every ctx_jump segments all lanes jump to fresh random places (memory reset): episodes of ctx_jump segments,
     ctx_jump_keep=False             #   True: the memory is NOT reset at a jump - each episode starts from the memory of another document of the same
     slot_mem=False                  # MEDIUM-TIMESCALE MEMORY PER SLOT: every slot d keeps a persistent delta-rule state S_d per block; its real rows start
     slot_mem_gamma=0.98
     dream_pair_full=False           # WRITE-PATH TRAINING (with dream_pair > 0 for the 2 x length bank): every dream row is a WHOLE 2 x seq_len dream
-    slot_mem_reenc=0                # >0: at every visit end each other slot's memory is RE-ENCODED with the current weights: S_d = mean segment-end
     dream_pair=0.0                  # PAIRED-DREAM EPISODES (learning to use carried memory): the bank holds 2 x seq_len dreams with stored targets from the
     eval_ctx=0                      # evaluation windows of (1 + eval_ctx) x seq_len bytes, scored on the last seq_len bytes only (long-context reading)
     guard=False                     # EARLY DRIFT GUARD (needs bank_hold >= guard_rows): in the first guard_span of a visit, every guard_every (fractions of
-    guard_rows=32                   #   the visit) the KL(stored targets || current) of each old domain is measured on guard_rows held-out bank rows (never
-    guard_span=0.4                  #   trained on: an unbiased sensor). An old domain is flagged when its KL exceeds max(guard_ratio x its visit-start KL,
-    guard_every=0.025               #   visit-start KL + guard_min); for guard_dur of the visit after a flag it gets guard_boost x its dream-row share
-    guard_ratio=2.0                 #   (the other domains give up rows: same dream cost) and its Fisher factors count guard_kf x in the Kalman whitening
-    guard_min=0.02                  #   (stronger protection of its directions; the whitening is rebuilt when the flagged set changes)
-    guard_dur=0.05
-    guard_boost=3.0
-    guard_kf=1.0
-    guard_mode='ratio'              # 'atr': VOLATILITY-SCALED (average true range, as in trading): per old domain ATR = EMA over guard_atr_n checks of the
-    guard_atr_n=5                   #   true range |KL_t - KL_t-1| of its held-out KL; flag on a channel breakout KL > EMA(KL) + guard_atr_k x ATR (EMA over the same
-    guard_atr_k=3.0                 #   with guard_atr_share the dream-row shares follow ATR_d / mean ATR (clipped to [0.5, guard_boost]) all the time - the
-    guard_atr_share=True            #   domains whose function is moving fastest get more of the (unchanged) dream rows
-    guard_rows_min=0.5              #   to [guard_rows_min, guard_rows_max] x dream_batch: more rows while the old domains' functions move fast, fewer when calm
-    guard_rows_max=2.0              #   (the ratio averages ~1: about the same total dream rows)
     stream=False                    # NO VISIT BOUNDARIES (implies infer_ctx): one byte stream; the model is never told where a domain ends. It watches its
-    stream_k=0.5                    #   CUSUM on z = (l - level) / noise: level = median of the last stream_win in-control losses, noise = the batch-to-batch
-    stream_h=5.0                    #   spread (1.4826 median |l_t - l_t-1| / sqrt 2: blind to the slow fall of the loss while learning); S = max(0, S + z - k),
-    stream_sig_floor=0.02           #   alarm at S > stream_h (a jump of d noise units is caught after ~ h / (d - k) batches). Floor on the noise (bits)
-    stream_win=16
-    stream_trace=False              #   diagnostic: print the detector's statistics around every true boundary
-    stream_warm=20                  #   steps at a visit start that only feed the statistics
-    stream_rep=False                #   cg15: alarm on the REPRESENTATION JUMP (1 - cos(batch-mean top-block output, its running mean)) instead of the
-                                    #   loss CUSUM (cdet log, cg12b/cg13c: 15/15 switches flagged by the jump, no step inside a visit at or above it; loss 12/15)
-    stream_rep_z=12.0               #   alarm when the jump is this many robust noise units (1.4826 MAD of the visit's in-control jumps) above their median
-    stream_rep_or=True              #   with stream_rep: alarm on the jump OR the loss CUSUM
-    stream_rep_floor=1e-4           #   floor on that noise
-    stream_cap=3.0                  #   longest visit, x steps_per_task (only a safety bound: visits end by detection)
     ema_tail=0.0                    # >0: TAIL AVERAGING - an exponential moving average of all weights (private rows included) with horizon
-    sleep_merge=1                   #   rows per training step = sleep_merge x batch_size (merged batch)
-    sleep_dream=True                #   dream rows scaled with the merged batch (same real : dream ratio as a normal step)
-    sleep_wake=True                 #   rows not queued train their domain's private rows (head-only backward)
-    sleep_score='loss'              #   'loss' = rows ranked by loss; 'mem' = by MEMORY GAIN: loss on the window's second half read WITHOUT the first half minus
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features
     gn_diag=0                       # >0: GRADIENT-NOISE DIAGNOSTIC every gn_diag steps: per-row (window) gradients of the real-text loss on the current batch
@@ -432,7 +374,6 @@ class Config:
                                     #   itself, rescaled to Muon's size (no Newton-Schulz orthogonalisation); the per-domain private units (pu_*) and
                                     #   FiLM matrices keep Muon. Local d128: with private units 2.006 -> 1.960 law at the same near-zero forgetting
     muon_ns_steps=5                 # cg12a: Newton-Schulz iterations per Muon step (5 = standard; 3 = cheaper, weak directions amplified ~41x instead of ~490x)
-    muon_precise_pit=2              #   power-iteration steps per update (warm-started)
     muon_mom=0.95                   #   Zero rows / columns of a gradient stay zero (private / reserve units keep their isolation).
     dec_prot=0.0                    # >0: DECOUPLED PROTECTION (AdamW-style): the dream-KL gradient of the trunk's 2-D weights is taken OUT of the Muon
     dec_mode='move'                 #   normalisation and applied as a plain step lr x muon_lr x dec_prot x 0.2 g / rms_long(g) (per-matrix scalar RMS over ~100
@@ -455,7 +396,6 @@ class Config:
     sleep_ref_frac=0.0              #   >0: the relative budget's reference = the first sleep_ref_frac x steps_per_task dream measurements (default: 20).
     sleep_kmax=1                    #   >1: ADAPTIVE DREAM RATE - dream only every sleep_kmax steps (weight x k) while every domain's smoothed KL is under its
     pu_k_base=0                     # >0 (with pu_k > pu_k_base): SURPRISE-TRIGGERED GROWTH (neurogenesis): every domain starts with pu_k_base private units;
-    pu_grow_rel=1.25                #   a NEW domain whose best old head scores more than pu_grow_rel x the median of earlier new domains' scores on its first
     kf_sketch_tok=4096              #   rows of each collected batch used for the sketch (strided subsample; 200 collections per visit)
     bank_roll=0.0                   # >0: ROLLING DREAM REFRESH: at every visit end, bank_roll of every OTHER old domain's bank rows (oldest first, cyclic) are
     ema_pull_rel=0.0                #   >0: the pull scaled to the averaging window instead: per step 1 / (ema_pull_rel x horizon), horizon = ema_tail x visit
@@ -464,21 +404,13 @@ class Config:
     cd_reuse_k=0                    # >0: SPACED REPLAY REUSE (same domain), see cd_reuse_mode
     cd_reuse_lag=15
     cd_reuse_mode='uniform'         #   'uniform' | 'mix' (half by fragility, half uniform) | 'upw' (fragile pieces x cd_reuse_upw) | 'loop' (maintenance loop)
-    cd_reuse_upw=2.0
-    cd_loop_easy=0.005              # 'loop': degradation (share of positions where the teacher's top byte now differs) <= easy: interval x2; > fail: second chance,
-    cd_loop_fail=0.05               #   then dropped; else interval halved; dropped when consolidated (KL < kldrop) or after maxuse re-checks
-    cd_loop_maxuse=4
-    cd_loop_kldrop=0.02
     cd_gate_mode='surprise'         # with cd_gate_keep: 'surprise' (most surprising pieces) | 'kpp' (DIVERSITY: k-means++ / BADGE-style sampling on each
                                     #   piece's teaching-gradient embedding sum(p_student - p_target), origin as first centre so tiny-signal pieces are rarely
                                     #   chosen) | 'rand' (random control)
-    cd_prot_rows=8                  # 'prot' gate: dream-bank rows per old domain for the old domains' head-input covariance A_old (per visit)
-    cd_prot_lam=0.1                 # 'prot' gate: damping lam = cd_prot_lam x mean diag(A_old)
     dream_sim=''                    # SIMILARITY-WEIGHTED DREAMS (SWIL, McClelland et al. 2020): within each old domain, the dream row is picked among
                                     #   dream_sim_k candidates by a RANK-1 (LoRA-like) gradient signature at the head input, (mean z, mean dz) per row, against
                                     #   the current learning's signature: 'harm' = predicted loss increase under the current step; 'abs' = |similarity|
     dream_sim_k=4
-    dream_sim_floor=0.25            #   share of dream rows still drawn at random (frequency)
     cd_store_cap=0                  # >0: BOUNDED LONG-TERM STORE (hippocampus): windows admitted by REDUCIBLE SIGNAL (+ random share), kept ACROSS visits,
                                     #   re-checked on a spaced schedule (any domain, its own head), retired once consolidated, capped (evict the most consolidated)
     cd_store_adm=0.25               #   share of each call's rows admitted by the highest positive reducible signal
@@ -975,7 +907,6 @@ class Config:
     inf_premises_mi=0               #   19 Nov kra13: multi-instance rounds for the wording reader (a positive pair keeps its best-scored mention)
     inf_premises_seed=0             #   20 Nov kra14: SEEDED READER - n labelled records (own-document labels) of documents read replace the label-free teacher
     inf_premises_seed_ctx=0         #   20 Nov kra14: the seeded reader also sees 3 words of context each side of the pair
-    inf_distill_gated_conf=0        #   19 Nov kra13 readout: made-up composite answers AFTER the memory's exact-name gate
     inf_premises_e2e=0              #   19 Nov kra11 readout: END-TO-END real text - the reader's kept slice (wording, usefulness, parser) composed A-C through shared names, scored on gold
     inf_premises_parse=0            #   19 Nov kra10 readout: the same reader on spaCy dependency paths (N pseudo-labelled records a class; 0 off; needs en_core_web_sm)
     inf_kmc_rulecomp_decode_e=30    #   route E readout (with route D): composites decoded with the integrated memory's learned values
@@ -1103,9 +1034,6 @@ class Config:
     sem_share=0.0                   # >0: SEMANTIC ROWS (shared memory): every episode admitted to the long-term store also leaves a TRACE-FREE copy in its
                                     #   domain's semantic bank (real verified bytes + the trace-reading teacher's evidence-blended targets, top-k); in dream
                                     #   batches each old-domain row is a semantic row with this probability (real-text protection, ~1000x smaller than a trace)
-    sem_tgt='teacher'               #   'student': at the visit's end its semantic rows are RE-SCORED by the current model (fresh targets, as dream banks)
-    sem_cap=1000                    #   semantic rows kept per domain (oldest replaced first)
-    sem_minver=0.9                  #   only windows whose verified share is at least this become semantic rows
     nrem_res=0                      # >0: NREM v1 - a RESERVOIR of the visit's verified windows (bytes + the frozen teacher's evidence-blended targets, top-k,
                                     #   + log q(y)); in the sleep phase (sleep_phase, sleep_nrem) they are re-taught offline, no traces needed (frozen teacher)
     nrem_tgt='teacher'              #   'teacher': KL to the stored teacher targets | 'bytes': cross-entropy on the stored verified bytes only (no teacher information in sleep)
@@ -1115,7 +1043,6 @@ class Config:
     nrem_own_sel='signal'           #   current-visit windows: 'signal' (highest remaining) | 'rand' (uniform; use with nrem_retire<0)
                                     #   visit's teaching weight is unchanged (normalised by its own windows)
                                     #   teaching weights) instead of recalled ones - plain replay vs recall
-    nrem_real_cap=512               #   pass-1 rows kept per domain for nrem_real
     sleep_ctrl_bytes=False          #   with sleep_ctrl: the extra AWAKE steps teach the fresh checked replays by next-byte cross-entropy only (no teacher
                                     #   targets, no upkeep loss) - 'sleep rebuilt from traces'
     cd_bytes_all=False              # pass-2 replay steps teach the checked replays by next-byte cross-entropy on the verified bytes INSTEAD of the KL to
@@ -1132,11 +1059,6 @@ class Config:
     cd_evid_w=0.0                   # EVIDENCE TARGETS (pass-2 closed loop): at positions where the teacher's top byte differs from the VERIFIED replayed byte,
                                     #   the target becomes (1 - w) x teacher + w x that byte (the model's own verified reconstruction, no real text). Fact test:
                                     #   with teacher-only targets a corrected fact never overwrote an entrenched one (self-distillation confirmation bias)
-    fact_spec=()                    # UPDATE-OR-PROTECT TEST: synthetic facts ' Name:1234;' injected into training text, entries [domain, pass, version, every_bytes]
-                                    #   (version 0 = the original values, 1 = the changed values); evaluated through every fact domain's slot at each visit end
-    fact_n=8                        #   number of facts (names and 4-digit values drawn from fact_seed)
-    fact_seed=5
-    dream_lesion_pass=1             #   (the hippocampal-lesion analogue of Tse et al. 2007: does the domain's knowledge survive without its replay?)
     dream_prio=0.0                  # cg16: PRIORITISED DREAM ROWS within each old domain's bank: this share of rows is drawn in proportion to the row's KL
                                     #   the last time it was used (rows never used: the domain's mean; no extra forward), the rest uniformly. Local dream_test:
                                     #   forgetting -8% (4 rows/step), -2% (every 2nd step), -3% (16 rows), no cost to learning
