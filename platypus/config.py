@@ -599,6 +599,7 @@ class Config:
     inf_lc_steps=3000               #     composition training steps
     inf_lc_q=1500                   #     queries at most
     inf_kmi_bytenames=0             #   8 Dec kra90c (MODEL CHANGE when 1, with byte names): the key memory's subject and statement spans come from the byte-name reader, not the capital-letter regex _KMI_RUN
+    diag_level=1                    #   8 Dec kra91: 0 = DIAGNOSTIC readouts off (only the core readouts the comparisons use); every diagnostic readout restores all random states, so 0 and 1 train identically
     inf_kmc_rulej_e2_k=8            #     bridges searched
     inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
                                     #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the

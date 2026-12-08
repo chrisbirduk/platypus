@@ -5,6 +5,25 @@ import math
 import torch
 
 DEVICE="cuda" if torch.cuda.is_available() else "cpu"
+
+
+def _readout(name):
+    """8 Dec kra91: a DIAGNOSTIC readout - skipped when cfg.diag_level is 0 (release presets keep only the core readouts); when it runs,
+    every random state (torch CPU and CUDA, numpy, python) is restored afterwards, so running it or not leaves training identical"""
+    import functools, random as _r, numpy as _np
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrap(*a, **k):
+            cfg = a[1] if len(a) > 1 else k.get('cfg')
+            if cfg is not None and int(getattr(cfg, 'diag_level', 1)) <= 0: return None
+            st = (torch.get_rng_state(), torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None, _np.random.get_state(), _r.getstate())
+            try: return fn(*a, **k)
+            finally:
+                torch.set_rng_state(st[0])
+                if st[1] is not None: torch.cuda.set_rng_state_all(st[1])
+                _np.random.set_state(st[2]); _r.setstate(st[3])
+        return wrap
+    return deco
 _PKG_MODULES=[]          # the package modules in load order (filled by platypus/__init__.py); empty in the single-file export
 _PKG_ORDER=[]            # (module, name) of every module-level name in the order of the original single file
 def _set_global(name, value):

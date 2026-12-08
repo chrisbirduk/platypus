@@ -25,6 +25,7 @@ PARAPHRASED relation phrase, TWO-HOP chains of taught facts (decoded through the
 memory, the slots reached by the WRONG inferences' (ORACLE: the labels pick them - the mechanism, not a trigger) and, if any, the
 retraction trigger's FLAGGED inferences' training-frame questions are set to zero: their recall before -> after, and the bystanders'.
 Training is not changed (own parameters, forked RNG)."""
+from platypus.common import _readout
 import math, collections
 import numpy as np
 import torch
@@ -67,6 +68,7 @@ class _KMem:
         return (w[..., None] * s.v[idx]).sum(1), idx
 
 
+@_readout('kmem_readout')
 def kmem_readout(model, cfg, S_, S_slot, ents, held, vis):
     from platypus.inference.distill import _name_codes, _dt_forms, _DT_PARA
     fs = [e for e in ents if e['key'][0] == 'fact']; hf = [e for e in held if e['key'][0] == 'fact']
@@ -547,6 +549,7 @@ def kmi_refresh(model, cfg, ents, held, vis, S_slot=None):
     return K
 
 
+@_readout('_kmi_status_readout')
 def _kmi_status_readout(model, cfg, K, fs, score, te, vis):
     """15 Nov READOUTS. BY STATUS: the written inferences split by consolidation status (judged and KEPT - taught to the trunk; FLAGGED - never
     taught; AWAITING judgement - memory only) and by truth, WITH the memory vs the trunk: kept ones should reach the trunk, flagged and
@@ -839,6 +842,7 @@ def kma_compose_write(model, cfg, K, S_slot, fs, vis):
           for (A, c), (sc, r2, b, e) in top[:5]), flush=True)
 
 
+@_readout('kma_probe_twohop')
 def kma_probe_twohop(model, cfg, K, S_slot, fs, vis):
     """17 Nov READOUT (inf_kmc_probe2; a PREDICTION-TIME option, nothing trained): the standard TWO-HOP PROBE QUESTIONS ('So A is connected
     to' C, the same chains as the inference eval, C among 20 probe names, chance 0.05) answered by the key-returning memory: hop 1 reads
@@ -1772,6 +1776,7 @@ def kmc_restore(K, rec, key):
         for ix, b, dl in rec.pop(key, []): K['v'].index_put_((ix.to(K['v'].device), torch.full_like(ix, b).to(K['v'].device)), -dl.to(K['v'].device), accumulate=True)
 
 
+@_readout('_kmi_counter_readout')
 def _kmi_counter_readout(model, cfg, K, S_slot, right, wrong, facts, vis):
     """ORACLE (the labels pick the wrong inferences - the mechanism, not a trigger), on a COPY of the memory: 60 steps driving the memory's
     support for the WRONG inferences' answer bytes (log-probability with it minus without) below -inf_kmc_margin while re-writing the RIGHT ones
@@ -1892,6 +1897,7 @@ def kmc_retract(model, cfg, S_slot, ents, vis):
     for k, w in new: w['kmc_done'] = vis
 
 
+@_readout('kmfb_readout')
 def kmfb_readout(model, cfg, S_slot, ents, vis):
     """15 Nov READOUT, MEMORY FEEDBACK FROM READING (inf_kmfb; the trunk's experience grades the hippocampus, label-free). The all-text
     memory predicts bytes wherever its gate opens; real text read since the first writes then CONFIRMS or CONTRADICTS each entry in use:
@@ -1979,6 +1985,7 @@ def kmfb_readout(model, cfg, S_slot, ents, vis):
               f"no feedback right {f9([w for w in W.values() if w.get('use') is None])} | useful AND judged-kept right {f9(jk)} | NOT HARMFUL AND judged-kept right {f9([w for w in W.values() if w.get('judged') is not None and not w.get('flag') and not (w.get('use') is not None and w['use'] <= thr)])} | (USEFUL OR TYPED-CONFIRMED) AND judged-kept right {f9([w for w in W.values() if w.get('judged') is not None and not w.get('flag') and ((w.get('use') is not None and w['use'] > thr) or float(w.get('cc', 0.0)) > 0)])} | keep rule {('ON, judge AND not harmful (inf_kmc_useful 2)' if int(getattr(cfg, 'inf_kmc_useful', 0)) == 2 else 'ON, judge AND (useful OR typed-confirmed) (inf_kmc_useful 3)' if int(getattr(cfg, 'inf_kmc_useful', 0)) == 3 else 'ON (inf_kmc_useful)') if int(getattr(cfg, 'inf_kmc_useful', 0)) else 'off (readout)'}", flush=True)
 
 
+@_readout('_belief_readout')
 def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ):
     """7 Dec kra88 READOUT, BELIEF IN THE LATENT TRACES. Route J's energies as a belief, truth-blind:
     DIRECT energy of (A, r3, C) = 1 - cos(the composite relation's own operator on A, C) - the trace of what was READ (the operator is fitted on
