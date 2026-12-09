@@ -7,7 +7,7 @@ import torch
 DEVICE="cuda" if torch.cuda.is_available() else "cpu"
 
 
-def _readout(name):
+def _diag_readout(name):
     """8 Dec kra91: a DIAGNOSTIC readout - skipped when cfg.diag_level is 0 (release presets keep only the core readouts); when it runs,
     every random state (torch CPU and CUDA, numpy, python) is restored afterwards, so running it or not leaves training identical"""
     import functools, random as _r, numpy as _np

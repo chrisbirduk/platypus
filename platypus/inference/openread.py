@@ -13,7 +13,7 @@ open-ended. These readouts say why, and test four remedies without changing the 
               and removed.
  (4) RUNG 3 KEYS: does the held-out question's key retrieve the right conclusion among the edited ones (nearest fitted-wording key)? The
               edit's own keys (MLP input of the edited block) and the trunk's output, raw, centred, and in closed-form SFA directions."""
-from platypus.common import _readout
+from platypus.common import _diag_readout
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -55,7 +55,7 @@ def _summ(R):
             f"winner a letter {np.mean([r['wl'] for r in mis]) if mis else float('nan'):.2f} | n {len(R)}")
 
 
-@_readout('open_diag')
+@_diag_readout('open_diag')
 def open_diag(model, cfg, S_, S_slot, tag, keys=False):
     try:
         lv = [c for c in S_.get('conc', []) if not c.get('freed') and isinstance(c.get('C'), str) and isinstance(c.get('A'), str)]

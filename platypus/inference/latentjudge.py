@@ -3,7 +3,7 @@ random pairs, and the premise pairs of committed conclusions as known-linked con
 their closed-form slow-feature codes (SFA on this sleep's store: consecutive real stored sentences, 32 slowest directions, refitted each
 sleep). Reported: how well each judge separates known-linked controls from random pairs (AUC), how far the latent judge agrees with the
 byte judge's verdicts on proposals, a shared-rare-name baseline, and the cost per pair. The byte judge still decides what is dreamed."""
-from platypus.common import _readout
+from platypus.common import _diag_readout
 import time
 import numpy as np
 import torch
@@ -48,7 +48,7 @@ def _sfa_for_sleep(model, cfg, S_):
     return L['sfa']
 
 
-@_readout('_latent_judge')
+@_diag_readout('_latent_judge')
 def _latent_judge(model, cfg, S_, G_, T_, thr_, byte_secs):
     from platypus.inference.selcmp import _codes
     try:
