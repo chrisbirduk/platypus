@@ -945,6 +945,10 @@ class Config:
     inf_kmi_gatew=0.5               #     the gate: share of the read weight that must lie on written slots
     inf_kmi_train=1                 #     0 = CONTROL: every memory computation as usual but its values never move (the bits question: kmi / kmg vs kmem)
     inf_rcode_hold=0.1             #     share of distant documents held out (their pairs are the candidates; no record states a candidate)
+    inf_mdl_keep=0                  #   9 Dec kra92 MODEL CHANGE when on (inference.mdlkeep; needs inf_rret and inf_rti_tentative): a tentative inference is kept (taught) only if the trunk
+                                    #     plus the link codes the text read since its write in more than the storage cost fewer bits, fades if it costs more; replaces the relational-record confirmation
+    inf_mdl_n=6000                  #     record spans measured per judgement (sampled)
+    inf_mdl_cost=0.0                #     bits to store a link; 0 = 2 log2 (names in the store)
     inf_rret=0                      #   14 Nov RETRACTION (MODEL CHANGE when on; cg27a_rret): at the next premises readout each written inference is judged by what the store
                                     #     read since (records stating the pair with 3 or fewer words between the names, and the pair's document PMI; rank sum); the least
                                     #     confirmed inf_rret_q are flagged, and flagged TAUGHT ones are retracted (no longer taught; unlikelihood rows) unless held as control

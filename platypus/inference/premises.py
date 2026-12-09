@@ -806,7 +806,7 @@ def _rcode_step(model, cfg, S_slot, seen, RD, vis):
     t0 = time.time(); LAB = _PM['LAB']; W = _PM.setdefault('rti', {}); nD = len(RD); hf = float(getattr(cfg, 'inf_rcode_hold', 0.1))
     ndv_ = (max(r[0] for r in RD) + 1) if RD else 0; _PM['ndv_now'] = int(ndv_)   # 17 Nov: composed writes are judged from here
     if int(getattr(cfg, 'inf_rret', 0)):
-        try: _rret_judge(cfg, RD, ndv_, vis)
+        try: _rret_judge(cfg, RD, ndv_, vis, model, S_slot)
         except Exception as e9:
             _fail('inference.premises:rret'); print(f"  [RETRACTION TRIGGER | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     hold = lambda d: zlib.crc32(b'rcode%d' % int(d)) % 1000 < hf * 1000
@@ -966,7 +966,7 @@ def _rret_listlike(r):
     return False
 
 
-def _rret_judge(cfg, RD, ndv_, vis):
+def _rret_judge(cfg, RD, ndv_, vis, model=None, S_slot=None):
     """14 Nov RETRACTION TRIGGER (inf_rret; THE ONE MODEL CHANGE of cg27a_rret). Each written inference not yet judged, written at an earlier
     readout, is judged by what the store has read SINCE it was written (documents ndv at the write .. now), label-free: SHORT = records stating
     the pair with 3 or fewer words between the names; PMI = log((documents stating the pair + 0.5) x documents read / (documents naming A + 1)
@@ -1007,6 +1007,29 @@ def _rret_judge(cfg, RD, ndv_, vis):
         if not TN:
             print(f"  [CONFIRM AND CONSOLIDATE | visit {vis + 1}] nothing tentative to judge ({len(W)} written)", flush=True); return
         fv = int(getattr(cfg, 'inf_rti_fade', 4)); cf9, fd9, st9 = [], [], []
+        if int(getattr(cfg, 'inf_mdl_keep', 0)) and model is not None:        # 9 Dec kra92 COMPRESSION KEEP RULE (inference.mdlkeep): bits decide, not wording
+            from platypus.inference.mdlkeep import mdl_update
+            from platypus.inference.compress import _cg_auc
+            old9 = {k: bool(rel9[frozenset(k)] >= cm9 and (cdn9 <= 1 or len(dc9[frozenset(k)]) >= cdn9)) for k in TN}   # what the relational-record rule would do (readout)
+            cost9, lam9, inf9 = mdl_update(model, cfg, S_slot, RD, TN, W, ndv_, vis); bd9 = []
+            for k in TN:
+                w = W[k]; m9 = float(w.get('mdl', 0.0))
+                if m9 > cost9: w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False, mdlkept=vis); cf9.append(w['truth'])
+                elif m9 < -cost9: w.update(tent=False, faded=vis, state='faded', judged=vis, flag=True, ret=False, mdlbad=vis); fd9.append(w['truth']); bd9.append(w['truth'])
+                elif vis - w['vis'] >= fv: w.update(tent=False, faded=vis, state='faded', judged=vis, flag=True, ret=False); fd9.append(w['truth'])
+                else: st9.append(w['truth'])
+            rr = lambda L: f"{len(L)} (right {np.mean([bool(x) for x in L]):.2f})" if L else "0"
+            y9 = np.array([bool(W[k]['truth']) for k in TN]); mv9 = np.array([float(W[k].get('mdl', 0.0)) for k in TN]); ev9 = np.array([int(W[k].get('mdl_n', 0)) > 0 for k in TN])
+            au9 = lambda m_: _cg_auc(mv9[m_ & y9], mv9[m_ & ~y9]) if (m_ & y9).any() and (m_ & ~y9).any() else float('nan')
+            allc = [w['truth'] for w in W.values() if w.get('state') == 'confirmed']; allf = [w['truth'] for w in W.values() if w.get('state') == 'faded']
+            print(f"  [COMPRESSION KEEP RULE | visit {vis + 1}] MODEL CHANGE (inf_mdl_keep): a tentative inference is KEPT (taught) when the trunk + the link codes the "
+                  f"text read since its write in more than {cost9:.1f} bits less than the trunk alone (cost = 2 log2 {inf9['names']} names), FADES when it costs more than that, "
+                  f"else waits ({fv} visits) || measured on {inf9['spans']} record spans naming a tentative name; lam by match depth {[round(x, 3) for x in lam9]} (EM on "
+                  f"{inf9['lam_preds']} predictions of links read earlier, {inf9['lam_spans']} spans) | {int(ev9.sum())} of {len(TN)} with evidence; KEPT now {rr(cf9)} | "
+                  f"FADED now {rr(fd9)} (by cost {rr(bd9)}) | waiting {rr(st9)} || ALL SO FAR confirmed {rr(allc)}, faded {rr(allf)} || evaluation only: AUC right vs wrong of the "
+                  f"saving {au9(ev9):.3f} (with evidence) | the RELATIONAL-RECORD rule would confirm {rr([W[k]['truth'] for k in TN if old9[k]])}; both {rr([W[k]['truth'] for k in TN if old9[k] and W[k].get('mdlkept') == vis])}"
+                  f" | e.g. " + "; ".join(f"{k[0]} ~ {k[1]} {W[k].get('mdl', 0.0):+.0f} bits ({'right' if W[k]['truth'] else 'wrong'})" for k in sorted(TN, key=lambda k: -abs(W[k].get('mdl', 0.0)))[:4]), flush=True)
+            return
         for k in TN:
             w = W[k]; fk = frozenset(k)
             if rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9): w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False); cf9.append(w['truth'])
