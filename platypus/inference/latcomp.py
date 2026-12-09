@@ -110,8 +110,9 @@ def _lc_readout(model, cfg, vis):
     for (t1, t2, t3), n in RC.items():
         if RS[(t1, t2)] >= 5: CONF[t1, t2, t3] = n / RS[(t1, t2)]
     # ---- B LEARNED
-    torch.manual_seed(seed); enc = nn.Sequential(nn.Linear(DM, 256), nn.GELU(), nn.Linear(256, 32)); INV = nn.Linear(32, 32, bias=False)
-    g = nn.Sequential(nn.Linear(64, 256), nn.GELU(), nn.Linear(256, 32)); opt = torch.optim.Adam(list(enc.parameters()) + list(INV.parameters()) + list(g.parameters()), lr=1e-3)
+    hd_, cd_ = int(getattr(cfg, 'inf_lc_hidden', 256)), int(getattr(cfg, 'inf_lc_dim', 32))   # kra90b: the small network the compression test chose (16 / 32)
+    torch.manual_seed(seed); enc = nn.Sequential(nn.Linear(DM, hd_), nn.GELU(), nn.Linear(hd_, cd_)); INV = nn.Linear(cd_, cd_, bias=False)
+    g = nn.Sequential(nn.Linear(2 * cd_, hd_), nn.GELU(), nn.Linear(hd_, cd_)); opt = torch.optim.Adam(list(enc.parameters()) + list(INV.parameters()) + list(g.parameters()), lr=1e-3)
     tri = []
     for d in tr_docs:
         A_ = adj(d)
@@ -162,13 +163,15 @@ def _lc_readout(model, cfg, vis):
                     oth = [x for x in two[a] if x != c and rl not in (PRD.get((a, x)) or set())]
                     if len(oth) >= 3: Q.append((d, a, c, rl, [c] + rs.sample(oth, min(9, len(oth)))))
     rs.shuffle(Q); Q = Q[:int(getattr(cfg, 'inf_lc_q', 1500))]
+    blf = float(getattr(cfg, 'inf_lc_belief', 0.0))                          # kra90b BELIEF GATE: test documents split by hash into CALIBRATION (gold used
+    CALD = {d for d in TEST if _h(d, 'lcb') < 500} if blf > 0 else set()      #   only to set the threshold) and EVALUATION halves
     if len(Q) < 30: print(f"  [LATENT COMPOSITION | visit {vis + 1}] {len(Q)} queries (< 30): skipped", flush=True); return
     PCC = {}
     def pc(d, x, y, rn):
         k = (d, x, y, rn)
         if k not in PCC: PCC[k] = F.normalize(code(ctx(d, x, y), rn).mean(0), dim=-1)
         return PCC[k]
-    rk = lambda v: np.argsort(np.argsort(v)) / max(1, len(v) - 1); out = {}
+    rk = lambda v: np.argsort(np.argsort(v)) / max(1, len(v) - 1); out = {}; BEL = {}
     with torch.no_grad():
         for rn in (False, True):
             res = collections.defaultdict(list)
@@ -185,10 +188,37 @@ def _lc_readout(model, cfg, vis):
                     sc['A ENFORCED'].append(ba + 1e-6 * rs.random()); sc['B LEARNED'].append(bb + 1e-6 * rs.random())
                 sc['A+B HYBRID'] = list(rk(sc['A ENFORCED']) + rk(sc['B LEARNED']) + 1e-6 * np.random.RandomState(len(res['BRIDGES'])).rand(len(cands)))
                 for k, v in sc.items(): res[k].append(int(np.argmax(v)) == 0)
-            out[rn] = {k: float(np.mean(v)) for k, v in res.items()}
+                if blf > 0:                                                    # margin of the top candidate over the second (rank-free for A+B: raw sums)
+                    for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID'):
+                        v = np.sort(np.asarray(sc[k], float))[::-1]; res['_m_' + k].append(float(v[0] - v[1]))
+                    res['_cal'].append(d in CALD)
+            out[rn] = {k: float(np.mean(v)) for k, v in res.items() if not k.startswith('_')}
+            if blf > 0: BEL[rn] = res
     ch = float(np.mean([1 / len(q[4]) for q in Q]))
     print(f"  [LATENT COMPOSITION | visit {vis + 1}] kra90 on the TRUNK's codes: {len(docs)} distant documents ({len(TEST)} test, {len(TOLD)} told), {len(CT)} contexts, "
           f"{len(tri)} training chains, composition loss {float(lc.detach()):.3f} (chance {np.log(NB):.2f}), renaming loss {float(li.detach()):.3f}; {len(Q)} queries, chance {ch:.3f}", flush=True)
     for rn in (False, True):
         print(f"  [LATENT COMPOSITION | visit {vis + 1}] {'RENAMED ' if rn else 'ORIGINAL'} first among candidates: " + " | ".join(f"{k} {v:.3f}" for k, v in out[rn].items()), flush=True)
+    if blf > 0: _lc_belief_report(BEL, blf, vis, ch)
     model.__dict__['_lc_last'] = out
+
+
+def _lc_belief_report(BEL, prec, vis, ch):
+    """kra90b BELIEF GATE (readout): answer (a, r, ?) with the top candidate only when its margin over the second is at least t; t is the
+    smallest margin whose answers on the CALIBRATION half are right at least `prec` of the time (gold used there only); reported on the
+    EVALUATION half: share answered, right when answering, WRONG (share of all questions: false beliefs if taught), against bridges."""
+    for rn, res in BEL.items():
+        cal = np.array(res['_cal'], bool); parts = []
+        for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID'):
+            ok = np.array(res[k], bool); m = np.array(res['_m_' + k], float); t = None
+            if cal.sum() >= 20 and (~cal).sum() >= 20:
+                o = np.argsort(-m[cal]); okc = ok[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1)
+                good = [i for i in range(9, len(okc)) if prc[i] >= prec]
+                if good: t = float(m[cal][o][max(good)])
+            ev = ~cal; ans = ev & (m >= t) if t is not None else np.zeros_like(ev)
+            na = int(ans.sum()); ne = int(ev.sum())
+            parts.append(f"{k}: threshold {'none reaches it' if t is None else format(t, '.3f')} | answered {na / max(1, ne):.2f} ({na} of {ne}), right when answering "
+                         f"{(ok[ans].mean() if na else float('nan')):.2f}, WRONG {(((~ok) & ans).sum() / max(1, ne)):.3f} of all | ungated first {ok[ev].mean():.2f}")
+        print(f"  [LATENT COMPOSITION, BELIEF GATE | visit {vis + 1}] kra90b (readout) {'RENAMED' if rn else 'ORIGINAL'}: answer only when the top candidate's margin "
+              f"over the second clears the threshold that keeps the CALIBRATION half's answers right >= {prec:.2f} (gold used there only); EVALUATION half "
+              f"(chance {ch:.3f}) || " + " || ".join(parts), flush=True)

@@ -601,6 +601,10 @@ class Config:
     inf_belief_null_q=0.0           #   8 Dec kra89d: when > 0 the stored-belief cut is capped at this quantile of the operator's best direct energy on subjects with no record or belief
     inf_belief_null_neg=0           #   8 Dec kra89e: when 1 the belief traces also push the best direct energy of subjects held nothing for (no record, no belief) above inf_belief_neg
     inf_lc=0                        #   8 Dec kra90 (readout): LEARNED LATENT COMPOSITION vs ENFORCED RULES vs both on the trunk's codes of the distant records (latcomp.py)
+    inf_lc_belief=0.0               #   9 Dec kra90b (readout, needs inf_lc): BELIEF GATE - answer only when the learned composition's margin clears a threshold set
+                                    #     on a calibration half of the test documents to keep answers right >= this share; reported on the other half
+    inf_lc_hidden=256               #   kra90b: hidden size of the learned composition (compression test's small network: 16)
+    inf_lc_dim=32                   #   kra90b: code size of the learned composition (small network: 8)
     inf_lc_every=2                  #     every N visits
     inf_lc_docs=2000                #     distant documents used (20% test, 34% of the rest told)
     inf_lc_steps=3000               #     composition training steps

@@ -19,7 +19,7 @@ def test_defaults_and_preset():
     assert 'LAB_OVR_FILE=configs/presets/cg27a_kra90.overrides.json' in env and env.startswith('# Preset: cg27a_kra90_pass1') and "'" not in env.split('\n')[0]
 
 
-def test_readout_runs(monkeypatch, capsys):
+def test_readout_runs(monkeypatch, capsys, belief=0.0):
     import platypus.inference.premises as P
     import platypus.inference.kmem as K
     rs = random.Random(0); R = []; PRD = {}
@@ -38,11 +38,17 @@ def test_readout_runs(monkeypatch, capsys):
     monkeypatch.setattr(K, '_km_prefix_states', fake_states)
     from platypus.inference.latcomp import lc_readout
     c = Config(); c.inf_lc = 1; c.inf_lc_steps = 200; c.inf_premises_visits = 1; c.inf_lc_docs = 400
+    if belief: c.inf_lc_belief = belief; c.inf_lc_hidden = 16; c.inf_lc_dim = 8
     m = torch.nn.Linear(1, 1)
     lc_readout(m, c, 1)
     out = capsys.readouterr().out
     assert '[LATENT COMPOSITION | visit 2]' in out, out
     assert 'skipped' in out or ('ORIGINAL first among candidates' in out and 'A+B HYBRID' in out and 'RENAMED' in out), out
+    if belief and 'skipped' not in out: assert 'BELIEF GATE' in out, out
+
+
+def test_readout_runs_belief_small_net(monkeypatch, capsys):
+    test_readout_runs(monkeypatch, capsys, belief=0.8)
 
 
 def test_kra90c_preset_and_label_free_paths():
@@ -70,3 +76,16 @@ def test_kra90c_byte_spans_replace_regex():
     finally:
         from platypus.common import _set_global
         _set_global('_KMI_RUN', old); K._KMI_RUN = old; B._BY.pop('kmi', None)
+
+
+def test_kra90b_belief_gate_report(capsys):
+    """kra90b: the threshold comes from the calibration half only; a perfectly separating margin answers the confident evaluation questions"""
+    import numpy as np
+    from platypus.inference.latcomp import _lc_belief_report
+    rs = np.random.RandomState(0); n = 200; ok = rs.rand(n) < 0.5; m = np.where(ok, 1.0 + rs.rand(n), rs.rand(n))   # right answers have margin > 1
+    res = {k: list(ok) for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID')}
+    for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID'): res['_m_' + k] = list(m)
+    res['_cal'] = list(np.arange(n) % 2 == 0)
+    _lc_belief_report({False: res}, 1.0, 3, 0.16)                               # demand all right on calibration: the threshold lands above every wrong margin
+    out = capsys.readouterr().out
+    assert 'BELIEF GATE | visit 4' in out and 'right when answering 1.00' in out and 'WRONG 0.000 of all' in out, out
