@@ -775,9 +775,10 @@ def distill_sleep(model, cfg, S_, S_slot, vals, t, ts, olds_):
             with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
             anc[sl] = (X, M, lp)
         slots = list(bysl); tried = []; kept = False; ls = []
-        for div in (1.0, 3.0, 9.0):                                            # DOSE RETRIES (as the closed-form edit): a dose that trips the brake is undone
-            with torch.no_grad():                                              #   and a third of it tried, then a ninth; the first dose that passes is kept
-                for p, s0 in zip(params, snap): p.copy_(s0)
+        mrg = int(getattr(cfg, 'inf_distill_merge', 0)); mtr = []               # 9 Dec kra94 FAST COPY + WEIGHT MERGE (after GAL, arXiv 2612.10480: global weights
+        for div in ((1.0,) if mrg else (1.0, 3.0, 9.0)):                       #   blended into the locally adapted model): the copy is trained ONCE at the full
+            with torch.no_grad():                                              #   dose, then the trunk moves only a share a of the way to it (a = 1, 1/2, 1/4,
+                for p, s0 in zip(params, snap): p.copy_(s0)                    #   1/8, 1/16): the largest share within the brake is kept. DOSE RETRIES otherwise
             op = torch.optim.Adam(params, lr=lr / div); rsd = np.random.RandomState(int(cfg.seed) + 9192 + vis); ls = []
             for st in range(steps):
                 sl = slots[rsd.randint(len(slots))]; items = _dt_items(bysl[sl], rsd, nrow)
@@ -798,6 +799,20 @@ def distill_sleep(model, cfg, S_, S_slot, vals, t, ts, olds_):
                 op.zero_grad(); loss.backward(); op.step(); ls.append(float(loss.detach()))
                 for p in model.parameters():
                     if p.grad is not None: p.grad = None
+            if mrg:                                                            # kra94: the merge (the fast copy's weights, kept aside)
+                fast = [p.detach().clone() for p in params]
+                for a9 in (1.0, 0.5, 0.25, 0.125, 0.0625):
+                    with torch.no_grad():
+                        for p, s0, f0 in zip(params, snap, fast): p.copy_(s0 + a9 * (f0 - s0))
+                    b1, o1 = _ws_bpc(model, cfg, vals, t, ts, olds_)
+                    rt = _dt_recall(model, S_slot, probe); ht = _dt_recall(model, S_slot, hprobe) if hprobe else None
+                    ok = (b1 - b0) <= brake and (not (o1 == o1) or (o1 - o0) <= brake)
+                    mtr.append((a9, b1, o1, ok, rt, ht))
+                    if ok: kept = True; break
+                tried.append((div, b1, o1, ok, rt, ht, ls[0], ls[-1]))
+                del fast
+                if kept: break
+                continue
             b1, o1 = _ws_bpc(model, cfg, vals, t, ts, olds_)
             rt = _dt_recall(model, S_slot, probe); ht = _dt_recall(model, S_slot, hprobe) if hprobe else None   # what this dose taught (before any rollback)
             ok = (b1 - b0) <= brake and (not (o1 == o1) or (o1 - o0) <= brake)
@@ -813,6 +828,11 @@ def distill_sleep(model, cfg, S_, S_slot, vals, t, ts, olds_):
         print(f"  [DISTILLATION | visit {vis + 1}] {steps} steps x {nrow} questions ({len(ents)} facts and conclusions, {len(_DT_FORMS)} self-written wordings, "
               f"trunk blocks only, anchors x{lam:g}, brake {brake:g}) || {tr} || {'KEPT' if kept else 'ALL DOSES ROLLED BACK'} | from the trunk, test wordings, "
               f"{len(probe)} taught facts: before {f(r0)} -> now {f(r1)} || CONTROL, {len(hprobe)} never-taught facts: before {f(h0)} -> now {f(h1)} | {time.time() - t0:.0f}s", flush=True)
+        if mrg:
+            print(f"  [DISTILLATION, WEIGHT MERGE | visit {vis + 1}] (inf_distill_merge) one fast copy at the full dose, the trunk moved a share a of the way to it; "
+                  f"before: BPC visited {b0:.4f}, old {o0:.4f}, taught {f(r0)} || " + " ; ".join(f"a {a9:g}: BPC visited {b1:.4f}, old {o1:.4f}, "
+                  f"{'KEPT' if ok else 'over the brake'}, taught {f(rt)}, control {f(ht)}" for a9, b1, o1, ok, rt, ht in mtr)
+                  + f" || {'KEPT a ' + format(mtr[-1][0], 'g') if kept else 'ALL SHARES ROLLED BACK'}", flush=True)
     except Exception as e:
         _fail('inference.distill'); print(f"  [DISTILLATION] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
         with torch.no_grad():

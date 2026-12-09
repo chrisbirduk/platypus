@@ -42,3 +42,25 @@ def test_pool_cap(monkeypatch):
     m, cfg, S_, ask = _setup(monkeypatch, 7)
     D._fm_consol_report(m, cfg, S_, {}, [], None, 0, ask)
     assert len(m._fm_cons) == 7
+
+
+def test_mdl_null_excess(monkeypatch):
+    """kra93 inf_mdl_null: a link whose partner is a frequent name gains nothing over a null of the same frequency; a specific link does"""
+    import numpy as np
+    import platypus.inference.mdlkeep as M
+    import platypus.inference.premises as P
+    monkeypatch.setattr(M, '_span_lp', lambda model, S_slot, spans: [np.array([np.nan] + [-8.0] * (len(s) - 1)) for s in spans])
+    monkeypatch.setitem(P._PM, 'mdl_lam', None)
+    RD = []
+    for d in range(40): RD.append((d, 'Oslo', 'Norway', 'is in', 'in', 2, False, 'Oslo is in Norway'))
+    for d in range(40, 80):
+        RD.append((d, 'Bergen', 'Norway', 'is in', 'in', 2, False, 'Bergen is in Norway'))
+        RD.append((d, 'Lyon', 'France', 'is in', 'in', 2, False, 'Lyon is in France'))
+    W = {('Bergen', 'Norway'): dict(vis=0, ndv=40, truth=True)}
+    cfg = types.SimpleNamespace(seed=0, inf_mdl_n=6000, inf_mdl_cost=0.0, inf_mdl_null=1)
+    cost, lam, info = M.mdl_update(None, cfg, lambda i: 0, RD, list(W), W, 80, 1)
+    w = W[('Bergen', 'Norway')]
+    assert 'mdl_nul' in w and len(w['mdl_nul']) == 2 and 'Norway' not in w['mdl_nul'][:1]
+    assert w['mdl'] > cost and w['mdl'] - w['mdl0'] > 0        # the true partner beats its frequency null
+    n0 = w['mdl_nul']; M.mdl_update(None, cfg, lambda i: 0, RD, list(W), W, 80, 2)
+    assert w['mdl_nul'] == n0                                   # the null is fixed once per link

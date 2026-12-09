@@ -467,6 +467,8 @@ class Config:
     inf_distill_steps=40            #   distillation: steps per sleep
     inf_distill_rows=16             #   distillation: questions per step
     inf_distill_lr=0.01             #   distillation: learning rate as a multiple of lr (first dose; then a third, a ninth if over the brake; GPU 10 Nov: x0.03 cost +0.098 BPC)
+    inf_distill_merge=0             #   9 Dec kra94 (needs inf_distill): FAST COPY + WEIGHT MERGE - train once at the full dose, then move the trunk a share a
+                                    #     (1, 1/2 ... 1/16) of the way to the copy; the largest share within the brake is kept ([DISTILLATION, WEIGHT MERGE])
     inf_distill_anchor=1.0          #   distillation: weight of the anchor KL on stored sentences
     inf_distill_arows=16            #   distillation: anchor rows per step
     inf_distill_wake=0.25           # 10 Nov INTERLEAVED DISTILLATION (on by default from 11 Nov; 0 = off): weight of a few question rows about stored facts added to every real-text
@@ -955,6 +957,8 @@ class Config:
                                     #     plus the link codes the text read since its write in more than the storage cost fewer bits, fades if it costs more; replaces the relational-record confirmation
     inf_mdl_n=6000                  #     record spans measured per judgement (sampled)
     inf_mdl_cost=0.0                #     bits to store a link; 0 = 2 log2 (names in the store)
+    inf_mdl_null=0                  #   9 Dec kra93: the compression keep rule also needs the saving to beat a frequency-matched null link (each partner swapped
+                                    #     for a name of the same store frequency); offline within the written set AUC 0.575 -> 0.674
     inf_rret=0                      #   14 Nov RETRACTION (MODEL CHANGE when on; cg27a_rret): at the next premises readout each written inference is judged by what the store
                                     #     read since (records stating the pair with 3 or fewer words between the names, and the pair's document PMI; rank sum); the least
                                     #     confirmed inf_rret_q are flagged, and flagged TAUGHT ones are retracted (no longer taught; unlikelihood rows) unless held as control

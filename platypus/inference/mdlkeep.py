@@ -10,6 +10,9 @@ The compressor is the trunk. On every record span read since the write whose FIR
 a matched prefix, the next byte (the same copy memory for every link). Probability = (1 - lam) * trunk + lam * link, lam per match depth,
 fitted by EM on links the store READ in earlier documents (label-free). Saving = trunk bits - mixture bits, summed over all spans since
 the write (accumulated across visits). Cost = 2 log2 (names in the store).
+kra93 (inf_mdl_null): the same saving for the link with each partner swapped for a name of the same store frequency is
+subtracted (excess); KEPT then needs saving > cost AND excess > 0. Offline, within the set the model writes (litests/preq_keep_null.py,
+SELECT_WRITTEN): AUC right vs wrong raw 0.575, excess 0.674.
 Offline (litests/preq_keep.py, byte n-gram compressor, 10k real documents, 2 seeds): kept read links right 0.47 / 0.55 vs dropped
 0.11 / 0.10; kept composed 0.30 / 0.18 vs 0.02 / 0.01; frequency-matched false links kept 2 of 3000; keeping everything costs 3-4% bits.
 """
@@ -99,21 +102,46 @@ def mdl_update(model, cfg, S_slot, RD, TN, W, ndv_, vis):
             if pos < len(lp) and np.isfinite(lp[pos]): trip.append((2.0 ** lp[pos], (1.0 / len(bs)) if s[pos] in bs else 0.0, d))
     lam = _fit_lam(trip) if len(trip) >= 200 else (_PM.get('mdl_lam') or [0.002, 0.4, 0.75, 0.74])
     _PM['mdl_lam'] = lam
+    nul = int(getattr(cfg, 'inf_mdl_null', 0))
+    if nul:                                                                    # 9 Dec kra93 FREQUENCY NULL: each link's partner swapped for a name of the same
+        fq = collections.Counter(n for r in RD for n in (r[1], r[2]))         #   store frequency (log2 bucket), fixed once per link; the saving the null
+        bk = collections.defaultdict(list)                                     #   link gets on the same spans is what popularity alone buys
+        for n, c in fq.items(): bk[int(math.log2(c))].append(n)
+        for b_ in bk.values(): b_.sort()
+        for k in TN:
+            if 'mdl_nul' in W[k]: continue
+            import zlib
+            rz = np.random.RandomState(zlib.crc32(repr(k).encode()) % (2 ** 31)); pick = []
+            for keep_, swap_ in ((k[0], k[1]), (k[1], k[0])):
+                pool = bk.get(int(math.log2(max(1, fq.get(swap_, 1)))), [])
+                z = None
+                for _t in range(10):
+                    if not pool: break
+                    c_ = pool[rz.randint(len(pool))]
+                    if c_ not in (keep_, swap_): z = c_; break
+                pick.append(z)
+            W[k]['mdl_nul'] = tuple(pick)                                     # (null partner of A, null partner of C)
     by = collections.defaultdict(list)
     for k in TN:
-        by[k[0]].append((k, k[1])); by[k[1]].append((k, k[0]))
-    sv = collections.Counter(); nsp = collections.Counter()
+        nA, nC = W[k].get('mdl_nul', (None, None)) if nul else (None, None)
+        by[k[0]].append((k, k[1], nA)); by[k[1]].append((k, k[0], nC))
+    sv = collections.Counter(); sv0 = collections.Counter(); nsp = collections.Counter()
+    def gain(s, lp, trig, val):
+        g = 0.0
+        for pos, d, b in _events(s, trig, _lat(val)):
+            if pos >= len(lp) or not np.isfinite(lp[pos]): continue
+            p = 2.0 ** lp[pos]; q = 1.0 if s[pos] == b else 0.0
+            g += math.log2((1 - lam[d]) * p + lam[d] * q) - lp[pos]
+        return g
     for i, r in enumerate(sp):
         s = txt[i]; lp = lps[i]; trig = _lat(r[1])
-        for k, other in by.get(r[1], ()):
+        for k, other, null in by.get(r[1], ()):
             if r[0] < since[k]: continue
-            nsp[k] += 1
-            for pos, d, b in _events(s, trig, _lat(other)):
-                if pos >= len(lp) or not np.isfinite(lp[pos]): continue
-                p = 2.0 ** lp[pos]; q = 1.0 if s[pos] == b else 0.0
-                sv[k] += math.log2((1 - lam[d]) * p + lam[d] * q) - lp[pos]
+            nsp[k] += 1; sv[k] += gain(s, lp, trig, other)
+            if null is not None: sv0[k] += gain(s, lp, trig, null)          # the same span, the partner swapped for its null
     for k in TN:
         W[k]['mdl'] = float(W[k].get('mdl', 0.0)) + float(sv[k]); W[k]['mdl_n'] = int(W[k].get('mdl_n', 0)) + int(nsp[k]); W[k]['mdl_nd'] = int(ndv_)
+        if nul: W[k]['mdl0'] = float(W[k].get('mdl0', 0.0)) + float(sv0[k])
     nn = len(set(n for r in RD for n in (r[1], r[2])))
     cost = float(getattr(cfg, 'inf_mdl_cost', 0.0)) or 2.0 * math.log2(max(2, nn))
     return cost, lam, dict(spans=len(sp), lam_spans=len(fsp), lam_preds=len(trip), names=nn)

@@ -1012,9 +1012,11 @@ def _rret_judge(cfg, RD, ndv_, vis, model=None, S_slot=None):
             from platypus.inference.compress import _cg_auc
             old9 = {k: bool(rel9[frozenset(k)] >= cm9 and (cdn9 <= 1 or len(dc9[frozenset(k)]) >= cdn9)) for k in TN}   # what the relational-record rule would do (readout)
             cost9, lam9, inf9 = mdl_update(model, cfg, S_slot, RD, TN, W, ndv_, vis); bd9 = []
+            nul9 = int(getattr(cfg, 'inf_mdl_null', 0)); raw9 = []             # kra93 FREQUENCY NULL: keep needs saving > cost AND saving > the null's
             for k in TN:
-                w = W[k]; m9 = float(w.get('mdl', 0.0))
-                if m9 > cost9: w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False, mdlkept=vis); cf9.append(w['truth'])
+                w = W[k]; m9 = float(w.get('mdl', 0.0)); x9 = m9 - float(w.get('mdl0', 0.0))
+                if nul9 and m9 > cost9: raw9.append(w['truth'])                #   (what the raw rule alone would keep: readout)
+                if m9 > cost9 and (not nul9 or x9 > 0): w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False, mdlkept=vis); cf9.append(w['truth'])
                 elif m9 < -cost9: w.update(tent=False, faded=vis, state='faded', judged=vis, flag=True, ret=False, mdlbad=vis); fd9.append(w['truth']); bd9.append(w['truth'])
                 elif vis - w['vis'] >= fv: w.update(tent=False, faded=vis, state='faded', judged=vis, flag=True, ret=False); fd9.append(w['truth'])
                 else: st9.append(w['truth'])
@@ -1028,7 +1030,10 @@ def _rret_judge(cfg, RD, ndv_, vis, model=None, S_slot=None):
                   f"{inf9['lam_preds']} predictions of links read earlier, {inf9['lam_spans']} spans) | {int(ev9.sum())} of {len(TN)} with evidence; KEPT now {rr(cf9)} | "
                   f"FADED now {rr(fd9)} (by cost {rr(bd9)}) | waiting {rr(st9)} || ALL SO FAR confirmed {rr(allc)}, faded {rr(allf)} || evaluation only: AUC right vs wrong of the "
                   f"saving {au9(ev9):.3f} (with evidence) | the RELATIONAL-RECORD rule would confirm {rr([W[k]['truth'] for k in TN if old9[k]])}; both {rr([W[k]['truth'] for k in TN if old9[k] and W[k].get('mdlkept') == vis])}"
-                  f" | e.g. " + "; ".join(f"{k[0]} ~ {k[1]} {W[k].get('mdl', 0.0):+.0f} bits ({'right' if W[k]['truth'] else 'wrong'})" for k in sorted(TN, key=lambda k: -abs(W[k].get('mdl', 0.0)))[:4]), flush=True)
+                  + (f" || FREQUENCY NULL (inf_mdl_null): kept only if the saving also beats the same link with a partner of the same store frequency; the "
+                     f"raw rule alone would keep {rr(raw9)} | AUC right vs wrong of the EXCESS (saving - null) "
+                     f"{(lambda xv: _cg_auc(xv[ev9 & y9], xv[ev9 & ~y9]) if (ev9 & y9).any() and (ev9 & ~y9).any() else float('nan'))(np.array([float(W[k].get('mdl', 0.0)) - float(W[k].get('mdl0', 0.0)) for k in TN])):.3f} vs raw saving {au9(ev9):.3f}" if nul9 else "")
+                  + f" | e.g. " + "; ".join(f"{k[0]} ~ {k[1]} {W[k].get('mdl', 0.0):+.0f} bits ({'right' if W[k]['truth'] else 'wrong'})" for k in sorted(TN, key=lambda k: -abs(W[k].get('mdl', 0.0)))[:4]), flush=True)
             return
         fix9 = int(getattr(cfg, 'inf_rti_fadefix', 1)); fx9 = 0                # 9 Dec kra93 FIX: the fade 'elif' below binds to the re-word 'if', so a pair CONFIRMED
         for k in TN:                                                           #   now (and not re-worded) was also counted tentative, or FADED if aged >= fv
