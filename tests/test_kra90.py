@@ -38,13 +38,13 @@ def test_readout_runs(monkeypatch, capsys, belief=0.0):
     monkeypatch.setattr(K, '_km_prefix_states', fake_states)
     from platypus.inference.latcomp import lc_readout
     c = Config(); c.inf_lc = 1; c.inf_lc_steps = 200; c.inf_premises_visits = 1; c.inf_lc_docs = 400
-    if belief: c.inf_lc_belief = belief; c.inf_lc_hidden = 16; c.inf_lc_dim = 8
+    if belief: c.inf_lc_belief = belief; c.inf_lc_hidden = 16; c.inf_lc_dim = 8; c.inf_lc_few = 1
     m = torch.nn.Linear(1, 1)
     lc_readout(m, c, 1)
     out = capsys.readouterr().out
     assert '[LATENT COMPOSITION | visit 2]' in out, out
     assert 'skipped' in out or ('ORIGINAL first among candidates' in out and 'A+B HYBRID' in out and 'RENAMED' in out), out
-    if belief and 'skipped' not in out: assert 'BELIEF GATE' in out, out
+    if belief and 'skipped' not in out: assert 'BELIEF GATE' in out and 'FEW-PAIR NAMING' in out, out
 
 
 def test_readout_runs_belief_small_net(monkeypatch, capsys):

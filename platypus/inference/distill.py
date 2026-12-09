@@ -722,6 +722,36 @@ def _dt_items(ents, rs, n):
     return out
 
 
+def _dw_probe_rank(model, S_slot, probe, hprobe, pool, vis, k=10):
+    """9 Dec kra95 (readout): the trunk alone ranks each fact's answer among k candidates (its own + k-1 answers of other facts, the same
+    relation where possible) by the summed log-probability of the answer bytes after 'It is on record that A r '; a fact can be IN the
+    weights (ranked first) while open recall misses it (O'Neill 2026: forgotten facts keep most of their log-probability gain)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    byr = collections.defaultdict(set); alla = sorted({e['ans'] for e in pool if e['key'][0] == 'fact'})
+    for e in pool:
+        if e['key'][0] == 'fact': byr[e['r']].add(e['ans'])
+    def one(es, salt):
+        rr = np.random.RandomState(9797 + vis + salt); first = []; rank = []
+        for e in es:
+            if e['key'][0] != 'fact': continue
+            oth = sorted(byr[e['r']] - {e['ans']}); oth = oth if len(oth) >= k - 1 else sorted(set(alla) - {e['ans']})
+            if len(oth) < k - 1: continue
+            cands = [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), k - 1, replace=False)]
+            pb = f"It is on record that {e['A']} {e['r']} ".encode('latin-1', 'replace'); sc = []
+            X, _ = _ws_batch(model, [pb + (c + '.').encode('latin-1', 'replace') for c in cands])
+            with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, int(S_slot(e['d']))).float(), -1)
+            for j, c in enumerate(cands):
+                n = len((c + '.').encode('latin-1', 'replace')); p0 = len(pb) - 1
+                if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): sc.append(-1e9); continue
+                sc.append(float(lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum()))
+            o = int((np.array(sc[1:]) > sc[0]).sum()); first.append(o == 0); rank.append(o + 1)
+        return first, rank
+    t1, tr = one(probe, 0); c1, cr = one(hprobe, 1)
+    m = lambda x: float(np.mean(x)) if x else float('nan'); se = lambda x: (m(x) * (1 - m(x)) / max(1, len(x))) ** 0.5 if x else float('nan')
+    print(f"  [CONSOLIDATION, RANK | visit {vis + 1}] (readout, inf_distill_probe_rank) the trunk alone ranks the answer among {k} (chance {1 / k:.2f}): TAUGHT first "
+          f"{m(t1):.3f} +- {se(t1):.3f}, mean rank {m(tr):.2f} (n {len(t1)}) || CONTROL, never taught first {m(c1):.3f} +- {se(c1):.3f}, mean rank {m(cr):.2f} (n {len(c1)})", flush=True)
+
+
 def _dt_recall(model, S_slot, ents):
     """open-ended recall from the trunk (memory and store off) in the test wordings: conclusions the standard held-out wordings, facts a
     new frame and a paraphrased relation"""
@@ -2299,6 +2329,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                 r32 = _dt_recall(model, S_slot, D['probe'][:32]); h32 = _dt_recall(model, S_slot, D['hprobe'][:32]) if D.get('hprobe') else None
                 print(f"  [CONSOLIDATION, BIGGER SAMPLE | visit {vis + 1}] (readout, inf_distill_probe_n) the trunk alone, test wordings, after the visit: TAUGHT {se9(r)} || "
                       f"CONTROL, never taught {se9(h)} || the first 32 alone (as without the option): taught {f(r32)}, control {f(h32)}", flush=True)
+                if int(getattr(cfg, 'inf_distill_probe_rank', 0)):
+                    try: _dw_probe_rank(model, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis)
+                    except Exception as e9: _fail('inference.distill:probe_rank'); print(f"  [CONSOLIDATION, RANK] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "
@@ -2571,6 +2604,13 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         cache = None
         if float(getattr(cfg, 'inf_distill_wake_akl', 0.0)) > 0 or int(getattr(cfg, 'inf_distill_repair', 0)):
             cache = _dw_cache(model, cfg, S_, S_slot, set([int(s) for s in oslots] + ([int(vslot)] if vslot is not None else [])), vis)
+            if int(getattr(cfg, 'inf_distill_wake_akl_fix', 0)):              # 9 Dec kra95 FIXED ANCHOR (after O'Neill 2026: a KL to the ORIGINAL model, not the
+                FX9 = model.__dict__.setdefault('_akl_fixed', {})              #   model's own latest state, kept facts 36% vs 1%): each slot's anchor targets are
+                for s9, v9 in cache.items():                                   #   frozen at the first sleep that caches it (sentences and log-probabilities)
+                    if s9 not in FX9: FX9[s9] = (v9, vis)
+                cache = {s9: FX9[s9][0] for s9 in cache}
+                print(f"  [SOFT ANCHOR, FIXED TARGETS | visit {vis + 1}] (inf_distill_wake_akl_fix) anchor targets per slot frozen since visit: "
+                      + ", ".join(f"slot {s9} v{FX9[s9][1] + 1}" for s9 in sorted(cache)), flush=True)
         hpool = {}
         if int(getattr(cfg, 'inf_distill_wake_hint', 0)):
             H = (D or {}).get('hst')

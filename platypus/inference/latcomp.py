@@ -143,6 +143,25 @@ def _lc_readout(model, cfg, vis):
                     for rl in (PRD.get((h, t)) or ()):
                         if rl in TOPS: acc[rl].append(code(ctx(d, h, t), False).mean(0))
         PROTO = {rl: F.normalize(torch.stack(L).mean(0), dim=-1) for rl, L in acc.items()}
+        FEWV = {}                                                              # kra90b FEW-PAIR NAMING (after Balestriero & LeCun 2026: one map on ~10 pairs):
+        if int(getattr(cfg, 'inf_lc_few', 0)) or float(getattr(cfg, 'inf_lc_belief', 0.0)) > 0:   #   (on with the belief gate) relation r named by the mean code of only n told pairs (3 draws), or by a
+            rf = random.Random(seed + 77)                                      #   budget of n per relation spent on pairs chosen WITHOUT labels for diversity
+            for n in (1, 3, 10, 30):                                           #   (k-means++ over every told pair's code: the anchor picks what to label)
+                for dr in range(3):
+                    FEWV[f'n={n} d{dr}'] = {rl: F.normalize(torch.stack(rf.sample(L, min(n, len(L)))).mean(0), dim=-1) for rl, L in acc.items()}
+            TPz = [(F.normalize(z, dim=-1), rl) for rl, L in sorted(acc.items()) for z in L]
+            if TPz:
+                Zt = torch.stack([z for z, _ in TPz])
+                for n in (3, 10):
+                    bud = n * len(acc); pick = [rf.randrange(len(TPz))]; d2 = 1 - Zt @ Zt[pick[0]]
+                    while len(pick) < min(bud, len(TPz)):
+                        p_ = (d2.clamp(min=0) ** 2).numpy().astype(np.float64)
+                        if p_.sum() <= 0: break
+                        j = int(np.random.RandomState(len(pick) + seed).choice(len(TPz), p=p_ / p_.sum())); pick.append(j); d2 = torch.minimum(d2, 1 - Zt @ Zt[j])
+                    for nm_, ix_ in ((f'diverse budget {n}/rel', pick), (f'random budget {n}/rel', rf.sample(range(len(TPz)), min(bud, len(TPz))))):
+                        by_ = collections.defaultdict(list)
+                        for j in ix_: by_[TPz[j][1]].append(TPz[j][0])
+                        FEWV[nm_] = {rl: F.normalize(torch.stack(L).mean(0), dim=-1) for rl, L in by_.items()}
     PRIOR = collections.defaultdict(collections.Counter)
     for d in TOLD:
         for (x, y) in PC[d]:
@@ -171,7 +190,7 @@ def _lc_readout(model, cfg, vis):
         k = (d, x, y, rn)
         if k not in PCC: PCC[k] = F.normalize(code(ctx(d, x, y), rn).mean(0), dim=-1)
         return PCC[k]
-    rk = lambda v: np.argsort(np.argsort(v)) / max(1, len(v) - 1); out = {}; BEL = {}
+    rk = lambda v: np.argsort(np.argsort(v)) / max(1, len(v) - 1); out = {}; BEL = {}; FEWO = {}
     with torch.no_grad():
         for rn in (False, True):
             res = collections.defaultdict(list)
@@ -180,12 +199,15 @@ def _lc_readout(model, cfg, vis):
                 for x in cands:
                     br = [b for b in A_[a] if b in A_.get(x, ()) and b not in (a, x)]
                     sc['BRIDGES'].append(len(br) + 1e-3 * rs.random()); sc['PRIOR'].append((0 if rn else PRIOR[rl][x]) + 1e-3 * rs.random())
-                    ba, bb = -1.0, -9.0
+                    ba, bb = -1.0, -9.0; vs = []
                     for b in br:
                         p1, p2 = pdist(d, a, b, rn), pdist(d, b, x, rn)
                         if p1 is not None and p2 is not None: ba = max(ba, float(np.einsum('i,j,ij->', p1, p2, CONF[:, :, CI[rl]])))
-                        if rl in PROTO: bb = max(bb, float(F.normalize(g(torch.cat([pc(d, a, b, rn), pc(d, b, x, rn)])), dim=-1) @ PROTO[rl]))
+                        if rl in PROTO:
+                            v = F.normalize(g(torch.cat([pc(d, a, b, rn), pc(d, b, x, rn)])), dim=-1); vs.append(v); bb = max(bb, float(v @ PROTO[rl]))
                     sc['A ENFORCED'].append(ba + 1e-6 * rs.random()); sc['B LEARNED'].append(bb + 1e-6 * rs.random())
+                    for vk, PV in FEWV.items():
+                        sc['_few_' + vk].append((max(float(v @ PV[rl]) for v in vs) if (vs and rl in PV) else -9.0) + 1e-6 * rs.random())
                 sc['A+B HYBRID'] = list(rk(sc['A ENFORCED']) + rk(sc['B LEARNED']) + 1e-6 * np.random.RandomState(len(res['BRIDGES'])).rand(len(cands)))
                 for k, v in sc.items(): res[k].append(int(np.argmax(v)) == 0)
                 if blf > 0:                                                    # margin of the top candidate over the second (rank-free for A+B: raw sums)
@@ -193,12 +215,21 @@ def _lc_readout(model, cfg, vis):
                         v = np.sort(np.asarray(sc[k], float))[::-1]; res['_m_' + k].append(float(v[0] - v[1]))
                     res['_cal'].append(d in CALD)
             out[rn] = {k: float(np.mean(v)) for k, v in res.items() if not k.startswith('_')}
+            if FEWV:
+                agg = collections.defaultdict(list)
+                for k, v in res.items():
+                    if k.startswith('_few_'): agg[k[5:].rsplit(' d', 1)[0] if k[5:].startswith('n=') else k[5:]].append(float(np.mean(v)))
+                FEWO[rn] = {k: (float(np.mean(v)), float(np.std(v))) for k, v in agg.items()}
             if blf > 0: BEL[rn] = res
     ch = float(np.mean([1 / len(q[4]) for q in Q]))
     print(f"  [LATENT COMPOSITION | visit {vis + 1}] kra90 on the TRUNK's codes: {len(docs)} distant documents ({len(TEST)} test, {len(TOLD)} told), {len(CT)} contexts, "
           f"{len(tri)} training chains, composition loss {float(lc.detach()):.3f} (chance {np.log(NB):.2f}), renaming loss {float(li.detach()):.3f}; {len(Q)} queries, chance {ch:.3f}", flush=True)
     for rn in (False, True):
         print(f"  [LATENT COMPOSITION | visit {vis + 1}] {'RENAMED ' if rn else 'ORIGINAL'} first among candidates: " + " | ".join(f"{k} {v:.3f}" for k, v in out[rn].items()), flush=True)
+    for rn, fo in FEWO.items():
+        print(f"  [LATENT COMPOSITION, FEW-PAIR NAMING | visit {vis + 1}] kra90b (readout) {'RENAMED' if rn else 'ORIGINAL'}: B LEARNED with each relation named by only n "
+              f"told pairs (mean of 3 draws) or a label budget chosen without labels (diverse) vs at random; all told pairs: {out[rn]['B LEARNED']:.3f} || "
+              + " | ".join(f"{k} {m:.3f}" + (f" +-{sd:.3f}" if k.startswith('n=') else "") for k, (m, sd) in fo.items()), flush=True)
     if blf > 0: _lc_belief_report(BEL, blf, vis, ch)
     model.__dict__['_lc_last'] = out
 

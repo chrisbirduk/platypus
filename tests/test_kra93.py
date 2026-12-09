@@ -64,3 +64,21 @@ def test_mdl_null_excess(monkeypatch):
     assert w['mdl'] > cost and w['mdl'] - w['mdl0'] > 0        # the true partner beats its frequency null
     n0 = w['mdl_nul']; M.mdl_update(None, cfg, lambda i: 0, RD, list(W), W, 80, 2)
     assert w['mdl_nul'] == n0                                   # the null is fixed once per link
+
+
+def test_probe_rank_readout(monkeypatch, capsys):
+    """kra95: the rank readout runs on a fake trunk that prefers the true answer's first byte"""
+    import torch
+    import platypus.inference.closed_form as CF
+    def fb(model, txt):
+        L = max(len(t) for t in txt); X = torch.zeros(len(txt), L, dtype=torch.long)
+        for i, t in enumerate(txt): X[i, :len(t)] = torch.tensor(list(t))
+        return X, None
+    def fr(model, X, sl, grad_=False):
+        lg = torch.zeros(X.shape[0], X.shape[1], 256); lg[:, :, ord('T')] = 5.0; return lg
+    monkeypatch.setattr(CF, '_ws_batch', fb); monkeypatch.setattr(CF, '_ws_run', fr)
+    mk = lambda i, ans: dict(key=('fact', f'N{i}', 'knows', ans), A=f'N{i}', r='knows', ans=ans, d=1)
+    pool = [mk(i, ('Tom' if i < 5 else f'Xa{i}')) for i in range(30)]
+    D._dw_probe_rank(None, lambda d: 0, pool[:5], pool[5:10], pool, 2)
+    out = capsys.readouterr().out
+    assert 'CONSOLIDATION, RANK | visit 3' in out and 'TAUGHT first 1.000' in out, out
