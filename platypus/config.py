@@ -574,8 +574,11 @@ class Config:
     inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
+    inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
+                                    #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
     inf_fm_consol_pool=0            #   9 Dec kra93 BIGGER CONSOLIDATION TEST: per visit up to this many more planted facts read-not-recorded enter the ledger
                                     #     when the store holds their sentence with the right object (taught, a fifth held back as control); 0 = the 64-fact probe only
+                                    #     (kra93 s6: only ~200 such facts exist, +15 entered - too few; use inf_distill_probe_n)
     inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
     inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
     inf_kmc_rulej_e2=0              #   6 Dec kra82: readout - latent search by energy over route J's operators (min over the K most likely bridges), energy abstention

@@ -2274,6 +2274,11 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                   f"(weight {float(cfg.inf_distill_wake):g}), answer loss {np.mean(ls[:20]) if ls else float('nan'):.3f} (first 20) -> {np.mean(ls[-20:]) if ls else float('nan'):.3f} (last 20) | "
                   f"from the trunk, test wordings, after the visit: {len(D['probe'])} taught facts {f(r)} || CONTROL, {len(D['hprobe'])} never-taught {f(h)}"
                   + (f" | soft anchor KL during the visit {np.mean(ak[:20]):.4f} (first 20) -> {np.mean(ak[-20:]):.4f} (last 20)" if ak else ""), flush=True)
+            if len(D['probe']) > 32:                                             # kra93: standard errors, and the first 32 alone (comparable with runs without it)
+                se9 = lambda x: " | ".join(f"{k} {v[0]:.3f} +- {(v[0] * (1 - v[0]) / max(1, v[1])) ** 0.5:.3f} ({v[1]} questions; a fact has 1-2 wordings)" for k, v in x.items() if v[1]) if x else "none"
+                r32 = _dt_recall(model, S_slot, D['probe'][:32]); h32 = _dt_recall(model, S_slot, D['hprobe'][:32]) if D.get('hprobe') else None
+                print(f"  [CONSOLIDATION, BIGGER SAMPLE | visit {vis + 1}] (readout, inf_distill_probe_n) the trunk alone, test wordings, after the visit: TAUGHT {se9(r)} || "
+                      f"CONTROL, never taught {se9(h)} || the first 32 alone (as without the option): taught {f(r32)}, control {f(h32)}", flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "
@@ -2524,6 +2529,12 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         rs = np.random.RandomState(int(cfg.seed) + 9393 + vis)
         probe = [ents[int(i)] for i in rs.choice(len(ents), min(32, len(ents)), replace=False)] if ents else []
         hprobe = [held[int(i)] for i in rs.choice(len(held), min(32, len(held)), replace=False)] if held else []
+        pn9 = int(getattr(cfg, 'inf_distill_probe_n', 32))
+        if pn9 > 32:                                                             # 9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): the same first 32 taught and
+            rx9 = np.random.RandomState(int(cfg.seed) + 7171 + vis)              #   32 control facts, plus more from their own random stream (the training
+            for L9, src9 in ((probe, ents), (hprobe, held)):                     #   draws are unchanged); [DISTILLATION, INTERLEAVED] then reports n and
+                have9 = {id(e) for e in L9}; rest9 = [e for e in src9 if id(e) not in have9]   #   a standard error
+                L9.extend(rest9[int(i)] for i in rx9.permutation(len(rest9))[:max(0, pn9 - len(L9))])
         bysl = {}
         for rw in rows: bysl.setdefault(rw[2], []).append(rw)
         w = {}
