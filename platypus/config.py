@@ -574,6 +574,8 @@ class Config:
     inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
+    inf_fm_consol_pool=0            #   9 Dec kra93 BIGGER CONSOLIDATION TEST: per visit up to this many more planted facts read-not-recorded enter the ledger
+                                    #     when the store holds their sentence with the right object (taught, a fifth held back as control); 0 = the 64-fact probe only
     inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
     inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
     inf_kmc_rulej_e2=0              #   6 Dec kra82: readout - latent search by energy over route J's operators (min over the K most likely bridges), energy abstention
@@ -892,6 +894,7 @@ class Config:
     inf_kmc_rulej_adopt=0           #   2 Dec kra69: 1 = rules found by route J's latent program search (composite relations of the rule world) are ADOPTED as rules for writes and step-by-step answers; 2 = every relation with 5+ recorded facts searched (no oracle list)
     inf_kmc_rulej_adopt_min=0.8     #   2 Dec kra69: the adopted program must be right on at least this share of the composite's recorded examples (local checks: lower, to exercise the path)
     inf_rti_tentative=0             #   19 Nov kra12 MODEL CHANGE: real-text inferences written TENTATIVE; taught and in the memory only once a later relational record confirms them
+    inf_rti_fadefix=1               #   9 Dec kra93 FIX: a pair confirmed this pass is no longer also counted tentative or faded (the fade 'elif' bound to the re-word 'if'); 0 = old path
     inf_rti_fade=4                  #   19 Nov kra12: visits after which an unconfirmed tentative inference fades (removed; never taught against)
     inf_rti_conf_min=1              #   19 Nov kra12: relational records of the pair since the write needed to confirm
     inf_rti_conf_rated=0            #   20 Nov kra17 (MODEL CHANGE when 1): only a record the seeded reader puts in its top half confirms a tentative inference

@@ -1030,8 +1030,17 @@ def _rret_judge(cfg, RD, ndv_, vis, model=None, S_slot=None):
                   f"saving {au9(ev9):.3f} (with evidence) | the RELATIONAL-RECORD rule would confirm {rr([W[k]['truth'] for k in TN if old9[k]])}; both {rr([W[k]['truth'] for k in TN if old9[k] and W[k].get('mdlkept') == vis])}"
                   f" | e.g. " + "; ".join(f"{k[0]} ~ {k[1]} {W[k].get('mdl', 0.0):+.0f} bits ({'right' if W[k]['truth'] else 'wrong'})" for k in sorted(TN, key=lambda k: -abs(W[k].get('mdl', 0.0)))[:4]), flush=True)
             return
-        for k in TN:
+        fix9 = int(getattr(cfg, 'inf_rti_fadefix', 1)); fx9 = 0                # 9 Dec kra93 FIX: the fade 'elif' below binds to the re-word 'if', so a pair CONFIRMED
+        for k in TN:                                                           #   now (and not re-worded) was also counted tentative, or FADED if aged >= fv
             w = W[k]; fk = frozenset(k)
+            ok9 = rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9)
+            if fix9 and ok9:
+                w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False); cf9.append(w['truth'])
+                if int(getattr(cfg, 'inf_rti_conf_retype', 0)) and rw9.get(fk):
+                    cl9 = [x for x in rw9[fk] if 1 <= len(x[1].split()) <= 4 and all(t.isalpha() for t in x[1].split()) and x[1] not in _RRET_LISTW and x[1] not in ('and', 'or', 'with', 'to')]
+                    if cl9: X9, w9_, Y9 = collections.Counter(cl9).most_common(1)[0][0]; w.update(th=X9, tw=w9_, tt=Y9, retyped=vis)
+                continue
+            if not fix9 and ok9 and not (int(getattr(cfg, 'inf_rti_conf_retype', 0)) and rw9.get(fk)) and (vis - w['vis'] >= fv): fx9 += 1   # (old path: confirmed then faded)
             if rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9): w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False); cf9.append(w['truth'])
             if rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9) and int(getattr(cfg, 'inf_rti_conf_retype', 0)) and rw9.get(fk):   # 21 Nov kra23 RE-WORD ON
                 cl9 = [x for x in rw9[fk] if 1 <= len(x[1].split()) <= 4 and all(t.isalpha() for t in x[1].split()) and x[1] not in _RRET_LISTW and x[1] not in ('and', 'or', 'with', 'to')]
@@ -1045,7 +1054,8 @@ def _rret_judge(cfg, RD, ndv_, vis, model=None, S_slot=None):
         print(f"  [CONFIRM AND CONSOLIDATE | visit {vis + 1}] MODEL CHANGE: tentative inferences judged on documents read since their write (a relational record of the pair "
               f"confirms; unconfirmed after {fv} visits fade - removed, never taught against): CONFIRMED now {rr(cf9)} | FADED now {rr(fd9)} | still tentative {rr(st9)} || "
               f"ALL SO FAR: confirmed {rr(allc)}, faded {rr(allf)}, tentative {rr([w['truth'] for w in W.values() if w.get('tent')])} | any later record of the pair "
-              f"(plain recurrence, evaluation) {sum(1 for k in TN if any9[frozenset(k)])} of {len(TN)}", flush=True)
+              f"(plain recurrence, evaluation) {sum(1 for k in TN if any9[frozenset(k)])} of {len(TN)}"
+              + ("" if fix9 else f" | OLD PATH (inf_rti_fadefix 0): confirmed then faded in the same pass {fx9}"), flush=True)
         return
     groups = collections.defaultdict(list)
     for k, w in W.items():

@@ -382,6 +382,7 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
                     for i_ in range(len(q_['names']) - 1):
                         A9, B9, r9, d9 = q_['names'][i_], q_['names'][i_ + 1], q_['rels'][i_], q_['doms'][i_]
                         if d9 in vd_ and r9 not in bysub.get(A9, {}): cand_.append((A9, r9, B9, d9))
+                model.__dict__['_fm_cand'] = list(cand_)                         # kra93: the whole read-not-recorded pool (the bigger consolidation ledger)
                 for i_ in rs.permutation(len(cand_))[:nq]:
                     A9, r9, B9, d9 = cand_[int(i_)]; a, c = ask(A9, r9, d9); D_.append((a == B9, c, A9, r9, a, B9, d9))
             except Exception as e9:
@@ -627,7 +628,7 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
                 ok9 = bool(a) and not a.lower().startswith(_DT_REFUSE) and float(_c) >= lconf          # kra81: and the trunk is confident enough
                 lg9 = (rec is None and e is None and lgate and not _fm_teach_ctl(A, r, B) and ok9)   # kra78 LEDGER GATE: a TAUGHT
                 sim.append(dict(ctl=_fm_teach_ctl(A, r, B), a=a, B=B, c=float(_c)))
-                rows.append(dict(age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
+                rows.append(dict(pool=((A, r, B, d) in (model.__dict__.get('_fm_cons_pool') or ())), age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
                                  sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None)),   #   whose sentence is gone and the
                                  sys2=(sysr or (lg9 and a == B)), wrong2=((not sysr and (rec is not None or e is not None)) or (lg9 and a != B)),   #   name memory never recorded:
                                  unk2=(rec is None and e is None and not lg9)))                #   the TRUNK answers (it was verified from a read sentence and taught)
@@ -636,9 +637,20 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
         if len(x) > 6:
             e = ev(x[2], x[3])
             if e is not None and same(e, x[5]) and (x[2], x[3], x[5], x[6]) not in L: L[(x[2], x[3], x[5], x[6])] = vis; new += 1
+    pool = int(getattr(cfg, 'inf_fm_consol_pool', 0)); pnew = 0; pseen = 0
+    if pool > 0:                                                              # 9 Dec kra93 BIGGER CONSOLIDATION TEST: more planted facts read-not-recorded
+        cand = model.__dict__.get('_fm_cand') or []                           #   enter the ledger (same criterion: the store holds their sentence with the
+        rs9 = np.random.RandomState(int(cfg.seed) + 9393 + vis)              #   right object); own random stream, the other readouts' draws are unchanged
+        for i9 in rs9.permutation(len(cand)):
+            if pnew >= pool: break
+            A9, r9, B9, d9 = cand[int(i9)]
+            if (A9, r9, B9, d9) in L: continue
+            pseen += 1; e = ev(A9, r9)
+            if e is not None and same(e, B9): L[(A9, r9, B9, d9)] = vis; pnew += 1; model.__dict__.setdefault('_fm_cons_pool', set()).add((A9, r9, B9, d9))
     ctl = mean([bool(x[0]) for x in D_ or ()])
     f = lambda R, k: f"{mean([x[k] for x in R]):.2f}"
-    msg = (f"  [CONSOLIDATION OF READ ANSWERS | visit {vis + 1}] ledger {len(L)} facts first answered RIGHT from a read sentence ({new} new this visit) || "
+    msg = (f"  [CONSOLIDATION OF READ ANSWERS | visit {vis + 1}] ledger {len(L)} facts first answered RIGHT from a read sentence ({new} new this visit"
+           + (f"; +{pnew} from the bigger pool, {pseen} of {len(model.__dict__.get('_fm_cand') or [])} read-not-recorded checked" if pool > 0 else "") + ") || "
            f"asked again from EARLIER visits ({len(rows)}): TRUNK ALONE right {f(rows, 'trunk')} | still answered from a live read sentence {f(rows, 'store')} | "
            f"now recorded by the name memory {f(rows, 'rec')} | SYSTEM right {f(rows, 'sys')}, wrong {f(rows, 'wrong')}, UNKNOWN (sentence gone, never recorded) "
            f"{f(rows, 'unk')} || control: the trunk on this visit's read-not-recorded facts right {ctl:.2f}")
@@ -647,6 +659,11 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
     if int(getattr(cfg, 'inf_fm_teach_read', 0)):                             # kra76: taught against the never-taught control fifth
         T9 = [x for x in rows if not x['ctl']]; C9 = [x for x in rows if x['ctl']]
         msg += f" || TAUGHT ({len(T9)}): trunk alone {f(T9, 'trunk')} | CONTROL, never taught ({len(C9)}): trunk alone {f(C9, 'trunk')}"
+        if pool > 0:                                                          # kra93: the binomial standard error, so a change can be read against it
+            se9 = lambda R: (lambda p_: f"{(p_ * (1 - p_) / len(R)) ** 0.5:.3f}")(mean([x['trunk'] for x in R])) if R else "nan"
+            msg += f" (standard error: taught {se9(T9)}, control {se9(C9)}; trunk alone all {f(rows, 'trunk')} +- {se9(rows)})"
+            P9 = [x for x in T9 if not x['pool']]; Q9 = [x for x in T9 if x['pool']]
+            msg += f" | TAUGHT by origin: the 64-fact probe ({len(P9)}) trunk alone {f(P9, 'trunk')} | the bigger pool ({len(Q9)}) {f(Q9, 'trunk')}"
     for ag in sorted(set(x['age'] for x in rows)):
         R = [x for x in rows if x['age'] == ag]
         msg += f" | {ag} visit{'s' if ag > 1 else ''} later ({len(R)}): trunk {f(R, 'trunk')}, store {f(R, 'store')}, recorded {f(R, 'rec')}, unknown {f(R, 'unk')}"
