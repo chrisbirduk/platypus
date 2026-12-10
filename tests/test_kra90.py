@@ -107,3 +107,39 @@ def test_kra96_agreement_gate_report(capsys):
     seg = line.split('B, A AGREES:')[1]
     assert 'none reaches it' not in seg and 'threshold -inf' not in seg, seg
     assert float(seg.split('right when answering ')[1][:4]) >= 0.8, seg
+
+
+def test_kra98_memory_helpers():
+    """kra98: exact recall and read vs never-read from noisy queries; a rotation recovers keys stored in another basis"""
+    from platypus.inference.latcomp import _mem_eval, _procrustes, _corrupt
+    g = torch.Generator().manual_seed(0); K = torch.nn.functional.normalize(torch.randn(3000, 32, generator=g), dim=-1)
+    rd = list(range(200)); Qr = torch.nn.functional.normalize(K[:200] + 0.05 * torch.randn(200, 32, generator=g), dim=-1)
+    Qn = torch.nn.functional.normalize(torch.randn(200, 32, generator=g), dim=-1)
+    res = _mem_eval(K, rd, Qr, Qn, sizes=(1000, 0))
+    assert set(res) == {1000, 3000} and res[3000][0] > 0.95 and res[3000][1] > 0.95 and res[3000][2] < 0.05, res
+    Q, _ = torch.linalg.qr(torch.randn(32, 32, generator=g)); R = _procrustes(K[:500] @ Q, K[:500])
+    assert torch.allclose(K[600:700] @ Q @ R, K[600:700], atol=1e-4)
+    t = 'the quick brown fox jumps'; assert _corrupt(t, 1) == _corrupt(t, 1) and len(_corrupt(t, 1)) < len(t)
+
+
+def test_kra98_readout_runs(monkeypatch, capsys):
+    """kra98: the readout with the instance objective and the memory runs (memory skipped on the toy's repeated texts)"""
+    import platypus.inference.premises as P
+    import platypus.inference.kmem as K
+    monkeypatch.setattr(P, '_load_distant', lambda cfg: None)
+    rs = random.Random(0); R = []; PRD = {}
+    for di in range(800):
+        t, r_, c, p = f"T{di}", f"R{di % 40}", f"C{di % 6}", f"P{di}"
+        for (a, w, b) in ((t, f'lies within the region {di}', r_), (r_, 'of', c), (p, 'born in', t), (t, 'and', p), (t, 'in', c)):
+            R.append((di, a, b, w, w.split()[-1], 1 + len(w.split()), True, ''))
+        PRD.setdefault((t, r_), set()).add('P131'); PRD.setdefault((r_, c), set()).add('P17'); PRD.setdefault((p, t), set()).add('P19'); PRD.setdefault((t, c), set()).add('P17')
+    P._PM.update(R=R, ND=800, PRD=PRD)
+    def fake_states(model, texts):
+        v = torch.stack([torch.randn(16, generator=torch.Generator().manual_seed(zlib.crc32(t.strip().encode()) % 99991)) for t in texts]); return v, v
+    monkeypatch.setattr(K, '_km_prefix_states', fake_states)
+    from platypus.inference.latcomp import lc_readout
+    c = Config(); c.inf_lc = 1; c.inf_lc_steps = 60; c.inf_premises_visits = 1; c.inf_lc_docs = 800; c.inf_lc_inst = 1.0; c.inf_lc_mem = 1
+    m = torch.nn.Linear(1, 1); lc_readout(m, c, 0); lc_readout(m, c, 1)
+    out = capsys.readouterr().out
+    assert 'LATENT MEMORY | visit 2' in out and 'Traceback' not in out and 'unavailable' not in out, out
+    assert 'exact @1' in out and 'LATENT MEMORY, ACROSS VISITS | visit 2' in out, out

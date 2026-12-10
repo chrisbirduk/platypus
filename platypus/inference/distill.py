@@ -811,6 +811,115 @@ def _dw_probe_recog(model, S_slot, probe, hprobe, pool, vis, k=20, cap=250, prec
     print(f"  [CONSOLIDATION, RECOGNITION | visit {vis + 1}] kra97 (readout, inf_distill_probe_recog) the trunk alone picks the answer among {k} names read in the "
           f"same relation (chance {1 / k:.3f}) || " + " || ".join(parts), flush=True)
 
+
+def _dw_lp_batch(model, pcs, sl):
+    """summed log-probability of each candidate's bytes after its prefix, and whether greedy decoding reproduces it (teacher-forced argmax)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    X, _ = _ws_batch(model, [pb + ab for pb, ab in pcs])
+    with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+    out = []
+    for j, (pb, ab) in enumerate(pcs):
+        n = len(ab); p0 = len(pb) - 1
+        if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): out.append((-1e9, False)); continue
+        seg = lp[j, p0:p0 + n]; tg = X[j, p0 + 1:p0 + n + 1]
+        out.append((float(seg.gather(-1, tg[:, None]).sum()), bool((seg.argmax(-1)[:-1] == tg[:-1]).all())))
+    return out
+
+
+def _dw_rp_weights(model, cfg, S_slot, bysl, w, ents, vis, k=10, cap=600):
+    """10 Dec kra99 RETRIEVAL PRACTICE (MODEL CHANGE when inf_distill_wake_rp > 0): the trunk ranks most taught answers first among
+    candidates but cannot write them out (recognition 0.33-0.42 vs open recall 0.10-0.12, kra97, 2 seeds). At each sleep, up to `cap` taught
+    facts are checked in a TAUGHT wording: RECALLED (greedy reproduces the answer), RECOGNISED NOT RECALLED (ranked first among k names of the
+    same relation, not reproduced), or NEITHER. The next visit's question rows of the recognised-not-recalled facts are drawn x rp more often
+    (same row budget): practice where the answer is stored but not retrievable (after the testing effect)."""
+    rp = float(getattr(cfg, 'inf_distill_wake_rp', 0.0))
+    if rp <= 0 or not bysl: return
+    byr = collections.defaultdict(set)
+    for e in ents:
+        if e['key'][0] == 'fact': byr[e['r']].add(e['ans'])
+    first = {}
+    for sl, pool in bysl.items():
+        for rw in pool:
+            if rw[3] not in first: first[rw[3]] = (rw[0], sl)
+    facts = [e for e in ents if e['key'][0] == 'fact' and repr(e['key']) in first]
+    rr = np.random.RandomState(int(cfg.seed) + 4242 + vis); facts = [facts[int(i)] for i in rr.permutation(len(facts))[:cap]]
+    st = collections.Counter(); RNR = set()
+    for e in facts:
+        oth = sorted(byr[e['r']] - {e['ans']})
+        if len(oth) < k - 1: st['too few candidates'] += 1; continue
+        cands = [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), k - 1, replace=False)]; pb, sl = first[repr(e['key'])]
+        sc = _dw_lp_batch(model, [(pb, (c + '.').encode('latin-1', 'replace')) for c in cands], sl)
+        if sc[0][1]: st['recalled'] += 1
+        elif all(sc[0][0] > v for v, _ in sc[1:]): st['recognised, not recalled'] += 1; RNR.add(repr(e['key']))
+        else: st['neither'] += 1
+    nr = 0; tot = 0
+    for sl, pool in bysl.items():
+        a_ = np.array(w[sl], float) if sl in w else np.full(len(pool), 1.0 / len(pool))
+        m_ = np.array([rp if rw[3] in RNR else 1.0 for rw in pool]); nr += int((m_ > 1).sum()); tot += len(pool)
+        a_ = a_ * m_; w[sl] = a_ / a_.sum()
+    n = sum(st.values())
+    print(f"  [RETRIEVAL PRACTICE | visit {vis + 1}] kra99 (inf_distill_wake_rp {rp:g}) {n} taught facts checked in a taught wording: "
+          + ", ".join(f"{kk} {v / max(1, n):.2f}" for kk, v in st.most_common()) + f" | next visit: {nr} of {tot} question rows (recognised, not recalled) drawn x{rp:g}", flush=True)
+
+
+def _dw_probe_cands(model, S_, S_slot, probe, hprobe, pool, vis, cap=200, prec=0.8, maxs=20):
+    """10 Dec kra99 (readout): RECOGNITION FROM CANDIDATES FOUND WITHOUT LABELS. The kra97 readout's candidates always held the answer (other
+    answers of the relation). Here each question's candidates are only what the system can find itself: (a) known names (subjects and
+    answers in the fact memory) that occur in stored real sentences naming the subject (up to `maxs` sentences), and (b) the trunk's own
+    greedy completion. Reported: COVERAGE (the answer among the candidates), mean candidates, first among them (trunk, raw score after
+    'It is on record that A r '), right given covered, and a margin gate set on half the taught facts; taught vs never-taught control."""
+    import zlib
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    enc = lambda t: t.encode('latin-1', 'replace')
+    inv = sorted({x for e in pool if e['key'][0] == 'fact' for x in (e['A'], e['ans']) if isinstance(x, str) and len(x) >= 3})
+    it9 = S_.get('it', []); sent = []
+    for x in it9:
+        if x.get('k') != 'real': continue
+        b9 = x['s']; b9 = bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray)) else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9))
+        sent.append(b9)
+    invb = [(n, enc(n)) for n in inv]
+    def one(es, salt):
+        rows = []
+        for e in [x for x in es if x['key'][0] == 'fact'][:cap]:
+            Ab = enc(e['A']); ss = [b for b in sent if Ab in b][:maxs]; cs = set()
+            for b in ss:
+                for n, nb in invb:
+                    if n != e['A'] and nb in b: cs.add(n)
+            sl = int(S_slot(e['d'])); pb = enc(f"It is on record that {e['A']} {e['r']} ")
+            X, _ = _ws_batch(model, [pb + b' ' * 26])
+            with torch.no_grad():
+                g = bytearray()
+                for _ in range(24):                                              # greedy completion (stops at a full stop); one padding byte so the
+                    Xg, _ = _ws_batch(model, [pb + bytes(g) + b' ']); lg = _ws_run(model, Xg, sl)[0]   #   last real byte's prediction is in the logits
+                    q_ = len(pb) + len(g) - 1
+                    if q_ >= lg.shape[0] or len(pb) + len(g) + 2 >= X.shape[1]: break
+                    b_ = int(lg[q_].argmax())
+                    if b_ in (46, 10): break
+                    g.append(b_)
+            gs = bytes(g).decode('latin-1').strip()
+            if gs and gs != e['A']: cs.add(gs)
+            cs = sorted(cs); cov = e['ans'] in cs
+            if len(cs) < 2: rows.append((cov, len(cs), cov, 0.0, zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0)); continue
+            sc = [v for v, _ in _dw_lp_batch(model, [(pb, enc(c + '.')) for c in cs], sl)]; o = np.argsort(sc)[::-1]
+            rows.append((cov, len(cs), cs[int(o[0])] == e['ans'], float(sc[o[0]] - sc[o[1]]), zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0))
+        return rows
+    T = one(probe, 0); C = one(hprobe, 1)
+    if not T: return
+    m = lambda x: float(np.mean(x)) if len(x) else float('nan')
+    okT = np.array([r[2] for r in T], bool); mgT = np.array([r[3] for r in T]); cal = np.array([r[4] for r in T], bool); t = None
+    if cal.sum() >= 20 and (~cal).sum() >= 20:
+        o = np.argsort(-mgT[cal]); okc = okT[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1)
+        good = [i for i in range(9, len(okc)) if prc[i] >= prec]
+        if good: t = float(mgT[cal][o][max(good)])
+    ev = ~cal; aT = ev & (mgT >= t) if t is not None else np.zeros_like(ev)
+    okC = np.array([r[2] for r in C], bool); mgC = np.array([r[3] for r in C]); aC = (mgC >= t) if (t is not None and len(C)) else np.zeros(len(C), bool)
+    f = lambda R: (f"coverage {m([r[0] for r in R]):.3f}, candidates {m([r[1] for r in R]):.1f}, first {m([r[2] for r in R]):.3f}, "
+                   f"first when covered {m([r[2] for r in R if r[0]]):.3f} (n {len(R)})")
+    g = (f"threshold {t:.2f}: taught answered {aT.sum() / max(1, ev.sum()):.2f}, right {m(okT[aT]):.2f}, WRONG {((~okT) & aT).sum() / max(1, ev.sum()):.3f} of all | "
+         f"control answered {m(aC):.2f}, right {m(okC[aC]):.2f}") if t is not None else "no threshold reaches it"
+    print(f"  [CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES | visit {vis + 1}] kra99 (readout, inf_distill_probe_cands) candidates = known names in stored "
+          f"sentences naming the subject + the trunk's greedy completion || TAUGHT {f(T)} || CONTROL, never taught {f(C)} || GATE >= {prec:.2f}: {g}", flush=True)
+
 def _dt_recall(model, S_slot, ents):
     """open-ended recall from the trunk (memory and store off) in the test wordings: conclusions the standard held-out wordings, facts a
     new frame and a paraphrased relation"""
@@ -2394,6 +2503,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                 if int(getattr(cfg, 'inf_distill_probe_recog', 0)):          # 10 Dec kra97: recognition answering (PMI against no subject, gated)
                     try: _dw_probe_recog(model, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis, k=int(getattr(cfg, 'inf_distill_probe_recog', 0)))
                     except Exception as e9: _fail('inference.distill:probe_recog'); print(f"  [CONSOLIDATION, RECOGNITION] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_distill_probe_cands', 0)):          # 10 Dec kra99: recognition from candidates found without labels
+                    try: _dw_probe_cands(model, S_, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis)
+                    except Exception as e9: _fail('inference.distill:probe_cands'); print(f"  [CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "
@@ -2657,6 +2769,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             for sl, pool in bysl.items():
                 a_ = np.array([1.0 / iv.get(rw[3], 1) for rw in pool]); w[sl] = a_ / a_.sum()
         _dw_concboost(cfg, bysl, w, vis)
+        if float(getattr(cfg, 'inf_distill_wake_rp', 0.0)) > 0:               # 10 Dec kra99 RETRIEVAL PRACTICE
+            try: _dw_rp_weights(model, cfg, S_slot, bysl, w, ents, vis)
+            except Exception as e9: _fail('inference.distill:rp'); print(f"  [RETRIEVAL PRACTICE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         anc = {}                                                               # ANCHOR SENTENCES per slot (stored real text) for the projection
         if int(getattr(cfg, 'inf_distill_wake_proj', 0)):
             it = S_.get('it', []); real = [x for x in it if x.get('k') == 'real' and 30 <= len(x['s']) <= 200]; ra = np.random.RandomState(int(cfg.seed) + 9595 + vis)

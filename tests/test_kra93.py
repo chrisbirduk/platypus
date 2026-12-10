@@ -103,3 +103,41 @@ def test_probe_recog_readout(monkeypatch, capsys):
     D._dw_probe_recog(None, lambda d: 0, pool[:60], pool[60:80], pool, 2, k=5)
     out = capsys.readouterr().out
     assert 'CONSOLIDATION, RECOGNITION | visit 3' in out and 'RAW: first TAUGHT 1.000' in out and 'PMI' in out and 'GATE' in out, out
+
+
+def _fake_trunk(monkeypatch):
+    import torch
+    import platypus.inference.closed_form as CF
+    def fb(model, txt):
+        L = max(len(t) for t in txt); X = torch.zeros(len(txt), L, dtype=torch.long)
+        for i, t in enumerate(txt): X[i, :len(t)] = torch.tensor(list(t))
+        return X, None
+    def fr(model, X, sl, grad_=False):
+        lg = torch.zeros(X.shape[0], X.shape[1] - 1, 256); lg[:, :, ord('T')] = 5.0; return lg
+    monkeypatch.setattr(CF, '_ws_batch', fb); monkeypatch.setattr(CF, '_ws_run', fr)
+
+
+def test_kra99_retrieval_practice_weights(monkeypatch, capsys):
+    """kra99: facts ranked first but not written out (the fake trunk only knows the first byte 'T') get their rows drawn x rp"""
+    import numpy as np
+    from platypus.config import Config
+    _fake_trunk(monkeypatch)
+    mk = lambda i, ans: dict(key=('fact', f'N{i}', 'knows', ans), A=f'N{i}', r='knows', ans=ans, d=1)
+    ents = [mk(i, ('Tom' if i < 10 else f'Xa{i}')) for i in range(40)]
+    bysl = {0: [(f"N{i} knows ".encode(), (e['ans'] + '.').encode(), 0, repr(e['key']), None, None) for i, e in enumerate(ents)]}
+    c = Config(); c.inf_distill_wake_rp = 3.0; c.seed = 0; w = {}
+    D._dw_rp_weights(None, c, lambda d: 0, bysl, w, ents, 1)
+    out = capsys.readouterr().out
+    assert 'RETRIEVAL PRACTICE | visit 2' in out and 'recognised, not recalled' in out, out
+    a = w[0]; assert abs(a.sum() - 1) < 1e-9 and np.allclose(a[:10] / a[10], 3.0), a
+
+
+def test_kra99_found_candidates_readout(monkeypatch, capsys):
+    """kra99: candidates found in stored sentences naming the subject; coverage and first are reported"""
+    _fake_trunk(monkeypatch)
+    mk = lambda i, ans: dict(key=('fact', f'Nam{i}', 'knows', ans), A=f'Nam{i}', r='knows', ans=ans, d=1)
+    pool = [mk(i, ('Tom' if i < 60 else f'Xav{i}')) for i in range(90)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} met Tom and Xav{60 + i % 30} at the fair".encode()} for i in range(90)]}
+    D._dw_probe_cands(None, S_, lambda d: 0, pool[:60], pool[60:80], pool, 2)
+    out = capsys.readouterr().out
+    assert 'RECOGNITION FROM FOUND CANDIDATES | visit 3' in out and 'TAUGHT coverage 1.000' in out, out

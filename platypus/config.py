@@ -580,6 +580,10 @@ class Config:
     inf_fm_consol_n=64
     inf_distill_probe_recog=0       #   10 Dec kra97 (readout): with inf_distill_probe_n > 32, k > 0 = RECOGNITION ANSWERING - the answer among k names read in the relation,
                                     #     raw and PMI against no subject, margin-gated on a calibration half ([CONSOLIDATION, RECOGNITION])
+    inf_distill_wake_rp=0.0         #   10 Dec kra99 RETRIEVAL PRACTICE (MODEL CHANGE when > 0): question rows of taught facts the trunk recognises (first among 10) but cannot
+                                    #     write out, in a taught wording, drawn x this often next visit (same row budget) ([RETRIEVAL PRACTICE])
+    inf_distill_probe_cands=0       #   10 Dec kra99 (readout): recognition from candidates found WITHOUT labels (known names in stored sentences naming the subject + the
+                                    #     trunk's greedy completion): coverage, first, gate ([CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES])
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
@@ -611,6 +615,10 @@ class Config:
     inf_lc_few=0                    #   9 Dec kra90b (readout; also on whenever inf_lc_belief > 0): FEW-PAIR NAMING - relations named by 1/3/10/30 told pairs, or a diverse label budget picked without labels
     inf_lc_agree=0                  #   10 Dec kra96 (readout, with inf_lc_belief): AGREEMENT GATE - B LEARNED's answer only where the rule path (A ENFORCED) fires and picks
                                     #     the same candidate, then the margin threshold; plus B's right share where A agrees vs disagrees
+    inf_lc_inst=0.0                 #   10 Dec kra98 (readout, with inf_lc): HOLD BOTH - the learned code also recognises its exact context from a damaged copy (20% of
+                                    #     characters dropped) against the batch and its renamed twin, this weight (offline split-code sweep: +.12-.16 specifics, composition kept)
+    inf_lc_mem=0                    #   10 Dec kra98 (readout, with inf_lc): LATENT MEMORY - the codes as keys of a memory of what was read: exact @1, read vs never-read,
+                                    #     false recognition by memory size, vs the raw trunk state; across visits as stored / rotated / re-encoded ([LATENT MEMORY])
     inf_lc_hidden=256               #   kra90b: hidden size of the learned composition (compression test's small network: 16)
     inf_lc_dim=32                   #   kra90b: code size of the learned composition (small network: 8)
     inf_lc_every=2                  #     every N visits

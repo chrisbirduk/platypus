@@ -30,6 +30,42 @@ def _pseudo(rr):
     return ''.join(rr.choice(_SYL) + rr.choice('aeiou') for _ in range(3))
 
 
+def _corrupt(t, seed):
+    """kra98: a damaged copy of a context - 20% of its characters dropped (deterministic per seed)"""
+    rr = random.Random(seed); return ''.join(ch for ch in t if rr.random() > 0.2)
+
+
+def _auc(pos, neg):
+    """probability a positive scores above a negative (ties count half)"""
+    if not len(pos) or not len(neg): return float('nan')
+    p = torch.as_tensor(pos, dtype=torch.float32)[:, None]; n = torch.as_tensor(neg, dtype=torch.float32)[None, :]
+    return float(((p > n).float() + 0.5 * (p == n).float()).mean())
+
+
+def _procrustes(A, B):
+    """orthogonal R minimising ||A R - B|| (rows matched)"""
+    U, _, Vt = torch.linalg.svd(A.t() @ B); return U @ Vt
+
+
+def _mem_eval(K, own, Qr, Qn, sizes=(1000, 10000, 0), seed=0):
+    """kra98 LATENT MEMORY: K the stored keys (normalised), own[i] the row of K holding read probe i, Qr / Qn queries (damaged copies) of
+    READ and NEVER-READ probes. Per memory size N (0 = all): N keys always holding the read probes' own, the rest drawn at random.
+    Returns {N: (exact @1 of read probes, AUC read vs never-read by the best match, never-read accepted at the cut that accepts 90% of read)}"""
+    out = {}; g = torch.Generator().manual_seed(seed); own = torch.as_tensor(own)
+    for N in sizes:
+        if N and N >= len(K): continue
+        if N:
+            rest = torch.ones(len(K), dtype=torch.bool); rest[own] = False; ri = torch.nonzero(rest).squeeze(1)
+            pick = torch.cat([own.unique(), ri[torch.randperm(len(ri), generator=g)[:max(0, N - len(own.unique()))]]])
+        else: pick = torch.arange(len(K))
+        Ks = K[pick]; pos = {int(j): i for i, j in enumerate(pick.tolist())}
+        sr = Qr @ Ks.t(); sn = Qn @ Ks.t(); br = sr.max(1).values; bn = sn.max(1).values
+        at1 = float((sr.argmax(1) == torch.tensor([pos[int(j)] for j in own])).float().mean())
+        cut = float(torch.quantile(br, 0.10)); far = float((bn >= cut).float().mean())
+        out[N or len(K)] = (at1, _auc(br.tolist(), bn.tolist()), far)
+    return out
+
+
 def lc_readout(model, cfg, vis):
     """readout only: the global torch RNG is restored afterwards, so training after it is unchanged (kra90 local visit 3 drifted by a row)"""
     st = torch.get_rng_state()
@@ -63,6 +99,12 @@ def _lc_readout(model, cfg, vis):
     finally:
         model.train(was)
     Ho = F.normalize(Ho.float().cpu(), dim=-1); Hr = F.normalize(Hr.float().cpu(), dim=-1); DM = Ho.shape[1]
+    inst_w = float(getattr(cfg, 'inf_lc_inst', 0.0)); memo = int(getattr(cfg, 'inf_lc_mem', 0)); Hc = None
+    if inst_w > 0 or memo:                                                      # kra98: damaged copies (20% of characters dropped) through the trunk
+        was = model.training; model.eval()
+        try: Hc, _ = _km_prefix_states(model, [' ' + _corrupt(r[3], _h(r[3], 'lcc') * 1000 + vis) + ' ' for r in CT])
+        finally: model.train(was)
+        Hc = F.normalize(Hc.float().cpu(), dim=-1)
     LBL = []
     for r in CT:
         g1 = PRD.get((r[1], r[2])) or set(); g2 = PRD.get((r[2], r[1])) or set()
@@ -127,14 +169,23 @@ def _lc_readout(model, cfg, vis):
         k = torch.tensor([x[0] for x in L]); rv = torch.tensor([x[1] for x in L])
         z = F.normalize(enc((Hr if rn else Ho)[k]), dim=-1); return torch.where(rv[:, None], F.normalize(INV(z), dim=-1), z)
     NB = min(512, len(tri)); steps = int(getattr(cfg, 'inf_lc_steps', 3000))
+    TRK = torch.tensor([k for k, r in enumerate(CT) if r[0] not in TEST])
     for st in range(steps):
         bt = [tri[j] for j in np.random.RandomState(seed * 7919 + st).randint(0, len(tri), NB)]; rn = st % 2 == 1
         pr = F.normalize(g(torch.cat([code([rs.choice(t[0]) for t in bt], rn), code([rs.choice(t[1]) for t in bt], rn)], -1)), dim=-1)
         lc = F.cross_entropy(pr @ code([rs.choice(t[2]) for t in bt], not rn).t() / 0.1, torch.arange(NB))
         kk = torch.randint(0, len(CT), (512,)); zo = F.normalize(enc(Ho[kk]), dim=-1); zr = F.normalize(enc(Hr[kk]), dim=-1)
         li = F.cross_entropy(zo @ zr.t() / 0.1, torch.arange(512)); lv = (INV(INV(zo)) - zo).pow(2).sum(-1).mean()
-        loss = lc + li + 0.1 * lv; opt.zero_grad(); loss.backward(); opt.step()
+        loss = lc + li + 0.1 * lv
+        if inst_w > 0:                                                         # kra98 HOLD BOTH: the same code also recognises its exact context from a
+            jj = TRK[torch.randint(0, len(TRK), (512,))]                       #   damaged copy, against the batch and its own renamed twin (offline
+            sc_ = F.normalize(enc(Hc[jj]), dim=-1); so_ = F.normalize(enc(Ho[jj]), dim=-1); sr_ = F.normalize(enc(Hr[jj]), dim=-1)   #   split-code sweep, 2 seeds:
+            lsi = F.cross_entropy(torch.cat([sc_ @ so_.t(), (sc_ * sr_).sum(-1, keepdim=True)], 1) / 0.1, torch.arange(len(jj))); loss = loss + inst_w * lsi   # +.12-.16 specifics, composition kept
+        opt.zero_grad(); loss.backward(); opt.step()
     enc.eval(); g.eval()
+    if memo:
+        try: _lc_memory(model, vis, CT, Ho, Hc, enc, TEST, inst_w)
+        except Exception as e9: print(f"  [LATENT MEMORY | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     with torch.no_grad():
         acc = collections.defaultdict(list)
         for d in TOLD:
@@ -262,3 +313,39 @@ def _lc_belief_report(BEL, prec, vis, ch, agree=0):
         print(f"  [LATENT COMPOSITION, BELIEF GATE | visit {vis + 1}] kra90b (readout) {'RENAMED' if rn else 'ORIGINAL'}: answer only when the top candidate's margin "
               f"over the second clears the threshold that keeps the CALIBRATION half's answers right >= {prec:.2f} (gold used there only); EVALUATION half "
               f"(chance {ch:.3f}) || " + " || ".join(parts), flush=True)
+
+
+@torch.no_grad()
+def _lc_memory(model, vis, CT, Ho, Hc, enc, TEST, inst_w):
+    """kra98 LATENT MEMORY (readout): the learned codes as the keys of a memory of what was READ. Every context outside the test documents,
+    and half of the test documents' contexts (by hash), are stored; the other half is NEVER READ. Queries are DAMAGED copies (20% of
+    characters dropped). Only contexts whose text is unique and >= 12 characters are probes. Reported for the learned code and for the raw
+    trunk state, by memory size: exact recall @1 of read contexts, AUC read vs never-read, and never-read accepted at the cut accepting 90%
+    of read (false recognition). ACROSS VISITS: 3000 stored keys are kept; next visit (new trunk, new code) they are queried as stored, after
+    an orthogonal rotation fitted on half of them (drift correction), and re-encoded (upper bound)."""
+    txt = [r[3] for r in CT]; cnt = collections.Counter(txt)
+    tst = [k for k, r in enumerate(CT) if r[0] in TEST and cnt[r[3]] == 1 and len(r[3]) >= 12]
+    rd = [k for k in tst if _h(CT[k][3], 'lcmem') < 500]; nv = [k for k in tst if _h(CT[k][3], 'lcmem') >= 500]
+    if len(rd) < 50 or len(nv) < 50: print(f"  [LATENT MEMORY | visit {vis + 1}] {len(rd)} read / {len(nv)} never-read unique test contexts (< 50): skipped", flush=True); return
+    nvs = set(nv); keep = [k for k in range(len(CT)) if k not in nvs]; row = {k: i for i, k in enumerate(keep)}
+    Z = F.normalize(enc(Ho), dim=-1); Zc = F.normalize(enc(Hc), dim=-1)
+    parts = []
+    for nm, K_, Q_ in (('LEARNED CODE', Z, Zc), ('RAW TRUNK STATE', Ho, Hc)):
+        res = _mem_eval(K_[keep], [row[k] for k in rd], Q_[rd], Q_[nv], seed=vis)
+        parts.append(f"{nm} ({K_.shape[1]} dims): " + " | ".join(f"N {n}: exact @1 {a:.3f}, AUC read vs never-read {u:.3f}, never-read accepted {f:.3f}" for n, (a, u, f) in res.items()))
+    print(f"  [LATENT MEMORY | visit {vis + 1}] kra98 (readout) {'code trained to HOLD BOTH (instance weight ' + format(inst_w, 'g') + ')' if inst_w > 0 else 'code trained for composition only'}; "
+          f"{len(keep)} stored contexts, {len(rd)} read / {len(nv)} never-read unique test probes, queries damaged copies || " + " || ".join(parts), flush=True)
+    prev = model.__dict__.get('_lcmem')                                         # ACROSS VISITS
+    if prev:
+        idx = {t: k for k, t in enumerate(txt) if cnt[t] == 1}; m = [(i, idx[t]) for i, t in enumerate(prev['t']) if t in idx]
+        if len(m) >= 200:
+            oi = torch.tensor([i for i, _ in m]); ni = torch.tensor([k for _, k in m]); Ko = prev['z'][oi]; Kn = Z[ni]; Qn = Zc[ni]
+            h = len(m) // 2; R = _procrustes(Kn[:h], Ko[:h]) if Kn.shape[1] == Ko.shape[1] else None
+            ev = torch.arange(h, len(m)); acc = lambda Q, K: float(((Q[ev] @ K[ev].t()).argmax(1) == torch.arange(len(ev))).float().mean())
+            A_ = Kn - Kn.mean(0); B_ = Ko - Ko.mean(0); cka = float((B_.t() @ A_).norm() ** 2 / ((B_.t() @ B_).norm() * (A_.t() @ A_).norm()).clamp(min=1e-12))
+            print(f"  [LATENT MEMORY, ACROSS VISITS | visit {vis + 1}] {len(m)} keys stored last visit found again; damaged queries through THIS visit's code against "
+                  f"{len(ev)} of them (chance {1 / len(ev):.4f}): as stored {acc(Qn, Ko):.3f} | ROTATED (orthogonal fit on the other {h}) "
+                  f"{(acc(F.normalize(Qn @ R, dim=-1), Ko) if R is not None else float('nan')):.3f} | re-encoded now {acc(Qn, Kn):.3f} | linear CKA old vs new keys {cka:.3f}", flush=True)
+    sel = random.Random(vis).sample(range(len(keep)), min(3000, len(keep))); ks = [keep[i] for i in sel]
+    ks = [k for k in ks if cnt[txt[k]] == 1 and len(txt[k]) >= 12]
+    model.__dict__['_lcmem'] = dict(t=[txt[k] for k in ks], z=Z[torch.tensor(ks)].clone() if ks else Z[:0].clone())
