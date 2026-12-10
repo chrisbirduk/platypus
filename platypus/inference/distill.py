@@ -752,6 +752,65 @@ def _dw_probe_rank(model, S_slot, probe, hprobe, pool, vis, k=10):
           f"{m(t1):.3f} +- {se(t1):.3f}, mean rank {m(tr):.2f} (n {len(t1)}) || CONTROL, never taught first {m(c1):.3f} +- {se(c1):.3f}, mean rank {m(cr):.2f} (n {len(c1)})", flush=True)
 
 
+
+def _dw_probe_recog(model, S_slot, probe, hprobe, pool, vis, k=20, cap=250, prec=0.8):
+    """10 Dec kra97 (readout): RECOGNITION ANSWERING. The rank readout showed the trunk holds 2-3x more than open recall writes out, but
+    never-taught answers are also ranked first 0.21-0.28 of the time among 10 (a preference for some names, not knowledge). Here each fact's
+    answer competes with k-1 other names read in the same relation, scored by the trunk (a) RAW: summed log-probability after
+    'It is on record that A r ', and (b) PMI: the same minus the score after 'It is on record that someone r ' (removes the preference for
+    a name regardless of the subject). An answer is given only when the top candidate's margin clears a threshold set on a calibration half of
+    the taught facts (>= prec right; gold used there only); reported on the other half, and on the never-taught control (answers there are
+    guesses: false beliefs if believed)."""
+    import zlib
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    byr = collections.defaultdict(set); alla = sorted({e['ans'] for e in pool if e['key'][0] == 'fact'})
+    for e in pool:
+        if e['key'][0] == 'fact': byr[e['r']].add(e['ans'])
+    enc = lambda t: t.encode('latin-1', 'replace'); NC = {}
+    def lps(pcs, sl):
+        X, _ = _ws_batch(model, [enc(pb) + enc(c + '.') for pb, c in pcs])
+        with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+        out = []
+        for j, (pb, c) in enumerate(pcs):
+            n = len(enc(c + '.')); p0 = len(enc(pb)) - 1
+            if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): out.append(-1e9); continue
+            out.append(float(lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum()))
+        return out
+    def one(es, salt):
+        rr = np.random.RandomState(8383 + vis + salt); rows = []
+        for e in [x for x in es if x['key'][0] == 'fact'][:cap]:
+            oth = sorted(byr[e['r']] - {e['ans']}); oth = oth if len(oth) >= k - 1 else sorted(set(alla) - {e['ans']})
+            if len(oth) < k - 1: continue
+            cands = [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), k - 1, replace=False)]; sl = int(S_slot(e['d']))
+            raw = lps([(f"It is on record that {e['A']} {e['r']} ", c) for c in cands], sl)
+            need = [c for c in cands if (e['r'], c, sl) not in NC]
+            if need:
+                for c, v in zip(need, lps([(f"It is on record that someone {e['r']} ", c) for c in need], sl)): NC[(e['r'], c, sl)] = v
+            pmi = [a - NC[(e['r'], c, sl)] for a, c in zip(raw, cands)]
+            rows.append((np.array(raw), np.array(pmi), zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0))
+        return rows
+    T = one(probe, 0); C = one(hprobe, 1)
+    if not T: print(f"  [CONSOLIDATION, RECOGNITION | visit {vis + 1}] no taught facts with {k} candidates: skipped", flush=True); return
+    def stat(rows, j):
+        ok = np.array([int(np.argmax(r[j])) == 0 for r in rows], bool)
+        mg = np.array([np.sort(r[j])[::-1][0] - np.sort(r[j])[::-1][1] for r in rows], float); return ok, mg
+    m = lambda x: float(np.mean(x)) if len(x) else float('nan'); se = lambda x: (m(x) * (1 - m(x)) / max(1, len(x))) ** 0.5 if len(x) else float('nan')
+    parts = []
+    for j, nm in ((0, 'RAW'), (1, 'PMI (minus the same with no subject)')):
+        okT, mgT = stat(T, j); okC, mgC = stat(C, j) if C else (np.zeros(0, bool), np.zeros(0))
+        cal = np.array([r[2] for r in T], bool); t = None
+        if cal.sum() >= 20 and (~cal).sum() >= 20:
+            o = np.argsort(-mgT[cal]); okc = okT[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1)
+            good = [i for i in range(9, len(okc)) if prc[i] >= prec]
+            if good: t = float(mgT[cal][o][max(good)])
+        ev = ~cal; aT = ev & (mgT >= t) if t is not None else np.zeros_like(ev); aC = (mgC >= t) if t is not None else np.zeros(len(okC), bool)
+        nT = int(ev.sum()); g = (f"threshold {t:.2f}: taught answered {aT.sum() / max(1, nT):.2f} ({int(aT.sum())} of {nT}), right {m(okT[aT]):.2f}, WRONG "
+                                f"{((~okT) & aT).sum() / max(1, nT):.3f} of all | control answered {m(aC):.2f}, right {m(okC[aC]):.2f}") if t is not None else "no threshold reaches it"
+        parts.append(f"{nm}: first TAUGHT {m(okT):.3f} +- {se(okT):.3f} (n {len(okT)}), CONTROL {m(okC):.3f} +- {se(okC):.3f} (n {len(okC)}) | GATE >= {prec:.2f} on "
+                     f"calibration, evaluation half: {g}")
+    print(f"  [CONSOLIDATION, RECOGNITION | visit {vis + 1}] kra97 (readout, inf_distill_probe_recog) the trunk alone picks the answer among {k} names read in the "
+          f"same relation (chance {1 / k:.3f}) || " + " || ".join(parts), flush=True)
+
 def _dt_recall(model, S_slot, ents):
     """open-ended recall from the trunk (memory and store off) in the test wordings: conclusions the standard held-out wordings, facts a
     new frame and a paraphrased relation"""
@@ -2332,6 +2391,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                 if int(getattr(cfg, 'inf_distill_probe_rank', 0)):
                     try: _dw_probe_rank(model, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis)
                     except Exception as e9: _fail('inference.distill:probe_rank'); print(f"  [CONSOLIDATION, RANK] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_distill_probe_recog', 0)):          # 10 Dec kra97: recognition answering (PMI against no subject, gated)
+                    try: _dw_probe_recog(model, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis, k=int(getattr(cfg, 'inf_distill_probe_recog', 0)))
+                    except Exception as e9: _fail('inference.distill:probe_recog'); print(f"  [CONSOLIDATION, RECOGNITION] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "

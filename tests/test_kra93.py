@@ -82,3 +82,24 @@ def test_probe_rank_readout(monkeypatch, capsys):
     D._dw_probe_rank(None, lambda d: 0, pool[:5], pool[5:10], pool, 2)
     out = capsys.readouterr().out
     assert 'CONSOLIDATION, RANK | visit 3' in out and 'TAUGHT first 1.000' in out, out
+
+
+def test_probe_recog_readout(monkeypatch, capsys):
+    """kra97: a fake trunk that prefers 'T' everywhere (a name preference) and more after a real subject: RAW ranks every Tom first,
+    PMI keeps the taught (subject-specific) preference; the readout prints both and a gate"""
+    import torch
+    import platypus.inference.closed_form as CF
+    def fb(model, txt):
+        L = max(len(t) for t in txt); X = torch.zeros(len(txt), L, dtype=torch.long)
+        for i, t in enumerate(txt): X[i, :len(t)] = torch.tensor(list(t))
+        return X, None
+    def fr(model, X, sl, grad_=False):
+        lg = torch.zeros(X.shape[0], X.shape[1], 256); lg[:, :, ord('T')] = 2.0
+        subj = (X == ord('N')).any(1)                                               # rows with a real subject (N..) prefer 'T' more
+        lg[subj, :, ord('T')] = 6.0; return lg
+    monkeypatch.setattr(CF, '_ws_batch', fb); monkeypatch.setattr(CF, '_ws_run', fr)
+    mk = lambda i, ans: dict(key=('fact', f'N{i}', 'knows', ans), A=f'N{i}', r='knows', ans=ans, d=1)
+    pool = [mk(i, ('Tom' if i < 60 else f'Xa{i}')) for i in range(90)]
+    D._dw_probe_recog(None, lambda d: 0, pool[:60], pool[60:80], pool, 2, k=5)
+    out = capsys.readouterr().out
+    assert 'CONSOLIDATION, RECOGNITION | visit 3' in out and 'RAW: first TAUGHT 1.000' in out and 'PMI' in out and 'GATE' in out, out

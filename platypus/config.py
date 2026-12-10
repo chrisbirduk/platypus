@@ -578,6 +578,8 @@ class Config:
     inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
+    inf_distill_probe_recog=0       #   10 Dec kra97 (readout): with inf_distill_probe_n > 32, k > 0 = RECOGNITION ANSWERING - the answer among k names read in the relation,
+                                    #     raw and PMI against no subject, margin-gated on a calibration half ([CONSOLIDATION, RECOGNITION])
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
