@@ -214,6 +214,7 @@ def _lc_readout(model, cfg, vis):
                     for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID'):
                         v = np.sort(np.asarray(sc[k], float))[::-1]; res['_m_' + k].append(float(v[0] - v[1]))
                     res['_cal'].append(d in CALD)
+                    res['_agA'].append(max(sc['A ENFORCED']) > -0.5 and int(np.argmax(sc['A ENFORCED'])) == int(np.argmax(sc['B LEARNED'])))   # kra96
             out[rn] = {k: float(np.mean(v)) for k, v in res.items() if not k.startswith('_')}
             if FEWV:
                 agg = collections.defaultdict(list)
@@ -230,21 +231,29 @@ def _lc_readout(model, cfg, vis):
         print(f"  [LATENT COMPOSITION, FEW-PAIR NAMING | visit {vis + 1}] kra90b (readout) {'RENAMED' if rn else 'ORIGINAL'}: B LEARNED with each relation named by only n "
               f"told pairs (mean of 3 draws) or a label budget chosen without labels (diverse) vs at random; all told pairs: {out[rn]['B LEARNED']:.3f} || "
               + " | ".join(f"{k} {m:.3f}" + (f" +-{sd:.3f}" if k.startswith('n=') else "") for k, (m, sd) in fo.items()), flush=True)
-    if blf > 0: _lc_belief_report(BEL, blf, vis, ch)
+    if blf > 0: _lc_belief_report(BEL, blf, vis, ch, agree=int(getattr(cfg, 'inf_lc_agree', 0)))
     model.__dict__['_lc_last'] = out
 
 
-def _lc_belief_report(BEL, prec, vis, ch):
+def _lc_belief_report(BEL, prec, vis, ch, agree=0):
     """kra90b BELIEF GATE (readout): answer (a, r, ?) with the top candidate only when its margin over the second is at least t; t is the
     smallest margin whose answers on the CALIBRATION half are right at least `prec` of the time (gold used there only); reported on the
     EVALUATION half: share answered, right when answering, WRONG (share of all questions: false beliefs if taught), against bridges."""
     for rn, res in BEL.items():
         cal = np.array(res['_cal'], bool); parts = []
-        for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID'):
+        keys = ['BRIDGES', 'B LEARNED', 'A+B HYBRID']
+        if agree and '_agA' in res:                                            # kra96 AGREEMENT GATE: B's margin, only where the rule path agrees
+            ag = np.array(res['_agA'], bool); okB = np.array(res['B LEARNED'], bool); ev0 = ~cal
+            res = dict(res); res['B, A AGREES'] = res['B LEARNED']; res['_m_B, A AGREES'] = list(np.where(ag, np.array(res['_m_B LEARNED'], float), -np.inf))
+            keys.append('B, A AGREES')
+            print(f"  [LATENT COMPOSITION, AGREEMENT | visit {vis + 1}] kra96 (readout) {'RENAMED' if rn else 'ORIGINAL'}: the rule path fires and picks B's candidate on "
+                  f"{ag[ev0].mean():.2f} of the EVALUATION half; B right there {(okB[ev0 & ag].mean() if (ev0 & ag).any() else float('nan')):.2f}, "
+                  f"where it does not {(okB[ev0 & ~ag].mean() if (ev0 & ~ag).any() else float('nan')):.2f}", flush=True)
+        for k in keys:
             ok = np.array(res[k], bool); m = np.array(res['_m_' + k], float); t = None
             if cal.sum() >= 20 and (~cal).sum() >= 20:
-                o = np.argsort(-m[cal]); okc = ok[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1)
-                good = [i for i in range(9, len(okc)) if prc[i] >= prec]
+                o = np.argsort(-m[cal]); okc = ok[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1); mc = m[cal][o]
+                good = [i for i in range(9, len(okc)) if prc[i] >= prec and np.isfinite(mc[i])]
                 if good: t = float(m[cal][o][max(good)])
             ev = ~cal; ans = ev & (m >= t) if t is not None else np.zeros_like(ev)
             na = int(ans.sum()); ne = int(ev.sum())

@@ -607,6 +607,8 @@ class Config:
     inf_lc_belief=0.0               #   9 Dec kra90b (readout, needs inf_lc): BELIEF GATE - answer only when the learned composition's margin clears a threshold set
                                     #     on a calibration half of the test documents to keep answers right >= this share; reported on the other half
     inf_lc_few=0                    #   9 Dec kra90b (readout; also on whenever inf_lc_belief > 0): FEW-PAIR NAMING - relations named by 1/3/10/30 told pairs, or a diverse label budget picked without labels
+    inf_lc_agree=0                  #   10 Dec kra96 (readout, with inf_lc_belief): AGREEMENT GATE - B LEARNED's answer only where the rule path (A ENFORCED) fires and picks
+                                    #     the same candidate, then the margin threshold; plus B's right share where A agrees vs disagrees
     inf_lc_hidden=256               #   kra90b: hidden size of the learned composition (compression test's small network: 16)
     inf_lc_dim=32                   #   kra90b: code size of the learned composition (small network: 8)
     inf_lc_every=2                  #     every N visits

@@ -38,7 +38,7 @@ def test_readout_runs(monkeypatch, capsys, belief=0.0):
     monkeypatch.setattr(K, '_km_prefix_states', fake_states)
     from platypus.inference.latcomp import lc_readout
     c = Config(); c.inf_lc = 1; c.inf_lc_steps = 200; c.inf_premises_visits = 1; c.inf_lc_docs = 400
-    if belief: c.inf_lc_belief = belief; c.inf_lc_hidden = 16; c.inf_lc_dim = 8; c.inf_lc_few = 1
+    if belief: c.inf_lc_belief = belief; c.inf_lc_hidden = 16; c.inf_lc_dim = 8; c.inf_lc_few = 1; c.inf_lc_agree = 1
     m = torch.nn.Linear(1, 1)
     lc_readout(m, c, 1)
     out = capsys.readouterr().out
@@ -89,3 +89,21 @@ def test_kra90b_belief_gate_report(capsys):
     _lc_belief_report({False: res}, 1.0, 3, 0.16)                               # demand all right on calibration: the threshold lands above every wrong margin
     out = capsys.readouterr().out
     assert 'BELIEF GATE | visit 4' in out and 'right when answering 1.00' in out and 'WRONG 0.000 of all' in out, out
+
+
+def test_kra96_agreement_gate_report(capsys):
+    """kra96: the agreement gate answers only where the rule path agrees, and never with an infinite threshold"""
+    import numpy as np
+    from platypus.inference.latcomp import _lc_belief_report
+    rs = np.random.RandomState(1); n = 200; ok = rs.rand(n) < 0.5; ag = ok | (rs.rand(n) < 0.1)   # agreement mostly where B is right
+    m = rs.rand(n)                                                              # margin uninformative
+    res = {k: list(ok) for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID')}
+    for k in ('BRIDGES', 'B LEARNED', 'A+B HYBRID'): res['_m_' + k] = list(m)
+    res['_cal'] = list(np.arange(n) % 2 == 0); res['_agA'] = list(ag)
+    _lc_belief_report({False: res}, 0.8, 1, 0.16, agree=1)
+    out = capsys.readouterr().out
+    assert 'AGREEMENT | visit 2' in out and 'B, A AGREES: threshold' in out, out
+    line = [l for l in out.splitlines() if 'BELIEF GATE' in l][0]
+    seg = line.split('B, A AGREES:')[1]
+    assert 'none reaches it' not in seg and 'threshold -inf' not in seg, seg
+    assert float(seg.split('right when answering ')[1][:4]) >= 0.8, seg
