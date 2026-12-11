@@ -607,6 +607,7 @@ class Config:
                                     #         hinge + decorrelation, Bardes et al. 2022), svreg (variance floor on random projections), none; e.g. 'vicreg:1,vicreg:4,svreg:1'
     inf_cverify_jepa_loss='cos'     #       11 Dec kra103d: 'ln' = I-JEPA's loss (layer-normed target, smooth L1, prediction not normalised) with lookup centred
                                     #         on the store's mean key; 'cos' = distance of normalised vectors (kra103/103c: collapsed to one shared direction)
+    inf_cverify_dump=''             #       11 Dec kra103e: a path prefix - the readout's states, pairs and questions saved each visit (<prefix>_v<N>.pt)
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)

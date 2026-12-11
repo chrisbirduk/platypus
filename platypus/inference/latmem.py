@@ -366,6 +366,12 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     for (ri, c, *_), a, b in zip(stm, supL, supR): SUP[ri][c] = float(a); SUPR[ri][c] = float(b)
     for SJ, sj in zip(SUPJ, supJ):
         for (ri, c, *_), a in zip(stm, torch.cat(sj).numpy()): SJ[ri][c] = float(a)
+    dp = str(getattr(cfg, 'inf_cverify_dump', '') or '')                       # kra103e: everything the codes are trained and scored on,
+    if dp:                                                                      #   saved for fast offline comparison of memory codes
+        torch.save(dict(Hm=Hm, Hd=Hd, dk=dk, Hp=Hp, Hn=Hn, pk=pk, Hs=Hs, stm=[(ri, c) for ri, c, *_ in stm], npairs=len(pairs),
+                        rows=[dict(grp=r['grp'], ans=r['e']['ans'], topx=r['topx'], sc=r['sc'], mg=r['mg'], cs=r['cs'],
+                                   h=bool(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|cv')) % 2 == 0)) for r in rows]), f"{dp}_v{vis + 1}.pt")
+        print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] states saved to {dp}_v{vis + 1}.pt", flush=True)
     codes = [('', SUP)] + [(tg, SJ) for (_, _, tg), SJ in zip(JA, SUPJ)]  # kra103: the contrastive code, then the JEPA code
     for tag, SUPX in codes:
         for M in Ms:                                                                # kra103: each candidate count reported (one lookup pass)
