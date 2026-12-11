@@ -248,3 +248,24 @@ def test_kra103_jepa_code(monkeypatch, capsys):
     assert 'kra102 JEPA CODE top 3 (readout) answering' in out and 'kra102 JEPA CODE top 3 LEARNED CODE' in out and 'no negatives' in out, out
     assert out.count('RAW STATES') == 1, out
 
+
+def test_kra103b_jepa_sigreg_sweep(monkeypatch, capsys):
+    """kra103b: one JEPA arm per SIGReg weight, each labelled and reported, with a collapse flag on the keys' effective rank"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_jepa_sigs = '0.5,2'
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for lam in ('0.5', '2'):
+        assert f'kra103 JEPA CODE sig {lam}:' in out and f'kra102 JEPA CODE sig {lam} top 3 (readout) answering' in out, (lam, out)
+    assert 'unavailable' not in out, out
+

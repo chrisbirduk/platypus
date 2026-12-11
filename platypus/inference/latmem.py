@@ -323,14 +323,18 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         opt.zero_grad(); loss.backward(); opt.step()
     enc.eval()
     with torch.no_grad(): K = E(Hm)
-    JQ = None
+    JA = []                                                                     # kra103: JEPA arms (query fn, keys, tag)
     if int(getattr(cfg, 'inf_cverify_jepa', 0)):                              # kra103: the same code trained as a proper JEPA, no negatives
-        t1 = time.time(); JQ, JK, jl, jr = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed)
         from platypus.inference.jepa import _jx_effrank
-        print(f"  [COMPLETE THEN VERIFY, JEPA | visit {vis + 1}] kra103 memory code trained as a JEPA: context encoder + predictor predict the EMA target "
-              f"encoder's embedding of the stored sentence (stop-gradient) from a damaged copy and from {len(pairs)} taught statements; no negatives (the wrong "
-              f"answer is never shown); SIGReg {float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)):g} || final loss {jl:.3f} || effective rank of the keys (of 128): "
-              f"JEPA {jr:.1f}, contrastive {_jx_effrank(K)[0]:.1f} || {time.time() - t1:.0f}s", flush=True)
+        sw = str(getattr(cfg, 'inf_cverify_jepa_sigs', '') or '').strip()      # kra103b: a sweep of SIGReg weights, one arm each
+        lams = [float(x) for x in sw.split(',') if x.strip()] if sw else [float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05))]
+        for lam in lams:
+            t1 = time.time(); JQ, JK, jl, jr = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=lam)
+            tag = ' JEPA CODE' if len(lams) == 1 else f' JEPA CODE sig {lam:g}'; JA.append((JQ, JK, tag))
+            print(f"  [COMPLETE THEN VERIFY, JEPA | visit {vis + 1}] kra103{tag}: context encoder + predictor predict the EMA target "
+                  f"encoder's embedding of the stored sentence (stop-gradient) from a damaged copy and from {len(pairs)} taught statements; no negatives (the wrong "
+                  f"answer is never shown); SIGReg {lam:g} || final loss {jl:.3f} || effective rank of the keys (of 128): "
+                  f"JEPA {jr:.1f}{' COLLAPSED' if jr < 8 else ''}, contrastive {_jx_effrank(K)[0]:.1f} || {time.time() - t1:.0f}s", flush=True)
     # ---- questions: the trunk completes (top M of k names), each completion verified against the store
     rels = sorted({e['r'] for e in facts(ents)}) or ['is linked to']
     fresh = _fresh_names(min(NQ // 2, len(T)), MB, seed)
@@ -347,17 +351,17 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         if e['ans'] and e['ans'] not in top: stm.append((len(rows) - 1, e['ans'], _enc(f"{e['A']} {e['r']} {e['ans']}."), sl))
     if len(rows) < 40: print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] {len(rows)} questions (< 40): skipped", flush=True); return
     Hs = _states(model, [(b, s) for *_, b, s in stm])
-    supL, supR, supJ = [], [], []; Hmn = F.normalize(Hm, dim=-1)             # kra103: in chunks (GPU stores of 40k sentences)
+    supL, supR, supJ = [], [], [[] for _ in JA]; Hmn = F.normalize(Hm, dim=-1)             # kra103: in chunks (GPU stores of 40k sentences)
     with torch.no_grad():
         for i0 in range(0, len(Hs), 512):
             h = Hs[i0:i0 + 512]; supL.append((E(h) @ K.t()).max(1).values); supR.append((h @ Hmn.t()).max(1).values)
-            if JQ is not None: supJ.append((JQ(h) @ JK.t()).max(1).values)
+            for (JQ, JK, _), sj in zip(JA, supJ): sj.append((JQ(h) @ JK.t()).max(1).values)
     supL = torch.cat(supL).numpy(); supR = torch.cat(supR).numpy()
-    SUP = collections.defaultdict(dict); SUPR = collections.defaultdict(dict); SUPJ = collections.defaultdict(dict)
+    SUP = collections.defaultdict(dict); SUPR = collections.defaultdict(dict); SUPJ = [collections.defaultdict(dict) for _ in JA]
     for (ri, c, *_), a, b in zip(stm, supL, supR): SUP[ri][c] = float(a); SUPR[ri][c] = float(b)
-    if JQ is not None:
-        for (ri, c, *_), a in zip(stm, torch.cat(supJ).numpy()): SUPJ[ri][c] = float(a)
-    codes = [('', SUP)] + ([(' JEPA CODE', SUPJ)] if JQ is not None else [])  # kra103: the contrastive code, then the JEPA code
+    for SJ, sj in zip(SUPJ, supJ):
+        for (ri, c, *_), a in zip(stm, torch.cat(sj).numpy()): SJ[ri][c] = float(a)
+    codes = [('', SUP)] + [(tg, SJ) for (_, _, tg), SJ in zip(JA, SUPJ)]  # kra103: the contrastive code, then the JEPA code
     for tag, SUPX in codes:
         for M in Ms:                                                                # kra103: each candidate count reported (one lookup pass)
             for r in rows: r['top'] = r['topx'][:M]
@@ -399,7 +403,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
 
-def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed):
+def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None):
     """11 Dec kra103 THE MEMORY CODE TRAINED AS A PROPER JEPA (I-JEPA / LeJEPA recipe, on the same trunk states as the contrastive code): a
     context encoder and a predictor predict, in latent space, the TARGET encoder's embedding of a stored sentence - from a damaged copy of
     it (20% of bytes dropped) and from a taught statement of a fact it holds. The target encoder is an EMA of the context encoder under
@@ -413,7 +417,7 @@ def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed):
     for p in tgt.parameters(): p.requires_grad_(False)
     prd = nn.Sequential(nn.Linear(128, 256), nn.GELU(), nn.Linear(256, 128))
     opt = torch.optim.AdamW(list(ctx.parameters()) + list(prd.parameters()), lr=1e-3, weight_decay=0.05)
-    S = int(getattr(cfg, 'inf_cverify_steps', 1500)); lam = float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)); m0 = float(getattr(cfg, 'inf_cverify_jepa_ema', 0.996))
+    S = int(getattr(cfg, 'inf_cverify_steps', 1500)); lam = float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)) if lam is None else float(lam); m0 = float(getattr(cfg, 'inf_cverify_jepa_ema', 0.996))
     dist = lambda z, t: (F.normalize(prd(z), dim=-1) - F.normalize(t, dim=-1)).pow(2).sum(-1).mean()
     last = []
     for s in range(S):

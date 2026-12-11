@@ -602,6 +602,7 @@ class Config:
                                     #       EMA target encoder under stop-gradient, latent prediction loss, no negatives, SIGReg) - [... JEPA CODE ...] lines
     inf_cverify_jepa_sig=0.05       #       SIGReg weight on the context embeddings (LeJEPA's lambda)
     inf_cverify_jepa_ema=0.996      #       target encoder EMA momentum at the start (rises to 1 by the last step)
+    inf_cverify_jepa_sigs=''        #       11 Dec kra103b: a comma list of SIGReg weights, one JEPA arm each (e.g. '0.5,2,8'); '' = inf_cverify_jepa_sig only
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
