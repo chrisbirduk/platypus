@@ -896,12 +896,11 @@ def _dw_probe_cands(model, S_, S_slot, probe, hprobe, pool, vis, cap=200, prec=0
                     b_ = int(lg[q_].argmax())
                     if b_ in (46, 10): break
                     g.append(b_)
-            gs = bytes(g).decode('latin-1').strip()
-            if gs and gs != e['A']: cs.add(gs)
-            cs = sorted(cs); cov = e['ans'] in cs
-            if len(cs) < 2: rows.append((cov, len(cs), cov, 0.0, zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0)); continue
+            gs = bytes(g).decode('latin-1').strip(); gok = gs == e['ans']       # 11 Dec: the greedy completion is RECALL, reported apart - as a candidate it is the
+            cs = sorted(cs); cov = e['ans'] in cs                                #   maximum-likelihood string by construction and won every comparison
+            if len(cs) < 2: rows.append((cov, len(cs), cov, 0.0, zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0, gok)); continue
             sc = [v for v, _ in _dw_lp_batch(model, [(pb, enc(c + '.')) for c in cs], sl)]; o = np.argsort(sc)[::-1]
-            rows.append((cov, len(cs), cs[int(o[0])] == e['ans'], float(sc[o[0]] - sc[o[1]]), zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0))
+            rows.append((cov, len(cs), cs[int(o[0])] == e['ans'], float(sc[o[0]] - sc[o[1]]), zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0, gok))
         return rows
     T = one(probe, 0); C = one(hprobe, 1)
     if not T: return
@@ -914,11 +913,12 @@ def _dw_probe_cands(model, S_, S_slot, probe, hprobe, pool, vis, cap=200, prec=0
     ev = ~cal; aT = ev & (mgT >= t) if t is not None else np.zeros_like(ev)
     okC = np.array([r[2] for r in C], bool); mgC = np.array([r[3] for r in C]); aC = (mgC >= t) if (t is not None and len(C)) else np.zeros(len(C), bool)
     f = lambda R: (f"coverage {m([r[0] for r in R]):.3f}, candidates {m([r[1] for r in R]):.1f}, first {m([r[2] for r in R]):.3f}, "
-                   f"first when covered {m([r[2] for r in R if r[0]]):.3f} (n {len(R)})")
+                   f"first when covered {m([r[2] for r in R if r[0]]):.3f}, chance when covered {m([1 / max(1, r[1]) for r in R if r[0]]):.3f}, "
+                   f"greedy recall {m([r[5] for r in R]):.3f} (n {len(R)})")
     g = (f"threshold {t:.2f}: taught answered {aT.sum() / max(1, ev.sum()):.2f}, right {m(okT[aT]):.2f}, WRONG {((~okT) & aT).sum() / max(1, ev.sum()):.3f} of all | "
          f"control answered {m(aC):.2f}, right {m(okC[aC]):.2f}") if t is not None else "no threshold reaches it"
     print(f"  [CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES | visit {vis + 1}] kra99 (readout, inf_distill_probe_cands) candidates = known names in stored "
-          f"sentences naming the subject + the trunk's greedy completion || TAUGHT {f(T)} || CONTROL, never taught {f(C)} || GATE >= {prec:.2f}: {g}", flush=True)
+          f"sentences naming the subject (the trunk's greedy completion reported apart as recall) || TAUGHT {f(T)} || CONTROL, never taught {f(C)} || GATE >= {prec:.2f}: {g}", flush=True)
 
 def _dt_recall(model, S_slot, ents):
     """open-ended recall from the trunk (memory and store off) in the test wordings: conclusions the standard held-out wordings, facts a
