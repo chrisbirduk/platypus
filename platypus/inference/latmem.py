@@ -312,6 +312,11 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         if len(pairs) >= 2000: break
     dmg = rs.sample(range(len(MB)), min(3000, len(MB))); Hd = _states(model, [(_corrupt(MB[j], seed + j), MS[j]) for j in dmg])
     Hp = _states(model, [(a, s) for a, _, s, _ in pairs]) if pairs else None; Hn = _states(model, [(b, s) for _, b, s, _ in pairs]) if pairs else None
+    Hm0, Hd0, Hp0, Hn0 = Hm, Hd, Hp, Hn; WF = lambda H: H                     # kra103f: WHITEN the trunk's states on the store's mean and
+    if int(getattr(cfg, 'inf_cverify_white', 0)):                               #   covariance before any code is trained (the states use ~3 of
+        mu_ = Hm.mean(0); C_ = torch.cov((Hm - mu_).T) + 1e-4 * torch.eye(Hm.shape[1]); ev_, U_ = torch.linalg.eigh(C_)   # their dimensions;
+        W_ = U_ @ torch.diag(ev_.clamp(min=1e-6) ** -0.5) @ U_.T; WF = lambda H: (H - mu_) @ W_                         # offline s6 v3: 1% cap
+        Hm, Hd = WF(Hm), WF(Hd); Hp = WF(Hp) if Hp is not None else None; Hn = WF(Hn) if Hn is not None else None     # .24 -> .40)
     D = Hm.shape[1]; enc = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); opt = torch.optim.Adam(enc.parameters(), lr=1e-3)
     pk = torch.tensor([j for *_, j in pairs]) if pairs else None; dk = torch.tensor(dmg); E = lambda H: F.normalize(enc(H), dim=-1)
     for _ in range(int(getattr(cfg, 'inf_cverify_steps', 1500))):
@@ -356,10 +361,10 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         if e['ans'] and e['ans'] not in top: stm.append((len(rows) - 1, e['ans'], _enc(f"{e['A']} {e['r']} {e['ans']}."), sl))
     if len(rows) < 40: print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] {len(rows)} questions (< 40): skipped", flush=True); return
     Hs = _states(model, [(b, s) for *_, b, s in stm])
-    supL, supR, supJ = [], [], [[] for _ in JA]; Hmn = F.normalize(Hm, dim=-1)             # kra103: in chunks (GPU stores of 40k sentences)
+    supL, supR, supJ = [], [], [[] for _ in JA]; Hmn = F.normalize(Hm0, dim=-1)             # kra103: in chunks (GPU stores of 40k sentences)
     with torch.no_grad():
         for i0 in range(0, len(Hs), 512):
-            h = Hs[i0:i0 + 512]; supL.append((E(h) @ K.t()).max(1).values); supR.append((h @ Hmn.t()).max(1).values)
+            h0 = Hs[i0:i0 + 512]; h = WF(h0); supL.append((E(h) @ K.t()).max(1).values); supR.append((h0 @ Hmn.t()).max(1).values)
             for (JQ, JK, _), sj in zip(JA, supJ): sj.append((JQ(h) @ JK.t()).max(1).values)
     supL = torch.cat(supL).numpy(); supR = torch.cat(supR).numpy()
     SUP = collections.defaultdict(dict); SUPR = collections.defaultdict(dict); SUPJ = [collections.defaultdict(dict) for _ in JA]
@@ -368,7 +373,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         for (ri, c, *_), a in zip(stm, torch.cat(sj).numpy()): SJ[ri][c] = float(a)
     dp = str(getattr(cfg, 'inf_cverify_dump', '') or '')                       # kra103e: everything the codes are trained and scored on,
     if dp:                                                                      #   saved for fast offline comparison of memory codes
-        torch.save(dict(Hm=Hm, Hd=Hd, dk=dk, Hp=Hp, Hn=Hn, pk=pk, Hs=Hs, stm=[(ri, c) for ri, c, *_ in stm], npairs=len(pairs),
+        torch.save(dict(Hm=Hm0, Hd=Hd0, dk=dk, Hp=Hp0, Hn=Hn0, pk=pk, Hs=Hs, stm=[(ri, c) for ri, c, *_ in stm], npairs=len(pairs),
                         rows=[dict(grp=r['grp'], ans=r['e']['ans'], topx=r['topx'], sc=r['sc'], mg=r['mg'], cs=r['cs'],
                                    h=bool(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|cv')) % 2 == 0)) for r in rows]), f"{dp}_v{vis + 1}.pt")
         print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] states saved to {dp}_v{vis + 1}.pt", flush=True)
@@ -387,7 +392,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                                for g in ('taught', 'control, source stored', 'control, source removed') if G(g))
             fr = G('fresh')
             print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] kra102{tag} (readout) the trunk's top {M} of {k} names of the relation, each statement looked up in {len(mem)} stored "
-                  f"sentences (code: damaged copy -> sentence + {len(pairs)} taught statements -> source, {'JEPA: predicted target embedding, no negatives' if tag else 'wrong answer as hard negative'}; chance {1 / k:.3f}) || {look} || "
+                  f"sentences (code{' on WHITENED states' if int(getattr(cfg, 'inf_cverify_white', 0)) else ''}: damaged copy -> sentence + {len(pairs)} taught statements -> source, {'JEPA: predicted target embedding, no negatives' if tag else 'wrong answer as hard negative'}; chance {1 / k:.3f}) || {look} || "
                   f"FRESH names (n {len(fr)}): support {m([r['sup'] for r in fr]):.3f} (any answer is false)", flush=True)
             for nm, SP in ((('LEARNED CODE', SUPX), ('RAW STATES', SUPR)) if not tag else (('LEARNED CODE', SUPX),)):
                 stored = [r for r in rows if r['grp'] in ('taught', 'control, source stored')]

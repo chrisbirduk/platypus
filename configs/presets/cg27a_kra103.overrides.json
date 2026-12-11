@@ -538,6 +538,10 @@
   "inf_cverify_top2": 10,
   "inf_cverify_n": 400,
   "inf_lmem_n": 40000,
-  "_kra103": "kra103 = kra97 + one more READOUT (the model unchanged): COMPLETE, THEN VERIFY (kra102, inf_cverify) - the trunk's top 3 and top 10 of 20 names of the relation, each completed statement looked up in up to 40000 stored sentences by a hold-both code trained at each sleep (damaged copy -> sentence; taught statement -> source with the wrong answer as hard negative); support AUC against wrong answers, fresh names and true facts whose source was removed; right answers at 1/2/5% false. The memory code is ALSO trained as a proper JEPA (inf_cverify_jepa: context encoder + predictor -> EMA target encoder under stop-gradient, latent prediction loss, no negatives, SIGReg) and reported beside the contrastive code ([... JEPA CODE ...] lines). Local v4, seeds 6 and 5: combined belief at 1/2/5% false .145/.177/.182 and .139/.178/.200 right (kra100 .004/.004/.012).",
-  "inf_cverify_jepa": 1
+  "_kra103": "kra103 = kra97 + one more READOUT (the model unchanged): COMPLETE, THEN VERIFY (kra102, inf_cverify) - the trunk's top 3 and top 10 of 20 names of the relation, each completed statement looked up in up to 40000 stored sentences; support AUC against wrong answers, fresh names and true facts whose source was removed; right answers at 1/2/5% false. Both memory codes are trained on the trunk's states WHITENED on the store's mean and covariance (inf_cverify_white; the raw states use ~3 of their dimensions): the CONTRASTIVE code (damaged copy -> sentence; taught statement -> source with the wrong answer as hard negative) and two JEPA codes with NO negatives (inf_cverify_jepa: context encoder + predictor -> EMA target encoder under stop-gradient, I-JEPA loss - layer-normed target, smooth L1 - lookup centred; no regulariser, and VICReg 1; EMA 0.99; no SIGReg). Offline, s6 visit 3, top 10, right at 1% wrong: contrastive .24 -> whitened .40; whitened JEPA .33-.34; raw states .21. Local kra102 v4 (top 3, unwhitened): .145/.177/.182 (s6), .139/.178/.200 (s5), .136/.176/.240 (s7) at 1/2/5%.",
+  "inf_cverify_jepa": 1,
+  "inf_cverify_white": 1,
+  "inf_cverify_jepa_loss": "ln",
+  "inf_cverify_jepa_regs": "none,vicreg:1",
+  "inf_cverify_jepa_ema": 0.99
 }

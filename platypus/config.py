@@ -608,6 +608,8 @@ class Config:
     inf_cverify_jepa_loss='cos'     #       11 Dec kra103d: 'ln' = I-JEPA's loss (layer-normed target, smooth L1, prediction not normalised) with lookup centred
                                     #         on the store's mean key; 'cos' = distance of normalised vectors (kra103/103c: collapsed to one shared direction)
     inf_cverify_dump=''             #       11 Dec kra103e: a path prefix - the readout's states, pairs and questions saved each visit (<prefix>_v<N>.pt)
+    inf_cverify_white=0             #       11 Dec kra103f: 1 = both memory codes trained on the trunk's states WHITENED on the store's mean and covariance
+                                    #         (offline s6 v3: contrastive 1% cap .24 -> .40; JEPA stops collapsing - .33-.35 with no negatives)
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
