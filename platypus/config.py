@@ -584,6 +584,14 @@ class Config:
                                     #     write out, in a taught wording, drawn x this often next visit (same row budget) ([RETRIEVAL PRACTICE])
     inf_distill_probe_cands=0       #   10 Dec kra99 (readout): recognition from candidates found WITHOUT labels (known names in stored sentences naming the subject + the
                                     #     trunk's greedy completion): coverage, first, gate ([CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES])
+    inf_lmem=0                      #   11 Dec kra100 (readout, with inf_distill_probe_n > 32): LATENT MEMORY OVER THE MODEL'S OWN STORE (latmem.py) - stored sentences keyed by
+                                    #     a learned code; lookup, memory answers, abstention on fresh names, COMBINED BELIEF at 1/2/5% false, keys across visits, RESOURCES
+    inf_lmem_n=8000                 #     stored sentences in the latent memory (the probe facts' sources always in)
+    inf_lmem_steps=1500             #     encoder training steps at each sleep
+    inf_rhead=0                     #   11 Dec kra101 (readout, with inf_distill_probe_n > 32): k > 0 = RETRIEVAL HEAD - a head on the trunk's statement states trained on taught
+                                    #     facts (bare wording), tested among k names in the test wording on probe and control facts vs the raw trunk ([RETRIEVAL HEAD])
+    inf_rhead_train=600             #     taught facts the head trains on at each sleep
+    inf_rhead_steps=800             #     head training steps
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)

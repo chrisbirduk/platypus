@@ -141,3 +141,43 @@ def test_kra99_found_candidates_readout(monkeypatch, capsys):
     D._dw_probe_cands(None, S_, lambda d: 0, pool[:60], pool[60:80], pool, 2)
     out = capsys.readouterr().out
     assert 'RECOGNITION FROM FOUND CANDIDATES | visit 3' in out and 'TAUGHT coverage 1.000' in out, out
+
+
+def test_kra100_latent_memory_own_store(monkeypatch, capsys):
+    """kra100: the readout runs end to end on a toy store (fake trunk states = a hash of the bytes), over two visits"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)), i == 0) for i, (p, c) in enumerate(pcs)])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_lmem_steps = 30; c.seed = 0
+    m = type('M', (), {})()
+    LM.latmem_readout(m, c, S_, lambda d: 0, ents[:120], ents[200:260], ents, 1)
+    LM.latmem_readout(m, c, S_, lambda d: 0, ents[:120], ents[200:260], ents, 2)
+    out = capsys.readouterr().out
+    for t in ('LATENT MEMORY, OWN STORE | visit 2', 'COMBINED BELIEF | visit 2', 'RESOURCES | visit 3', 'OWN STORE ACROSS VISITS | visit 3', 'FRESH names'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+
+
+def test_kra101_retrieval_head(monkeypatch, capsys):
+    """kra101: the head trains on taught facts and is reported against the raw trunk on probe and control facts"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):                                           # statements whose answer starts with T get a marked feature
+        return torch.stack([torch.cat([torch.tensor([3.0 if b' T' in bytes(b) else 0.0]), torch.randn(15, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991))]) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(0.0, False) for _ in pcs])
+    ents = [dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i}'), A=f'Nam{i}', r='knows', ans=f'Tob{i}', d=1) for i in range(150)] + \
+           [dict(key=('fact', f'Mar{i}', 'knows', f'Xav{i}'), A=f'Mar{i}', r='knows', ans=f'Xav{i}', d=1) for i in range(150)]
+    c = Config(); c.inf_rhead = 10; c.inf_rhead_steps = 150; c.seed = 0
+    LM.rhead_readout(None, c, lambda d: 0, ents[:60], ents[100:140], ents, 1)
+    out = capsys.readouterr().out
+    assert 'RETRIEVAL HEAD | visit 2' in out and 'HEAD ' in out and 'RAW TRUNK' in out and 'skipped' not in out, out

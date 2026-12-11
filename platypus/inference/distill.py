@@ -2506,6 +2506,16 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                 if int(getattr(cfg, 'inf_distill_probe_cands', 0)):          # 10 Dec kra99: recognition from candidates found without labels
                     try: _dw_probe_cands(model, S_, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis)
                     except Exception as e9: _fail('inference.distill:probe_cands'); print(f"  [CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_lmem', 0)):                          # 11 Dec kra100: latent memory over the model's own store + combined belief
+                    try:
+                        from platypus.inference.latmem import latmem_readout
+                        latmem_readout(model, cfg, S_, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
+                    except Exception as e9: _fail('inference.distill:lmem'); print(f"  [LATENT MEMORY, OWN STORE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_rhead', 0)):                         # 11 Dec kra101: retrieval head on the trunk's statement states
+                    try:
+                        from platypus.inference.latmem import rhead_readout
+                        rhead_readout(model, cfg, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
+                    except Exception as e9: _fail('inference.distill:rhead'); print(f"  [RETRIEVAL HEAD] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "

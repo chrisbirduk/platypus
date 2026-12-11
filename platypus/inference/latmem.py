@@ -1,0 +1,249 @@
+"""11 Dec 2026 kra100: a LATENT MEMORY OVER THE MODEL'S OWN STORE, kept across visits, and a COMBINED BELIEF (readout; nothing reaches
+training or answers).
+
+kra98 (seed 6) showed, on the distant records: a code trained to hold both general and specific structure is a good memory key (exact
+lookup 0.75-0.88), and a rotation fitted on a few hundred anchors keeps stored keys usable after the code is retrained (0.93 vs 0.94
+re-encoded). Here the same idea is tried on what the model itself stores:
+  KEYS     every stored real sentence (up to inf_lmem_n, the probe facts' source sentences always in) -> the trunk's states (mean and
+           last byte of the last block, through the sentence's own slot) -> a small encoder (128 dims) trained at this sleep on
+           (a) a question about a TAUGHT fact in a bare wording 'A r ' -> its source sentence, and (b) a damaged copy (20% of characters
+           dropped) -> the sentence itself (hold both). Control facts (read, never taught) are never used to train it.
+  LOOKUP   questions in the TEST wording 'It is on record that A r ' for taught and control facts: is the fact's source sentence (it
+           holds both A and the answer) the first / among the first 5 found?
+  ANSWER   candidates = known names (the fact memory's subjects and answers) in the 5 sentences found; the trunk picks among them.
+  ABSTAIN  questions about FRESH names never read (made from syllables, not in any stored sentence): any answer is a false memory.
+  BELIEF   three signals per question - memory match (best cosine), the trunk's margin between its two best candidates, and agreement
+           (the trunk's own argmax reproduces the memory's pick: recall agrees with recognition); each alone and combined (logistic, fitted on a calibration half
+           by hash, gold used there only): right answers on the evaluation half at a false-answer budget of 1%, 2% and 5% of questions.
+  ACROSS VISITS  each visit keeps 1500 keys and 300 anchor sentences; later visits query them (damaged copies, through the new code)
+           as stored, after a rotation fitted directly on that visit's anchors, and re-encoded now (upper bound), by age in visits.
+  RESOURCES  peak GPU memory, process peak memory and this readout's time (for sizing a smaller GPU)."""
+import collections, random, resource, time, zlib
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def _enc(t):
+    return t.encode('latin-1', 'replace') if isinstance(t, str) else bytes(t)
+
+
+def _sbytes(x):
+    b9 = x['s']
+    return bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray)) else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9))
+
+
+def _ws_states(model, bs, sl):
+    """last block over each byte string through slot sl: concat(mean over its bytes, last byte's state); replaceable in tests"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    cap = {}; h9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', (o_[0] if isinstance(o_, tuple) else o_).detach()))
+    out = []
+    try:
+        for i0 in range(0, len(bs), 64):
+            ch = bs[i0:i0 + 64]; X, _ = _ws_batch(model, ch)
+            with torch.no_grad(): _ws_run(model, X, sl)
+            h = cap['h'].float()
+            for j, b in enumerate(ch):
+                n = max(1, min(len(b) - 1, h.shape[1])); out.append(torch.cat([h[j, :n].mean(0), h[j, n - 1]]))
+    finally: h9.remove()
+    return torch.stack(out).cpu()
+
+
+def _states(model, items):
+    """items: (bytes, slot) -> normalised states, grouped by slot, in the given order"""
+    by = collections.defaultdict(list)
+    for i, (b, sl) in enumerate(items): by[int(sl)].append(i)
+    out = [None] * len(items)
+    for sl, ix in by.items():
+        H = _ws_states(model, [items[i][0] for i in ix], sl)
+        for k, i in enumerate(ix): out[i] = H[k]
+    return F.normalize(torch.stack(out).float(), dim=-1)
+
+
+def _corrupt(b, seed):
+    rr = random.Random(seed); return bytes(c for c in b if rr.random() > 0.2)
+
+
+def _procrustes(A, B):
+    U, _, Vt = torch.linalg.svd(A.t() @ B); return U @ Vt
+
+
+def _fresh_names(n, known_b, seed):
+    rr = random.Random(seed); out = []; syl = ['zu', 'qe', 'vo', 'xi', 'ky', 'jo', 'wa', 'fu', 'zo', 'qi']
+    while len(out) < n:
+        nm = ''.join(rr.choice(syl) for _ in range(rr.randint(2, 3))).capitalize()
+        if nm not in out and not any(_enc(nm) in b for b in known_b[:4000]): out.append(nm)
+    return out
+
+
+def _budget(score, right, wrong_if, cal, ev, budgets=(0.01, 0.02, 0.05)):
+    """right answers (share of the evaluation questions) when answering the highest-scored questions until wrong answers reach each
+    budget (share of the evaluation questions); the cut is set on the calibration half"""
+    out = []
+    for b in budgets:
+        o = np.argsort(-score[cal]); w = np.cumsum(wrong_if[cal][o]) / max(1, cal.sum()); ok = np.nonzero(w <= b)[0]
+        t = score[cal][o][ok[-1]] if len(ok) else np.inf
+        a = ev & (score >= t); out.append((float((right & a).sum() / max(1, ev.sum())), float((wrong_if & a).sum() / max(1, ev.sum()))))
+    return out
+
+
+def latmem_readout(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
+    t0 = time.time(); st = torch.get_rng_state()
+    try: _latmem(model, cfg, S_, S_slot, probe, hprobe, ents, vis)
+    finally: torch.set_rng_state(st)
+    pk = (f"peak GPU memory {torch.cuda.max_memory_allocated() / 2 ** 30:.2f} GB" if torch.cuda.is_available() else "no GPU")
+    print(f"  [RESOURCES | visit {vis + 1}] kra100 {pk}, process peak memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2 ** 20:.2f} GB, "
+          f"latent memory readout {time.time() - t0:.0f}s", flush=True)
+
+
+def _latmem(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
+    from platypus.inference.distill import _dw_lp_batch
+    N = int(getattr(cfg, 'inf_lmem_n', 8000)); seed = int(getattr(cfg, 'seed', 0)) + 31 * vis; rs = random.Random(seed); torch.manual_seed(seed)
+    real = [x for x in S_.get('it', []) if x.get('k') == 'real' and 24 <= len(x['s']) <= 400]
+    facts = lambda es: [e for e in es if e['key'][0] == 'fact']
+    T, C, TR = facts(probe)[:250], facts(hprobe)[:150], facts(ents)
+    def src_ok(b, e): return _enc(e['A']) in b and _enc(e['ans']) in b
+    need = []
+    for e in T + C:                                                           # the probe facts' source sentences are always stored
+        for x in real:
+            if src_ok(_sbytes(x), e): need.append(id(x)); break
+    keep = {i for i in need}; rest = [x for x in real if id(x) not in keep]; rs.shuffle(rest)
+    mem = [x for x in real if id(x) in keep] + rest[:max(0, N - len(keep))]
+    if len(mem) < 200 or len(T) < 40: print(f"  [LATENT MEMORY, OWN STORE | visit {vis + 1}] {len(mem)} sentences / {len(T)} taught probes: skipped", flush=True); return
+    MB = [_sbytes(x) for x in mem]; MS = [int(S_slot(x['d'])) for x in mem]
+    Hm = _states(model, list(zip(MB, MS)))
+    # ---- training pairs: taught facts (never the probe or control) -> source sentence; damaged copies -> sentence
+    pT = {id(e) for e in T}; pairs = []
+    for e in TR:
+        if id(e) in pT: continue
+        for j, b in enumerate(MB):
+            if src_ok(b, e): pairs.append((_enc(f"{e['A']} {e['r']} "), int(S_slot(e['d'])), j)); break
+        if len(pairs) >= 3000: break
+    dmg = rs.sample(range(len(MB)), min(3000, len(MB)))
+    Hq = _states(model, [(b, s) for b, s, _ in pairs]) if pairs else None; Hd = _states(model, [(_corrupt(MB[j], seed + j), MS[j]) for j in dmg])
+    D = Hm.shape[1]; enc = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); qen = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
+    opt = torch.optim.Adam(list(enc.parameters()) + list(qen.parameters()), lr=1e-3); pk = torch.tensor([j for *_, j in pairs]); dk = torch.tensor(dmg)
+    for s9 in range(int(getattr(cfg, 'inf_lmem_steps', 1500))):
+        loss = 0.0
+        if pairs:
+            i = torch.randint(0, len(pairs), (min(256, len(pairs)),)); q = F.normalize(qen(Hq[i]), dim=-1); k = F.normalize(enc(Hm[pk[i]]), dim=-1)
+            loss = loss + F.cross_entropy(q @ k.t() / 0.1, torch.arange(len(i)))
+        i = torch.randint(0, len(dmg), (256,)); q = F.normalize(enc(Hd[i]), dim=-1); k = F.normalize(enc(Hm[dk[i]]), dim=-1)
+        loss = loss + F.cross_entropy(q @ k.t() / 0.1, torch.arange(len(i))); opt.zero_grad(); loss.backward(); opt.step()
+    enc.eval(); qen.eval()
+    with torch.no_grad(): K = F.normalize(enc(Hm), dim=-1)
+    # ---- questions: taught, control (test wording) and fresh names
+    rels = sorted({e['r'] for e in TR}) or ['is linked to']
+    fresh = _fresh_names(min(100, len(T)), MB, seed)
+    Q = [(e, 'taught') for e in T] + [(e, 'control') for e in C] + [(dict(A=n, r=rs.choice(rels), ans=None, d=T[0]['d']), 'fresh') for n in fresh]
+    with torch.no_grad(): Zq = F.normalize(qen(_states(model, [(_enc(f"It is on record that {e['A']} {e['r']} "), int(S_slot(e['d']))) for e, _ in Q])), dim=-1)
+    S = Zq @ K.t(); top = S.topk(5, dim=1)
+    inv = sorted({x for e in TR for x in (e['A'], e['ans']) if isinstance(x, str) and len(x) >= 3}); invb = [(n, _enc(n)) for n in inv]
+    rows = []
+    for qi, (e, grp) in enumerate(Q):
+        idx = top.indices[qi].tolist(); best = float(top.values[qi, 0])
+        f1 = bool(e['ans'] and src_ok(MB[idx[0]], e)); f5 = bool(e['ans'] and any(src_ok(MB[j], e) for j in idx))
+        cs = sorted({n for j in idx for n, nb in invb if n != e['A'] and nb in MB[j]})
+        sl = int(S_slot(e['d'])); pb = _enc(f"It is on record that {e['A']} {e['r']} ")
+        pick, mg, agree = None, 0.0, False
+        if cs:
+            sc2 = _dw_lp_batch(model, [(pb, _enc(c + '.')) for c in cs], sl); sc = [v for v, _ in sc2]; o = np.argsort(sc)[::-1]; pick = cs[int(o[0])]
+            mg = float(sc[o[0]] - sc[o[1]]) if len(cs) > 1 else 5.0
+            agree = bool(sc2[int(o[0])][1])                                   # the trunk would write the memory's pick out itself (recall agrees)
+        right = pick is not None and e['ans'] is not None and pick == e['ans']
+        rows.append(dict(grp=grp, f1=f1, f5=f5, cov=bool(e['ans'] in cs) if e['ans'] else False, ans=pick is not None, right=right,
+                         wrong=pick is not None and not right, best=best, mg=mg, agree=float(agree), h=zlib.crc32(_enc(e['A'] + '|' + e['r'])) % 2 == 0))
+    m = lambda xs: float(np.mean(xs)) if len(xs) else float('nan')
+    G = lambda g: [r for r in rows if r['grp'] == g]
+    look = " || ".join(f"{g.upper()} (n {len(G(g))}): source sentence first {m([r['f1'] for r in G(g)]):.3f}, in first 5 {m([r['f5'] for r in G(g)]):.3f}, "
+                       f"answer among candidates {m([r['cov'] for r in G(g)]):.3f}, memory answer right {m([r['right'] for r in G(g)]):.3f}, best match {m([r['best'] for r in G(g)]):.3f}"
+                       for g in ('taught', 'control') if G(g))
+    fr = G('fresh')
+    print(f"  [LATENT MEMORY, OWN STORE | visit {vis + 1}] kra100 (readout) {len(mem)} stored sentences keyed by a learned code (taught facts' bare questions -> "
+          f"source sentence + damaged copies -> sentence; {len(pairs)} pairs); questions in the TEST wording || {look} || FRESH names never read (n {len(fr)}): "
+          f"answered by the memory {m([r['ans'] for r in fr]):.3f} (any answer is false), best match {m([r['best'] for r in fr]):.3f}", flush=True)
+    # ---- combined belief
+    sig = {k: np.array([r[k] for r in rows], float) for k in ('best', 'mg', 'agree')}
+    right = np.array([r['right'] for r in rows]); wrong = np.array([r['wrong'] for r in rows]); cal = np.array([r['h'] for r in rows]); ev = ~cal
+    z = lambda v: (v - v[cal].mean()) / (v[cal].std() + 1e-6)
+    X = np.stack([z(sig['best']), z(np.clip(sig['mg'], -5, 5)), sig['agree']], 1)
+    w = torch.zeros(3, requires_grad=True); b0 = torch.zeros(1, requires_grad=True); ob = torch.optim.Adam([w, b0], lr=0.05)
+    Xt = torch.tensor(X[cal], dtype=torch.float32); yt = torch.tensor(right[cal], dtype=torch.float32)
+    for _ in range(300):
+        l = F.binary_cross_entropy_with_logits(Xt @ w + b0, yt); ob.zero_grad(); l.backward(); ob.step()
+    comb = X @ w.detach().numpy()
+    parts = []
+    for nm, sc in (('MEMORY MATCH', X[:, 0]), ('TRUNK MARGIN', X[:, 1]), ('AGREEMENT', X[:, 2] + 1e-3 * X[:, 0]), ('COMBINED', comb)):
+        bd = _budget(sc, right, wrong, cal, ev)
+        parts.append(f"{nm}: " + ", ".join(f"at {100 * b:.0f}% false {r_:.3f} right ({f_:.3f} false)" for b, (r_, f_) in zip((0.01, 0.02, 0.05), bd)))
+    print(f"  [LATENT MEMORY, COMBINED BELIEF | visit {vis + 1}] kra100 (readout) answering the most trusted questions first (taught + control + fresh, "
+          f"evaluation half n {int(ev.sum())}; answered at all {m(right[ev] | wrong[ev]):.3f}, right if all answered {m(right[ev]):.3f}); weights fitted on the "
+          f"calibration half: match {float(w.detach()[0]):.2f}, margin {float(w.detach()[1]):.2f}, agreement {float(w.detach()[2]):.2f} || " + " || ".join(parts), flush=True)
+    # ---- across visits: keys kept per visit, queried later
+    PM = model.__dict__.setdefault('_lmem_keep', [])
+    if PM:
+        out = []
+        for P in PM:
+            if len(P['t']) < 100 or len(P['at']) < 20: continue
+            with torch.no_grad():
+                An = F.normalize(enc(_states(model, list(zip(P['at'], P['as'])))), dim=-1)
+                Kn = F.normalize(enc(_states(model, list(zip(P['t'], P['s'])))), dim=-1)
+                Qd = F.normalize(enc(_states(model, [(_corrupt(b, seed + 7 + j), s) for j, (b, s) in enumerate(zip(P['t'], P['s']))])), dim=-1)
+            R = _procrustes(An, P['az']); acc = lambda Qx, Kx: float(((Qx @ Kx.t()).argmax(1) == torch.arange(len(Kx))).float().mean())
+            out.append(f"stored at visit {P['v'] + 1} ({vis - P['v']} visit{'s' if vis - P['v'] > 1 else ''} old, {len(P['t'])} keys, chance {1 / len(P['t']):.4f}): "
+                       f"as stored {acc(Qd, P['z']):.3f}, ROTATED {acc(F.normalize(Qd @ R, dim=-1), P['z']):.3f}, re-encoded now {acc(Qd, Kn):.3f}")
+        if out: print(f"  [LATENT MEMORY, OWN STORE ACROSS VISITS | visit {vis + 1}] kra100 damaged copies through THIS visit's code; rotation fitted on that visit's 300 "
+                      f"anchor sentences || " + " || ".join(out), flush=True)
+    sel = rs.sample(range(len(MB)), min(1800, len(MB))); na = min(300, len(sel) // 5); at, kt = sel[:na], sel[na:na + 1500]
+    PM.append({'v': vis, 't': [MB[j] for j in kt], 's': [MS[j] for j in kt], 'z': K[torch.tensor(kt)].clone(), 'at': [MB[j] for j in at],
+               'as': [MS[j] for j in at], 'az': K[torch.tensor(at)].clone()})
+
+
+def rhead_readout(model, cfg, S_slot, probe, hprobe, ents, vis):
+    """11 Dec kra101 RETRIEVAL HEAD (readout; the trunk is not trained): the trunk recognises 3-4x more taught answers than it writes out
+    (kra97, 3 seeds). Can a small head LEARN to read stored facts out of the trunk's states, and does it carry over to facts it was never
+    trained on? At each sleep a head (MLP on the trunk's last-block states of a whole statement 'A r C.') is trained to pick the true C
+    among k names of the same relation, on taught facts in a BARE wording, never on the probe facts or the control (read, never taught).
+    Reported in the TEST wording 'It is on record that A r C.', first among k: the head, the trunk's raw score (summed log-probability of
+    the answer bytes, as kra97) and both (z-scores summed), for taught probe facts and for the control."""
+    st = torch.get_rng_state()
+    try: _rhead(model, cfg, S_slot, probe, hprobe, ents, vis)
+    finally: torch.set_rng_state(st)
+
+
+def _rhead(model, cfg, S_slot, probe, hprobe, ents, vis):
+    from platypus.inference.distill import _dw_lp_batch
+    k = int(getattr(cfg, 'inf_rhead', 20)); seed = int(getattr(cfg, 'seed', 0)) + 53 * vis; rr = np.random.RandomState(seed); torch.manual_seed(seed)
+    facts = lambda es: [e for e in es if e['key'][0] == 'fact']
+    T, C = facts(probe)[:200], facts(hprobe)[:150]; skip = {id(e) for e in T + C}
+    TR = [e for e in facts(ents) if id(e) not in skip]; rr.shuffle(TR); TR = TR[:int(getattr(cfg, 'inf_rhead_train', 600))]
+    byr = collections.defaultdict(set); alla = sorted({e['ans'] for e in facts(ents) + C})
+    for e in facts(ents) + C: byr[e['r']].add(e['ans'])
+    def cands(e, n):
+        oth = sorted(byr[e['r']] - {e['ans']}); oth = oth if len(oth) >= n - 1 else sorted(set(alla) - {e['ans']})
+        return None if len(oth) < n - 1 else [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), n - 1, replace=False)]
+    def feats(es, n, wording):
+        X, keep = [], []
+        for e in es:
+            cs = cands(e, n)
+            if cs is None: continue
+            X.append(_states(model, [(_enc(wording.format(A=e['A'], r=e['r'], C=c)), int(S_slot(e['d']))) for c in cs])); keep.append((e, cs))
+        return (torch.stack(X) if X else None), keep
+    Xtr, _ = feats(TR, 10, "{A} {r} {C}.")
+    if Xtr is None or len(Xtr) < 50: print(f"  [RETRIEVAL HEAD | visit {vis + 1}] {0 if Xtr is None else len(Xtr)} training facts (< 50): skipped", flush=True); return
+    D = Xtr.shape[-1]; head = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 1)); opt = torch.optim.Adam(head.parameters(), lr=1e-3)
+    for _ in range(int(getattr(cfg, 'inf_rhead_steps', 800))):
+        i = torch.randint(0, len(Xtr), (min(64, len(Xtr)),)); lg = head(Xtr[i]).squeeze(-1)
+        loss = F.cross_entropy(lg, torch.zeros(len(i), dtype=torch.long)); opt.zero_grad(); loss.backward(); opt.step()
+    head.eval(); parts = []
+    for nm, es in (('TAUGHT (probe, never in the head\'s training)', T), ('CONTROL (read, never taught)', C)):
+        Xe, kp = feats(es, k, "It is on record that {A} {r} {C}.")
+        if Xe is None: continue
+        with torch.no_grad(): hs = head(Xe).squeeze(-1).numpy()
+        raw = np.array([[v for v, _ in _dw_lp_batch(model, [(_enc(f"It is on record that {e['A']} {e['r']} "), _enc(c + '.')) for c in cs], int(S_slot(e['d'])))] for e, cs in kp])
+        zs = lambda a: (a - a.mean(1, keepdims=True)) / (a.std(1, keepdims=True) + 1e-6)
+        f = lambda a: float((a.argmax(1) == 0).mean())
+        parts.append(f"{nm} n {len(kp)}: HEAD {f(hs):.3f} | RAW TRUNK {f(raw):.3f} | BOTH {f(zs(hs) + zs(raw)):.3f}")
+    print(f"  [RETRIEVAL HEAD | visit {vis + 1}] kra101 (readout) a head on the trunk's statement states, trained on {len(Xtr)} taught facts in a bare wording "
+          f"(10 candidates), tested in the test wording among {k} names of the relation (chance {1 / k:.3f}); final training loss {float(loss):.3f} || " + " || ".join(parts), flush=True)
