@@ -290,3 +290,25 @@ def test_kra103c_jepa_alternative_regularisers(monkeypatch, capsys):
     assert 'SIGReg' not in out, out
     assert 'unavailable' not in out, out
 
+def test_kra103d_ijepa_loss(monkeypatch, capsys):
+    """kra103d: I-JEPA loss (layer-normed target, smooth L1) with centred lookup, reported with the keys' mean cosine"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_jepa_regs = 'vicreg:1,svreg:2,none'; c.inf_cverify_jepa_loss = 'ln'
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for tg, nm in (('vicreg 1', 'VICReg variance + covariance 1'), ('svreg 2', 'SVReg variance floor 2'), ('none', 'no regulariser')):
+        assert f'kra103 JEPA CODE {tg}:' in out and nm in out and f'kra102 JEPA CODE {tg} top 3 (readout) answering' in out, (tg, out)
+    assert 'SIGReg' not in out, out
+    assert 'unavailable' not in out, out
+    assert out.count('I-JEPA: layer-normed target') == 3 and 'mean cosine between stored keys' in out, out
+

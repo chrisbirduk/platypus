@@ -332,13 +332,14 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         else: arms = [('sigreg', float(x)) for x in sw.split(',') if x.strip()] if sw else [('sigreg', float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)))]
         RN = {'sigreg': 'SIGReg', 'vicreg': 'VICReg variance + covariance', 'svreg': 'SVReg variance floor', 'none': 'no regulariser'}
         for kind, lam in arms:
-            t1 = time.time(); JQ, JK, jl, jr = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=lam, kind=kind)
+            t1 = time.time(); JQ, JK, jl, jr, jmc = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=lam, kind=kind)
             tag = ' JEPA CODE' if len(arms) == 1 and kind == 'sigreg' and not rg else (f' JEPA CODE sig {lam:g}' if kind == 'sigreg' else f' JEPA CODE {kind}' + (f' {lam:g}' if kind != 'none' else ''))
             JA.append((JQ, JK, tag))
             print(f"  [COMPLETE THEN VERIFY, JEPA | visit {vis + 1}] kra103{tag}: context encoder + predictor predict the EMA target "
                   f"encoder's embedding of the stored sentence (stop-gradient) from a damaged copy and from {len(pairs)} taught statements; no negatives (the wrong "
                   f"answer is never shown); {RN.get(kind, kind)}{'' if kind == 'none' else f' {lam:g}'} || final loss {jl:.3f} || effective rank of the keys (of 128): "
-                  f"JEPA {jr:.1f}{' COLLAPSED' if jr < 8 else ''}, contrastive {_jx_effrank(K)[0]:.1f} || {time.time() - t1:.0f}s", flush=True)
+                  f"JEPA {jr:.1f}{' COLLAPSED' if jr < 8 else ''}, contrastive {_jx_effrank(K)[0]:.1f} || mean cosine between stored keys (uncentred) {jmc:.3f} || "
+                  f"loss {'I-JEPA: layer-normed target, smooth L1, lookup centred' if str(getattr(cfg, 'inf_cverify_jepa_loss', 'cos')) == 'ln' else 'normalised distance'} || {time.time() - t1:.0f}s", flush=True)
     # ---- questions: the trunk completes (top M of k names), each completion verified against the store
     rels = sorted({e['r'] for e in facts(ents)}) or ['is linked to']
     fresh = _fresh_names(min(NQ // 2, len(T)), MB, seed)
@@ -422,7 +423,11 @@ def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None, kind='sigreg'):
     prd = nn.Sequential(nn.Linear(128, 256), nn.GELU(), nn.Linear(256, 128))
     opt = torch.optim.AdamW(list(ctx.parameters()) + list(prd.parameters()), lr=1e-3, weight_decay=0.05)
     S = int(getattr(cfg, 'inf_cverify_steps', 1500)); lam = float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)) if lam is None else float(lam); m0 = float(getattr(cfg, 'inf_cverify_jepa_ema', 0.996))
-    dist = lambda z, t: (F.normalize(prd(z), dim=-1) - F.normalize(t, dim=-1)).pow(2).sum(-1).mean()
+    lk = str(getattr(cfg, 'inf_cverify_jepa_loss', 'cos'))                    # kra103d: 'ln' = I-JEPA's loss (layer-normed target, smooth L1,
+    if lk == 'ln':                                                              #   no normalising of the prediction) - closes the shortcut
+        dist = lambda z, t: F.smooth_l1_loss(prd(z), F.layer_norm(t, t.shape[-1:]))  #   seen in kra103c: one shared direction, loss ~0
+    else:
+        dist = lambda z, t: (F.normalize(prd(z), dim=-1) - F.normalize(t, dim=-1)).pow(2).sum(-1).mean()
     last = []
     for s in range(S):
         i = torch.randint(0, len(dk), (256,), generator=g)
@@ -444,8 +449,14 @@ def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None, kind='sigreg'):
             for pt, pc in zip(tgt.parameters(), ctx.parameters()): pt.mul_(mom).add_(pc.detach(), alpha=1 - mom)
         if s >= S - 50: last.append(lp)
     ctx.eval(); prd.eval()
-    with torch.no_grad(): K = F.normalize(tgt(Hm), dim=-1)
-    return (lambda H: F.normalize(prd(ctx(H)), dim=-1)), K, float(np.mean(last)), _jx_effrank(K)[0]
+    with torch.no_grad():
+        Kr = tgt(Hm); Kn = F.normalize(Kr, dim=-1); smp = Kn[torch.randperm(len(Kn), generator=g)[:500]]
+        mc = float((smp @ smp.t()).fill_diagonal_(0).sum() / max(1, len(smp) * (len(smp) - 1)))   # mean cosine between stored keys, uncentred
+        if lk == 'ln':                                                          # kra103d: keys and queries centred on the store's mean key
+            Kr = F.layer_norm(Kr, Kr.shape[-1:]); mu = Kr.mean(0); K = F.normalize(Kr - mu, dim=-1)
+            return (lambda H: F.normalize(prd(ctx(H)) - mu, dim=-1)), K, float(np.mean(last)), _jx_effrank(K)[0], mc
+        K = Kn
+    return (lambda H: F.normalize(prd(ctx(H)), dim=-1)), K, float(np.mean(last)), _jx_effrank(K)[0], mc
 
 
 def _vicreg(z, cov_w=0.04):
