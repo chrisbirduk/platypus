@@ -592,6 +592,10 @@ class Config:
                                     #     facts (bare wording), tested among k names in the test wording on probe and control facts vs the raw trunk ([RETRIEVAL HEAD])
     inf_rhead_train=600             #     taught facts the head trains on at each sleep
     inf_rhead_steps=800             #     head training steps
+    inf_cverify=0                   #   11 Dec kra102 (readout, with inf_distill_probe_n > 32): k > 0 = COMPLETE, THEN VERIFY - the trunk's top inf_cverify_top of k names, each
+                                    #     statement looked up in the stored sentences by a hold-both code; support AUC (wrong / fresh / unstored), belief at 1/2/5% false
+    inf_cverify_top=3               #     trunk candidates verified per question
+    inf_cverify_steps=1500          #     code training steps at each sleep
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)

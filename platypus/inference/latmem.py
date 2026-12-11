@@ -247,3 +247,133 @@ def _rhead(model, cfg, S_slot, probe, hprobe, ents, vis):
         parts.append(f"{nm} n {len(kp)}: HEAD {f(hs):.3f} | RAW TRUNK {f(raw):.3f} | BOTH {f(zs(hs) + zs(raw)):.3f}")
     print(f"  [RETRIEVAL HEAD | visit {vis + 1}] kra101 (readout) a head on the trunk's statement states, trained on {len(Xtr)} taught facts in a bare wording "
           f"(10 candidates), tested in the test wording among {k} names of the relation (chance {1 / k:.3f}); final training loss {float(loss):.3f} || " + " || ".join(parts), flush=True)
+
+
+def cverify_readout(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
+    """11 Dec kra102 COMPLETE, THEN VERIFY (readout; nothing reaches training or answers). kra100 failed because a question's wording is far
+    from the sentence that holds its answer, and kra101 because a head learned from too few facts; what worked is the trunk's recognition
+    (kra97: taught facts first among 20 names 2-3x more often than control) and a code that finds a sentence from a damaged copy of it
+    (kra98b, 3 seeds). So: the trunk COMPLETES the question - its top m candidates among k names of the relation - and each completed
+    statement 'A r C.' is looked up in the memory of stored sentences by a code trained at this sleep to hold both (damaged copy ->
+    sentence) and to match a statement of a taught fact to its source sentence with the WRONG answer as a hard negative. SUPPORT = the
+    best cosine to any stored sentence. The answer is the trunk's candidate with the most support; belief is that support.
+    Groups: TAUGHT probe facts (source stored), CONTROL facts with their source STORED, CONTROL facts with their source REMOVED from the
+    store (true, but nothing to verify against) and FRESH names never read (any answer is false). Reported: the trunk alone first among k,
+    verified first, the answer among the trunk's top m; support AUC for the true statement against wrong statements, fresh-name statements
+    and true-but-unstored statements (learned code and raw states); right answers at 1/2/5% false (support, trunk margin, combined)."""
+    st = torch.get_rng_state(); t0 = time.time()
+    try: _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis)
+    finally: torch.set_rng_state(st)
+    print(f"  [RESOURCES | visit {vis + 1}] kra102 complete-then-verify readout {time.time() - t0:.0f}s, process peak memory "
+          f"{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2 ** 20:.2f} GB", flush=True)
+
+
+def _auc2(pos, neg):
+    pos, neg = np.asarray(pos, float), np.asarray(neg, float)
+    if not len(pos) or not len(neg): return float('nan')
+    a = np.concatenate([pos, neg]); r = np.argsort(np.argsort(a)) + 1.0
+    return float((r[:len(pos)].sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg)))
+
+
+def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
+    from platypus.inference.distill import _dw_lp_batch
+    k = int(getattr(cfg, 'inf_cverify', 20)); M = int(getattr(cfg, 'inf_cverify_top', 3)); N = int(getattr(cfg, 'inf_lmem_n', 8000))
+    seed = int(getattr(cfg, 'seed', 0)) + 71 * vis; rs = random.Random(seed); rr = np.random.RandomState(seed); torch.manual_seed(seed)
+    real = [x for x in S_.get('it', []) if x.get('k') == 'real' and 24 <= len(x['s']) <= 400]
+    facts = lambda es: [e for e in es if e['key'][0] == 'fact']
+    T, C = facts(probe)[:200], facts(hprobe)[:150]
+    def src_ok(b, e): return _enc(e['A']) in b and _enc(e['ans']) in b
+    Cs = [e for e in C if zlib.crc32(_enc(e['A'] + '|' + e['r'])) % 2 == 0]; Cu = [e for e in C if zlib.crc32(_enc(e['A'] + '|' + e['r'])) % 2 == 1]
+    drop = [e for e in Cu]                                                   # sources of these are REMOVED from the store
+    real = [x for x in real if not any(src_ok(_sbytes(x), e) for e in drop)]
+    need = set()
+    for e in T + Cs:
+        for x in real:
+            if src_ok(_sbytes(x), e): need.add(id(x)); break
+    rest = [x for x in real if id(x) not in need]; rs.shuffle(rest); mem = [x for x in real if id(x) in need] + rest[:max(0, N - len(need))]
+    if len(mem) < 200 or len(T) < 40: print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] {len(mem)} sentences / {len(T)} taught probes: skipped", flush=True); return
+    MB = [_sbytes(x) for x in mem]; MS = [int(S_slot(x['d'])) for x in mem]; Hm = _states(model, list(zip(MB, MS)))
+    byr = collections.defaultdict(set); alla = sorted({e['ans'] for e in facts(ents) + C if isinstance(e.get('ans'), str)})
+    for e in facts(ents) + C: byr[e['r']].add(e['ans'])
+    def cands(e, n):
+        oth = sorted(byr[e['r']] - {e['ans']}); oth = oth if len(oth) >= n - 1 else sorted(set(alla) - {e['ans']})
+        nn_ = n - 1 if e['ans'] else n                                        # fresh names: n names, none right
+        if len(oth) < nn_: return None
+        return ([e['ans']] if e['ans'] else []) + [oth[int(i)] for i in rr.choice(len(oth), nn_, replace=False)]
+    # ---- training: damaged copies -> sentence; taught statements (never probe / control) -> source, wrong answer as hard negative
+    skip = {id(e) for e in T + C}; pairs = []
+    for e in facts(ents):
+        if id(e) in skip: continue
+        cs = cands(e, 2)
+        if cs is None: continue
+        for j, b in enumerate(MB):
+            if src_ok(b, e): pairs.append((_enc(f"{e['A']} {e['r']} {e['ans']}."), _enc(f"{e['A']} {e['r']} {cs[1]}."), int(S_slot(e['d'])), j)); break
+        if len(pairs) >= 2000: break
+    dmg = rs.sample(range(len(MB)), min(3000, len(MB))); Hd = _states(model, [(_corrupt(MB[j], seed + j), MS[j]) for j in dmg])
+    Hp = _states(model, [(a, s) for a, _, s, _ in pairs]) if pairs else None; Hn = _states(model, [(b, s) for _, b, s, _ in pairs]) if pairs else None
+    D = Hm.shape[1]; enc = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); opt = torch.optim.Adam(enc.parameters(), lr=1e-3)
+    pk = torch.tensor([j for *_, j in pairs]) if pairs else None; dk = torch.tensor(dmg); E = lambda H: F.normalize(enc(H), dim=-1)
+    for _ in range(int(getattr(cfg, 'inf_cverify_steps', 1500))):
+        i = torch.randint(0, len(dmg), (256,)); loss = F.cross_entropy(E(Hd[i]) @ E(Hm[dk[i]]).t() / 0.1, torch.arange(len(i)))
+        if pairs:
+            i = torch.randint(0, len(pairs), (min(256, len(pairs)),)); kq = E(Hm[pk[i]]); qp = E(Hp[i]); qn = E(Hn[i])
+            loss = loss + F.cross_entropy(qp @ kq.t() / 0.1, torch.arange(len(i))) \
+                        + F.cross_entropy(torch.stack([(qp * kq).sum(-1), (qn * kq).sum(-1)], 1) / 0.1, torch.zeros(len(i), dtype=torch.long))
+        opt.zero_grad(); loss.backward(); opt.step()
+    enc.eval()
+    with torch.no_grad(): K = E(Hm)
+    # ---- questions: the trunk completes (top M of k names), each completion verified against the store
+    rels = sorted({e['r'] for e in facts(ents)}) or ['is linked to']
+    fresh = _fresh_names(min(100, len(T)), MB, seed)
+    Q = [(e, 'taught') for e in T] + [(e, 'control, source stored') for e in Cs] + [(e, 'control, source removed') for e in Cu] + \
+        [(dict(A=n, r=rs.choice(rels), ans=None, d=T[0]['d']), 'fresh') for n in fresh]
+    rows = []; stm = []
+    for e, grp in Q:
+        cs = cands(e, k)
+        if cs is None: continue
+        sl = int(S_slot(e['d'])); pb = _enc(f"It is on record that {e['A']} {e['r']} ")
+        sc = np.array([v for v, _ in _dw_lp_batch(model, [(pb, _enc(c + '.')) for c in cs], sl)]); o = np.argsort(-sc)
+        top = [cs[int(i)] for i in o[:M]]; rows.append(dict(e=e, grp=grp, cs=cs, sc=sc, top=top, sl=sl, mg=float(sc[o[0]] - sc[o[1]])))
+        for c in top: stm.append((len(rows) - 1, c, _enc(f"{e['A']} {e['r']} {c}."), sl))
+        if e['ans'] and e['ans'] not in top: stm.append((len(rows) - 1, e['ans'], _enc(f"{e['A']} {e['r']} {e['ans']}."), sl))
+    if len(rows) < 40: print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] {len(rows)} questions (< 40): skipped", flush=True); return
+    Hs = _states(model, [(b, s) for *_, b, s in stm])
+    with torch.no_grad(): supL = (E(Hs) @ K.t()).max(1).values.numpy(); supR = (Hs @ F.normalize(Hm, dim=-1).t()).max(1).values.numpy()
+    SUP = collections.defaultdict(dict); SUPR = collections.defaultdict(dict)
+    for (ri, c, *_), a, b in zip(stm, supL, supR): SUP[ri][c] = float(a); SUPR[ri][c] = float(b)
+    for ri, r in enumerate(rows):
+        e = r['e']; r['t1'] = bool(e['ans'] and r['cs'][int(np.argmax(r['sc']))] == e['ans']); r['cov'] = bool(e['ans'] and e['ans'] in r['top'])
+        r['pick'] = max(r['top'], key=lambda c: SUP[ri][c]); r['sup'] = SUP[ri][r['pick']]
+        r['right'] = bool(e['ans'] and r['pick'] == e['ans']); r['wrong'] = not r['right']
+        r['h'] = zlib.crc32(_enc(e['A'] + '|' + e['r'] + '|cv')) % 2 == 0
+    m = lambda xs: float(np.mean(xs)) if len(xs) else float('nan'); G = lambda g: [r for r in rows if r['grp'] == g]
+    look = " || ".join(f"{g.upper()} (n {len(G(g))}): trunk first {m([r['t1'] for r in G(g)]):.3f}, answer in trunk top {M} {m([r['cov'] for r in G(g)]):.3f}, "
+                       f"VERIFIED first {m([r['right'] for r in G(g)]):.3f}, support {m([r['sup'] for r in G(g)]):.3f}"
+                       for g in ('taught', 'control, source stored', 'control, source removed') if G(g))
+    fr = G('fresh')
+    print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] kra102 (readout) the trunk's top {M} of {k} names of the relation, each statement looked up in {len(mem)} stored "
+          f"sentences (code: damaged copy -> sentence + {len(pairs)} taught statements -> source, wrong answer as hard negative; chance {1 / k:.3f}) || {look} || "
+          f"FRESH names (n {len(fr)}): support {m([r['sup'] for r in fr]):.3f} (any answer is false)", flush=True)
+    for nm, SP in (('LEARNED CODE', SUP), ('RAW STATES', SUPR)):
+        stored = [r for r in rows if r['grp'] in ('taught', 'control, source stored')]
+        tru = [SP[ri][r['e']['ans']] for ri, r in enumerate(rows) if r in stored]
+        wrg = [SP[ri][c] for ri, r in enumerate(rows) if r in stored for c in r['top'] if c != r['e']['ans']]
+        frs = [SP[ri][c] for ri, r in enumerate(rows) if r['grp'] == 'fresh' for c in r['top']]
+        uns = [SP[ri][r['e']['ans']] for ri, r in enumerate(rows) if r['grp'] == 'control, source removed']
+        print(f"  [COMPLETE THEN VERIFY, SUPPORT | visit {vis + 1}] kra102 {nm}: AUC true statement (source stored, n {len(tru)}) against WRONG answers of the same "
+              f"questions {_auc2(tru, wrg):.3f} (n {len(wrg)}) | FRESH names {_auc2(tru, frs):.3f} (n {len(frs)}) | TRUE but source REMOVED {_auc2(tru, uns):.3f} (n {len(uns)})", flush=True)
+    right = np.array([r['right'] for r in rows]); wrong = np.array([r['wrong'] for r in rows]); cal = np.array([r['h'] for r in rows]); ev = ~cal
+    sp = np.array([r['sup'] for r in rows]); mg = np.clip(np.array([r['mg'] for r in rows]), -10, 10)
+    z = lambda v: (v - v[cal].mean()) / (v[cal].std() + 1e-6); X = np.stack([z(sp), z(mg)], 1)
+    w = torch.zeros(2, requires_grad=True); b0 = torch.zeros(1, requires_grad=True); ob = torch.optim.Adam([w, b0], lr=0.05)
+    Xt = torch.tensor(X[cal], dtype=torch.float32); yt = torch.tensor(right[cal], dtype=torch.float32)
+    for _ in range(300):
+        l = F.binary_cross_entropy_with_logits(Xt @ w + b0, yt); ob.zero_grad(); l.backward(); ob.step()
+    parts = []
+    for nm, sc in (('SUPPORT', X[:, 0]), ('TRUNK MARGIN', X[:, 1]), ('COMBINED', X @ w.detach().numpy())):
+        bd = _budget(sc, right, wrong, cal, ev)
+        parts.append(f"{nm}: " + ", ".join(f"at {100 * b:.0f}% false {r_:.3f} right ({f_:.3f} false)" for b, (r_, f_) in zip((0.01, 0.02, 0.05), bd)))
+    byg = " | ".join(f"{g} {m([r['right'] for r in rows if r['grp'] == g and not r['h']]):.2f}" for g in ('taught', 'control, source stored', 'control, source removed', 'fresh'))
+    print(f"  [COMPLETE THEN VERIFY, BELIEF | visit {vis + 1}] kra102 (readout) answering the most trusted questions first (all groups, evaluation half n {int(ev.sum())}; "
+          f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
+          f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)

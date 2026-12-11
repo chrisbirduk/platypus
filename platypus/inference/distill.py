@@ -2516,6 +2516,11 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                         from platypus.inference.latmem import rhead_readout
                         rhead_readout(model, cfg, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
                     except Exception as e9: _fail('inference.distill:rhead'); print(f"  [RETRIEVAL HEAD] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_cverify', 0)):                      # 11 Dec kra102: complete, then verify against the stored sentences
+                    try:
+                        from platypus.inference.latmem import cverify_readout
+                        cverify_readout(model, cfg, S_, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
+                    except Exception as e9: _fail('inference.distill:cverify'); print(f"  [COMPLETE THEN VERIFY] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "
