@@ -278,10 +278,11 @@ def _auc2(pos, neg):
 def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     from platypus.inference.distill import _dw_lp_batch
     k = int(getattr(cfg, 'inf_cverify', 20)); M = int(getattr(cfg, 'inf_cverify_top', 3)); N = int(getattr(cfg, 'inf_lmem_n', 8000))
+    M2 = int(getattr(cfg, 'inf_cverify_top2', 0)); Ms = sorted({min(M, k)} | ({min(M2, k)} if M2 > 0 else set())); Mx = max(Ms)
     seed = int(getattr(cfg, 'seed', 0)) + 71 * vis; rs = random.Random(seed); rr = np.random.RandomState(seed); torch.manual_seed(seed)
     real = [x for x in S_.get('it', []) if x.get('k') == 'real' and 24 <= len(x['s']) <= 400]
     facts = lambda es: [e for e in es if e['key'][0] == 'fact']
-    T, C = facts(probe)[:200], facts(hprobe)[:150]
+    NQ = int(getattr(cfg, 'inf_cverify_n', 200)); T, C = facts(probe)[:NQ], facts(hprobe)[:(3 * NQ) // 4]
     def src_ok(b, e): return _enc(e['A']) in b and _enc(e['ans']) in b
     Cs = [e for e in C if zlib.crc32(_enc(e['A'] + '|' + e['r'])) % 2 == 0]; Cu = [e for e in C if zlib.crc32(_enc(e['A'] + '|' + e['r'])) % 2 == 1]
     drop = [e for e in Cu]                                                   # sources of these are REMOVED from the store
@@ -322,9 +323,17 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         opt.zero_grad(); loss.backward(); opt.step()
     enc.eval()
     with torch.no_grad(): K = E(Hm)
+    JQ = None
+    if int(getattr(cfg, 'inf_cverify_jepa', 0)):                              # kra103: the same code trained as a proper JEPA, no negatives
+        t1 = time.time(); JQ, JK, jl, jr = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed)
+        from platypus.inference.jepa import _jx_effrank
+        print(f"  [COMPLETE THEN VERIFY, JEPA | visit {vis + 1}] kra103 memory code trained as a JEPA: context encoder + predictor predict the EMA target "
+              f"encoder's embedding of the stored sentence (stop-gradient) from a damaged copy and from {len(pairs)} taught statements; no negatives (the wrong "
+              f"answer is never shown); SIGReg {float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)):g} || final loss {jl:.3f} || effective rank of the keys (of 128): "
+              f"JEPA {jr:.1f}, contrastive {_jx_effrank(K)[0]:.1f} || {time.time() - t1:.0f}s", flush=True)
     # ---- questions: the trunk completes (top M of k names), each completion verified against the store
     rels = sorted({e['r'] for e in facts(ents)}) or ['is linked to']
-    fresh = _fresh_names(min(100, len(T)), MB, seed)
+    fresh = _fresh_names(min(NQ // 2, len(T)), MB, seed)
     Q = [(e, 'taught') for e in T] + [(e, 'control, source stored') for e in Cs] + [(e, 'control, source removed') for e in Cu] + \
         [(dict(A=n, r=rs.choice(rels), ans=None, d=T[0]['d']), 'fresh') for n in fresh]
     rows = []; stm = []
@@ -333,47 +342,95 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         if cs is None: continue
         sl = int(S_slot(e['d'])); pb = _enc(f"It is on record that {e['A']} {e['r']} ")
         sc = np.array([v for v, _ in _dw_lp_batch(model, [(pb, _enc(c + '.')) for c in cs], sl)]); o = np.argsort(-sc)
-        top = [cs[int(i)] for i in o[:M]]; rows.append(dict(e=e, grp=grp, cs=cs, sc=sc, top=top, sl=sl, mg=float(sc[o[0]] - sc[o[1]])))
+        top = [cs[int(i)] for i in o[:Mx]]; rows.append(dict(e=e, grp=grp, cs=cs, sc=sc, topx=top, sl=sl, mg=float(sc[o[0]] - sc[o[1]])))
         for c in top: stm.append((len(rows) - 1, c, _enc(f"{e['A']} {e['r']} {c}."), sl))
         if e['ans'] and e['ans'] not in top: stm.append((len(rows) - 1, e['ans'], _enc(f"{e['A']} {e['r']} {e['ans']}."), sl))
     if len(rows) < 40: print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] {len(rows)} questions (< 40): skipped", flush=True); return
     Hs = _states(model, [(b, s) for *_, b, s in stm])
-    with torch.no_grad(): supL = (E(Hs) @ K.t()).max(1).values.numpy(); supR = (Hs @ F.normalize(Hm, dim=-1).t()).max(1).values.numpy()
-    SUP = collections.defaultdict(dict); SUPR = collections.defaultdict(dict)
+    supL, supR, supJ = [], [], []; Hmn = F.normalize(Hm, dim=-1)             # kra103: in chunks (GPU stores of 40k sentences)
+    with torch.no_grad():
+        for i0 in range(0, len(Hs), 512):
+            h = Hs[i0:i0 + 512]; supL.append((E(h) @ K.t()).max(1).values); supR.append((h @ Hmn.t()).max(1).values)
+            if JQ is not None: supJ.append((JQ(h) @ JK.t()).max(1).values)
+    supL = torch.cat(supL).numpy(); supR = torch.cat(supR).numpy()
+    SUP = collections.defaultdict(dict); SUPR = collections.defaultdict(dict); SUPJ = collections.defaultdict(dict)
     for (ri, c, *_), a, b in zip(stm, supL, supR): SUP[ri][c] = float(a); SUPR[ri][c] = float(b)
-    for ri, r in enumerate(rows):
-        e = r['e']; r['t1'] = bool(e['ans'] and r['cs'][int(np.argmax(r['sc']))] == e['ans']); r['cov'] = bool(e['ans'] and e['ans'] in r['top'])
-        r['pick'] = max(r['top'], key=lambda c: SUP[ri][c]); r['sup'] = SUP[ri][r['pick']]
-        r['right'] = bool(e['ans'] and r['pick'] == e['ans']); r['wrong'] = not r['right']
-        r['h'] = zlib.crc32(_enc(e['A'] + '|' + e['r'] + '|cv')) % 2 == 0
-    m = lambda xs: float(np.mean(xs)) if len(xs) else float('nan'); G = lambda g: [r for r in rows if r['grp'] == g]
-    look = " || ".join(f"{g.upper()} (n {len(G(g))}): trunk first {m([r['t1'] for r in G(g)]):.3f}, answer in trunk top {M} {m([r['cov'] for r in G(g)]):.3f}, "
-                       f"VERIFIED first {m([r['right'] for r in G(g)]):.3f}, support {m([r['sup'] for r in G(g)]):.3f}"
-                       for g in ('taught', 'control, source stored', 'control, source removed') if G(g))
-    fr = G('fresh')
-    print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] kra102 (readout) the trunk's top {M} of {k} names of the relation, each statement looked up in {len(mem)} stored "
-          f"sentences (code: damaged copy -> sentence + {len(pairs)} taught statements -> source, wrong answer as hard negative; chance {1 / k:.3f}) || {look} || "
-          f"FRESH names (n {len(fr)}): support {m([r['sup'] for r in fr]):.3f} (any answer is false)", flush=True)
-    for nm, SP in (('LEARNED CODE', SUP), ('RAW STATES', SUPR)):
-        stored = [r for r in rows if r['grp'] in ('taught', 'control, source stored')]
-        tru = [SP[ri][r['e']['ans']] for ri, r in enumerate(rows) if r in stored]
-        wrg = [SP[ri][c] for ri, r in enumerate(rows) if r in stored for c in r['top'] if c != r['e']['ans']]
-        frs = [SP[ri][c] for ri, r in enumerate(rows) if r['grp'] == 'fresh' for c in r['top']]
-        uns = [SP[ri][r['e']['ans']] for ri, r in enumerate(rows) if r['grp'] == 'control, source removed']
-        print(f"  [COMPLETE THEN VERIFY, SUPPORT | visit {vis + 1}] kra102 {nm}: AUC true statement (source stored, n {len(tru)}) against WRONG answers of the same "
-              f"questions {_auc2(tru, wrg):.3f} (n {len(wrg)}) | FRESH names {_auc2(tru, frs):.3f} (n {len(frs)}) | TRUE but source REMOVED {_auc2(tru, uns):.3f} (n {len(uns)})", flush=True)
-    right = np.array([r['right'] for r in rows]); wrong = np.array([r['wrong'] for r in rows]); cal = np.array([r['h'] for r in rows]); ev = ~cal
-    sp = np.array([r['sup'] for r in rows]); mg = np.clip(np.array([r['mg'] for r in rows]), -10, 10)
-    z = lambda v: (v - v[cal].mean()) / (v[cal].std() + 1e-6); X = np.stack([z(sp), z(mg)], 1)
-    w = torch.zeros(2, requires_grad=True); b0 = torch.zeros(1, requires_grad=True); ob = torch.optim.Adam([w, b0], lr=0.05)
-    Xt = torch.tensor(X[cal], dtype=torch.float32); yt = torch.tensor(right[cal], dtype=torch.float32)
-    for _ in range(300):
-        l = F.binary_cross_entropy_with_logits(Xt @ w + b0, yt); ob.zero_grad(); l.backward(); ob.step()
-    parts = []
-    for nm, sc in (('SUPPORT', X[:, 0]), ('TRUNK MARGIN', X[:, 1]), ('COMBINED', X @ w.detach().numpy())):
-        bd = _budget(sc, right, wrong, cal, ev)
-        parts.append(f"{nm}: " + ", ".join(f"at {100 * b:.0f}% false {r_:.3f} right ({f_:.3f} false)" for b, (r_, f_) in zip((0.01, 0.02, 0.05), bd)))
-    byg = " | ".join(f"{g} {m([r['right'] for r in rows if r['grp'] == g and not r['h']]):.2f}" for g in ('taught', 'control, source stored', 'control, source removed', 'fresh'))
-    print(f"  [COMPLETE THEN VERIFY, BELIEF | visit {vis + 1}] kra102 (readout) answering the most trusted questions first (all groups, evaluation half n {int(ev.sum())}; "
-          f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
-          f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
+    if JQ is not None:
+        for (ri, c, *_), a in zip(stm, torch.cat(supJ).numpy()): SUPJ[ri][c] = float(a)
+    codes = [('', SUP)] + ([(' JEPA CODE', SUPJ)] if JQ is not None else [])  # kra103: the contrastive code, then the JEPA code
+    for tag, SUPX in codes:
+        for M in Ms:                                                                # kra103: each candidate count reported (one lookup pass)
+            for r in rows: r['top'] = r['topx'][:M]
+            for ri, r in enumerate(rows):
+                e = r['e']; r['t1'] = bool(e['ans'] and r['cs'][int(np.argmax(r['sc']))] == e['ans']); r['cov'] = bool(e['ans'] and e['ans'] in r['top'])
+                r['pick'] = max(r['top'], key=lambda c: SUPX[ri][c]); r['sup'] = SUPX[ri][r['pick']]
+                r['right'] = bool(e['ans'] and r['pick'] == e['ans']); r['wrong'] = not r['right']
+                r['h'] = zlib.crc32(_enc(e['A'] + '|' + e['r'] + '|cv')) % 2 == 0
+            m = lambda xs: float(np.mean(xs)) if len(xs) else float('nan'); G = lambda g: [r for r in rows if r['grp'] == g]
+            look = " || ".join(f"{g.upper()} (n {len(G(g))}): trunk first {m([r['t1'] for r in G(g)]):.3f}, answer in trunk top {M} {m([r['cov'] for r in G(g)]):.3f}, "
+                               f"VERIFIED first {m([r['right'] for r in G(g)]):.3f}, support {m([r['sup'] for r in G(g)]):.3f}"
+                               for g in ('taught', 'control, source stored', 'control, source removed') if G(g))
+            fr = G('fresh')
+            print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] kra102{tag} (readout) the trunk's top {M} of {k} names of the relation, each statement looked up in {len(mem)} stored "
+                  f"sentences (code: damaged copy -> sentence + {len(pairs)} taught statements -> source, {'JEPA: predicted target embedding, no negatives' if tag else 'wrong answer as hard negative'}; chance {1 / k:.3f}) || {look} || "
+                  f"FRESH names (n {len(fr)}): support {m([r['sup'] for r in fr]):.3f} (any answer is false)", flush=True)
+            for nm, SP in ((('LEARNED CODE', SUPX), ('RAW STATES', SUPR)) if not tag else (('LEARNED CODE', SUPX),)):
+                stored = [r for r in rows if r['grp'] in ('taught', 'control, source stored')]
+                tru = [SP[ri][r['e']['ans']] for ri, r in enumerate(rows) if r in stored]
+                wrg = [SP[ri][c] for ri, r in enumerate(rows) if r in stored for c in r['top'] if c != r['e']['ans']]
+                frs = [SP[ri][c] for ri, r in enumerate(rows) if r['grp'] == 'fresh' for c in r['top']]
+                uns = [SP[ri][r['e']['ans']] for ri, r in enumerate(rows) if r['grp'] == 'control, source removed']
+                print(f"  [COMPLETE THEN VERIFY, SUPPORT | visit {vis + 1}] kra102{tag} top {M} {nm}: AUC true statement (source stored, n {len(tru)}) against WRONG answers of the same "
+                      f"questions {_auc2(tru, wrg):.3f} (n {len(wrg)}) | FRESH names {_auc2(tru, frs):.3f} (n {len(frs)}) | TRUE but source REMOVED {_auc2(tru, uns):.3f} (n {len(uns)})", flush=True)
+            right = np.array([r['right'] for r in rows]); wrong = np.array([r['wrong'] for r in rows]); cal = np.array([r['h'] for r in rows]); ev = ~cal
+            sp = np.array([r['sup'] for r in rows]); mg = np.clip(np.array([r['mg'] for r in rows]), -10, 10)
+            z = lambda v: (v - v[cal].mean()) / (v[cal].std() + 1e-6); X = np.stack([z(sp), z(mg)], 1)
+            w = torch.zeros(2, requires_grad=True); b0 = torch.zeros(1, requires_grad=True); ob = torch.optim.Adam([w, b0], lr=0.05)
+            Xt = torch.tensor(X[cal], dtype=torch.float32); yt = torch.tensor(right[cal], dtype=torch.float32)
+            for _ in range(300):
+                l = F.binary_cross_entropy_with_logits(Xt @ w + b0, yt); ob.zero_grad(); l.backward(); ob.step()
+            parts = []
+            for nm, sc in (('SUPPORT', X[:, 0]), ('TRUNK MARGIN', X[:, 1]), ('COMBINED', X @ w.detach().numpy())):
+                bd = _budget(sc, right, wrong, cal, ev)
+                parts.append(f"{nm}: " + ", ".join(f"at {100 * b:.0f}% false {r_:.3f} right ({f_:.3f} false)" for b, (r_, f_) in zip((0.01, 0.02, 0.05), bd)))
+            byg = " | ".join(f"{g} {m([r['right'] for r in rows if r['grp'] == g and not r['h']]):.2f}" for g in ('taught', 'control, source stored', 'control, source removed', 'fresh'))
+            print(f"  [COMPLETE THEN VERIFY, BELIEF | visit {vis + 1}] kra102{tag} top {M} (readout) answering the most trusted questions first (all groups, evaluation half n {int(ev.sum())}; "
+                  f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
+                  f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
+
+
+def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed):
+    """11 Dec kra103 THE MEMORY CODE TRAINED AS A PROPER JEPA (I-JEPA / LeJEPA recipe, on the same trunk states as the contrastive code): a
+    context encoder and a predictor predict, in latent space, the TARGET encoder's embedding of a stored sentence - from a damaged copy of
+    it (20% of bytes dropped) and from a taught statement of a fact it holds. The target encoder is an EMA of the context encoder under
+    stop-gradient; the loss is the distance between normalised prediction and target; there are NO negatives (the wrong answer is never
+    shown); SIGReg (LeJEPA) on the context embeddings guards against collapse. Lookup: predictor(context(statement)) against
+    target(stored sentence). Returns (query function, keys, final loss, effective rank of the keys)."""
+    import copy
+    from platypus.inference.jepa import _sigreg_le, _jx_effrank
+    g = torch.Generator().manual_seed(seed + 7); torch.manual_seed(seed + 7)
+    D = Hm.shape[1]; ctx = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); tgt = copy.deepcopy(ctx)
+    for p in tgt.parameters(): p.requires_grad_(False)
+    prd = nn.Sequential(nn.Linear(128, 256), nn.GELU(), nn.Linear(256, 128))
+    opt = torch.optim.AdamW(list(ctx.parameters()) + list(prd.parameters()), lr=1e-3, weight_decay=0.05)
+    S = int(getattr(cfg, 'inf_cverify_steps', 1500)); lam = float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)); m0 = float(getattr(cfg, 'inf_cverify_jepa_ema', 0.996))
+    dist = lambda z, t: (F.normalize(prd(z), dim=-1) - F.normalize(t, dim=-1)).pow(2).sum(-1).mean()
+    last = []
+    for s in range(S):
+        i = torch.randint(0, len(dk), (256,), generator=g)
+        with torch.no_grad(): t1 = tgt(Hm[dk[i]])
+        zc = ctx(Hd[i]); loss = dist(zc, t1)
+        if Hp is not None and pk is not None and len(pk):
+            j = torch.randint(0, len(pk), (min(256, len(pk)),), generator=g)
+            with torch.no_grad(): t2 = tgt(Hm[pk[j]])
+            zq = ctx(Hp[j]); loss = loss + dist(zq, t2); zc = torch.cat([zc, zq])
+        lp = float(loss)
+        if lam > 0: loss = loss + lam * _sigreg_le(zc, gen_=g)
+        opt.zero_grad(); loss.backward(); opt.step()
+        mom = m0 + (1 - m0) * s / max(1, S - 1)
+        with torch.no_grad():
+            for pt, pc in zip(tgt.parameters(), ctx.parameters()): pt.mul_(mom).add_(pc.detach(), alpha=1 - mom)
+        if s >= S - 50: last.append(lp)
+    ctx.eval(); prd.eval()
+    with torch.no_grad(): K = F.normalize(tgt(Hm), dim=-1)
+    return (lambda H: F.normalize(prd(ctx(H)), dim=-1)), K, float(np.mean(last)), _jx_effrank(K)[0]

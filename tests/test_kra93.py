@@ -202,3 +202,49 @@ def test_kra102_complete_then_verify(monkeypatch, capsys):
     for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
         assert t in out, (t, out)
     assert 'unavailable' not in out and 'skipped' not in out, out
+
+def test_kra103_two_candidate_counts(monkeypatch, capsys):
+    """kra103: the same readout reported for top 3 and top 6 in one lookup pass, with a chosen question count"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_top2 = 6; c.inf_cverify_n = 100
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    for M in (3, 6):
+        assert f'top {M} (readout) answering' in out and f'top {M} LEARNED CODE' in out and f"trunk's top {M} of 10" in out, (M, out)
+
+def test_kra103_jepa_code(monkeypatch, capsys):
+    """kra103: the memory code also trained as a JEPA (EMA target, predictor, no negatives) and reported beside the contrastive code"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    assert 'COMPLETE THEN VERIFY, JEPA | visit 2' in out and 'effective rank of the keys' in out, out
+    assert 'kra102 JEPA CODE top 3 (readout) answering' in out and 'kra102 JEPA CODE top 3 LEARNED CODE' in out and 'no negatives' in out, out
+    assert out.count('RAW STATES') == 1, out
+

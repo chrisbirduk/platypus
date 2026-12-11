@@ -596,6 +596,12 @@ class Config:
                                     #     statement looked up in the stored sentences by a hold-both code; support AUC (wrong / fresh / unstored), belief at 1/2/5% false
     inf_cverify_top=3               #     trunk candidates verified per question
     inf_cverify_steps=1500          #     code training steps at each sleep
+    inf_cverify_top2=0              #     11 Dec kra103: > 0 = the readout also reported with this many trunk candidates verified (e.g. 10; one lookup pass)
+    inf_cverify_n=200               #     11 Dec kra103: taught probe facts asked (control facts 3/4 of this, fresh names half)
+    inf_cverify_jepa=0              #     11 Dec kra103: 1 = the same readout ALSO with the memory code trained as a proper JEPA (context encoder + predictor ->
+                                    #       EMA target encoder under stop-gradient, latent prediction loss, no negatives, SIGReg) - [... JEPA CODE ...] lines
+    inf_cverify_jepa_sig=0.05       #       SIGReg weight on the context embeddings (LeJEPA's lambda)
+    inf_cverify_jepa_ema=0.996      #       target encoder EMA momentum at the start (rises to 1 by the last step)
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
