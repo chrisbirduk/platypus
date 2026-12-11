@@ -326,14 +326,18 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     JA = []                                                                     # kra103: JEPA arms (query fn, keys, tag)
     if int(getattr(cfg, 'inf_cverify_jepa', 0)):                              # kra103: the same code trained as a proper JEPA, no negatives
         from platypus.inference.jepa import _jx_effrank
+        rg = str(getattr(cfg, 'inf_cverify_jepa_regs', '') or '').strip()      # kra103c: anti-collapse terms other than SIGReg, 'kind:weight' each
         sw = str(getattr(cfg, 'inf_cverify_jepa_sigs', '') or '').strip()      # kra103b: a sweep of SIGReg weights, one arm each
-        lams = [float(x) for x in sw.split(',') if x.strip()] if sw else [float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05))]
-        for lam in lams:
-            t1 = time.time(); JQ, JK, jl, jr = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=lam)
-            tag = ' JEPA CODE' if len(lams) == 1 else f' JEPA CODE sig {lam:g}'; JA.append((JQ, JK, tag))
+        if rg: arms = [(x.split(':')[0].strip(), float(x.split(':')[1]) if ':' in x else 1.0) for x in rg.split(',') if x.strip()]
+        else: arms = [('sigreg', float(x)) for x in sw.split(',') if x.strip()] if sw else [('sigreg', float(getattr(cfg, 'inf_cverify_jepa_sig', 0.05)))]
+        RN = {'sigreg': 'SIGReg', 'vicreg': 'VICReg variance + covariance', 'svreg': 'SVReg variance floor', 'none': 'no regulariser'}
+        for kind, lam in arms:
+            t1 = time.time(); JQ, JK, jl, jr = _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=lam, kind=kind)
+            tag = ' JEPA CODE' if len(arms) == 1 and kind == 'sigreg' and not rg else (f' JEPA CODE sig {lam:g}' if kind == 'sigreg' else f' JEPA CODE {kind}' + (f' {lam:g}' if kind != 'none' else ''))
+            JA.append((JQ, JK, tag))
             print(f"  [COMPLETE THEN VERIFY, JEPA | visit {vis + 1}] kra103{tag}: context encoder + predictor predict the EMA target "
                   f"encoder's embedding of the stored sentence (stop-gradient) from a damaged copy and from {len(pairs)} taught statements; no negatives (the wrong "
-                  f"answer is never shown); SIGReg {lam:g} || final loss {jl:.3f} || effective rank of the keys (of 128): "
+                  f"answer is never shown); {RN.get(kind, kind)}{'' if kind == 'none' else f' {lam:g}'} || final loss {jl:.3f} || effective rank of the keys (of 128): "
                   f"JEPA {jr:.1f}{' COLLAPSED' if jr < 8 else ''}, contrastive {_jx_effrank(K)[0]:.1f} || {time.time() - t1:.0f}s", flush=True)
     # ---- questions: the trunk completes (top M of k names), each completion verified against the store
     rels = sorted({e['r'] for e in facts(ents)}) or ['is linked to']
@@ -403,7 +407,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
 
-def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None):
+def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None, kind='sigreg'):
     """11 Dec kra103 THE MEMORY CODE TRAINED AS A PROPER JEPA (I-JEPA / LeJEPA recipe, on the same trunk states as the contrastive code): a
     context encoder and a predictor predict, in latent space, the TARGET encoder's embedding of a stored sentence - from a damaged copy of
     it (20% of bytes dropped) and from a taught statement of a fact it holds. The target encoder is an EMA of the context encoder under
@@ -411,7 +415,7 @@ def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None):
     shown); SIGReg (LeJEPA) on the context embeddings guards against collapse. Lookup: predictor(context(statement)) against
     target(stored sentence). Returns (query function, keys, final loss, effective rank of the keys)."""
     import copy
-    from platypus.inference.jepa import _sigreg_le, _jx_effrank
+    from platypus.inference.jepa import _sigreg_le, _svreg, _jx_effrank
     g = torch.Generator().manual_seed(seed + 7); torch.manual_seed(seed + 7)
     D = Hm.shape[1]; ctx = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); tgt = copy.deepcopy(ctx)
     for p in tgt.parameters(): p.requires_grad_(False)
@@ -429,7 +433,11 @@ def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None):
             with torch.no_grad(): t2 = tgt(Hm[pk[j]])
             zq = ctx(Hp[j]); loss = loss + dist(zq, t2); zc = torch.cat([zc, zq])
         lp = float(loss)
-        if lam > 0: loss = loss + lam * _sigreg_le(zc, gen_=g)
+        if kind == 'sigreg':
+            if lam > 0: loss = loss + lam * _sigreg_le(zc, gen_=g)
+        elif kind != 'none' and lam > 0:                                        # kra103c: VICReg / SVReg on the context embeddings of
+            za = torch.cat([zc, ctx(Hm[dk[i]])])                                #   damaged copies, statements AND clean stored sentences
+            loss = loss + lam * (_vicreg(za) if kind == 'vicreg' else _svreg(za, gen_=g))
         opt.zero_grad(); loss.backward(); opt.step()
         mom = m0 + (1 - m0) * s / max(1, S - 1)
         with torch.no_grad():
@@ -438,3 +446,12 @@ def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None):
     ctx.eval(); prd.eval()
     with torch.no_grad(): K = F.normalize(tgt(Hm), dim=-1)
     return (lambda H: F.normalize(prd(ctx(H)), dim=-1)), K, float(np.mean(last)), _jx_effrank(K)[0]
+
+
+def _vicreg(z, cov_w=0.04):
+    """11 Dec kra103c VICReg (Bardes, Ponce & LeCun, ICLR 2022) without its invariance term (the JEPA prediction loss plays that part):
+    a hinge keeping every embedding dimension's standard deviation at 1 or more, plus the squared off-diagonal covariances (decorrelation),
+    at the paper's ratio (variance 25 : covariance 1, i.e. 1 : 0.04)"""
+    z = z - z.mean(0); std = torch.sqrt(z.var(0) + 1e-4); var = F.relu(1 - std).mean()
+    c = (z.t() @ z) / max(1, len(z) - 1); off = c - torch.diag(torch.diag(c))
+    return var + cov_w * off.pow(2).sum() / z.shape[1]
