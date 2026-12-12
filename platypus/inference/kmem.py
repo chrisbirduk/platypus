@@ -2171,11 +2171,12 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
                         if eb is None: continue
                         e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin()); bb = BR.get((A, r3))
                         if bb is not None and int(bb[i]) >= 0: NR.append((A, r3, DN[i], DN[int(bb[i])]))
-            _belief_gate(model, vis, W, rules, GS, S_slot, NR, sup_chk=int(getattr(cfg, 'inf_belief_gate', 0)) >= 3, nq=float(getattr(cfg, 'inf_belief_gate_nq', 0.95) or 0.95))
+            _belief_gate(model, vis, W, rules, GS, S_slot, NR, sup_chk=int(getattr(cfg, 'inf_belief_gate', 0)) >= 3, nq=float(getattr(cfg, 'inf_belief_gate_nq', 0.95) or 0.95),
+                         src=(dict(seen=seen, ph=ph) if int(getattr(cfg, 'inf_belief_wrong_src', 0)) else None))
         except Exception as e_: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
 
 
-def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95):
+def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95, src=None):
     """12 Dec kra108 THE MEMORY GATE ON THE SYSTEM ANSWER PATH (GPU kra103 v3-v4: PROBABLY answered 16-33% of NEVER-READ families and most WRONG
     written inferences, nearly all from the STORED latent traces). A PROBABLY answer (stored or on the fly) is kept only when BOTH premises of its
     chain, 'A r1 B.' and 'B r2 C.' (B the latent bridge behind the answer), are supported by the memory of what was read - this sleep's whitened
@@ -2246,3 +2247,52 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95
         rw = lambda o_, m_: f" (right {np.mean([u for u, v in zip(o_, m_) if v]):.2f})" if any(m_) and g != 'NEVER-READ families' else ''
         print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}]   {g} n {len(rows)}: PROBABLY {np.mean(was):.2f}{rw(ok, was)} -> {np.mean(pr):.2f}{rw(gok, pr)} | "
               f"NO ANSWER {np.mean([k == 'N' for k in gst]):.2f} | right answers given {np.mean(ok):.2f} -> {np.mean(gok):.2f}", flush=True)
+    if src:
+        try: _belief_wrong_src(model, vis, W, rules, GS, gate, tau, src)
+        except Exception as e_: print(f"  [SYSTEM ANSWER PATH, WRONG BELIEFS BY SOURCE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+
+
+def _belief_wrong_src(model, vis, W, rules, GS, gate, tau, src):
+    """12 Dec kra120 READOUT (inf_belief_wrong_src; evaluation labels, nothing changed): WHERE THE WRONG BELIEFS COME FROM. Each PROBABLY answer
+    that is wrong (for NEVER-READ families: every PROBABLY answer, the system should hold nothing) is put in the first class that fits, before
+    and after the memory gate: WRONG RULE (the rule's two relations are not the composite's true pair, paraphrases merged by the relational
+    module counted as one); SUPERSEDED (the first premise is the moved subject's OLD fact); NEVER READ (a premise of the chain is not in the
+    reader's records: memory vouched for something not read; split by whether the premise is true); READ, WRONG (both premises recorded, one
+    not true now); PREMISES RIGHT (both recorded and true, the answer still wrong)."""
+    seen, ph = src['seen'], src['ph']; MV = W.get('moves') or {}; rw = W.get('rel') or {}
+    par9 = {str(a).strip(): str(b).strip() for a, b in (model.__dict__.get('_rm_merged') or ())}
+    def canon(r):
+        r = str(r).strip(); k = 0
+        while r in par9 and k < 8: r = par9[r]; k += 1
+        return r
+    kind = {ph.get('grand'): 'parent', ph.get('skip'): 'mgr'}; relk = {canon(rw[k]): k for k in ('parent', 'mgr') if rw.get(k)}
+    REC = {(str(e.get('A')), canon(e.get('r', '')), str(e.get('ans'))) for e in (model.__dict__.get('_rec_fs') or [])}
+    def cur(k, A):
+        mv = MV.get(A)
+        return mv['new'] if (mv and mv.get('kind') == k and mv.get('d2') in seen) else W.get(k, {}).get(A)
+    def why(x, a):
+        k = kind.get(x['r3'])
+        if k is None or x['r3'] not in rules or not x['br']: return 'other'
+        r1, r2 = rules[x['r3']]; A, B = x['A'], x['br']
+        if relk.get(canon(r1)) != k or relk.get(canon(r2)) != k: return 'rule'
+        mv = MV.get(A)
+        if mv and mv.get('kind') == k and mv.get('d2') in seen and B == mv.get('old'): return 'stale'
+        p1 = B == cur(k, A); p2 = a == W.get(k, {}).get(B)
+        rec1 = (str(A), canon(r1), str(B)) in REC; rec2 = (str(B), canon(r2), str(a)) in REC
+        if not (rec1 and rec2): return 'unread_t' if ((rec1 or p1) and (rec2 or p2)) else 'unread_f'
+        return 'premises' if (p1 and p2) else 'read_wrong'
+    CL = (('rule', 'wrong rule'), ('stale', 'superseded premise'), ('unread_f', 'a premise NEVER READ, false'), ('unread_t', 'a premise never read, true'),
+          ('read_wrong', 'read premise wrong'), ('premises', 'premises right, answer wrong'), ('other', 'other'))
+    out = []
+    for g, (rows, st, ok) in GS.items():
+        gst, gok = gate(rows, st, ok, tau)
+        nv = g == 'NEVER-READ families'
+        pre = [why(x, a) for x, (k, a), o in zip(rows, st, ok) if k in ('S', 'F') and (nv or not o)]
+        post = [why(x, a) for x, (k, a), o, k2 in zip(rows, st, ok, gst) if k2 in ('S', 'F') and (nv or not o)]
+        if not pre: continue
+        cnt = lambda L, c: sum(1 for v in L if v == c)
+        out.append(f"{g} (n {len(rows)}): wrong before the gate {len(pre)}, after {len(post)}"
+                   + (" - after: " + ', '.join(f"{nm} {cnt(post, c)}" for c, nm in CL if cnt(post, c)) if post else '')
+                   + (" (before: " + ', '.join(f"{nm} {cnt(pre, c)}" for c, nm in CL if cnt(pre, c)) + ")"))
+    print(f"  [SYSTEM ANSWER PATH, WRONG BELIEFS BY SOURCE | visit {vis + 1}] kra120 (readout, evaluation labels): each wrong PROBABLY answer in the first "
+          f"class that fits; {len(REC)} reader records || " + (' || '.join(out) if out else 'no wrong PROBABLY answers'), flush=True)

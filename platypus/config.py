@@ -651,6 +651,13 @@ class Config:
                                     #     2 (kra113) = the cut also above 95% of NULL chains (subjects with no record or belief), plus a CUTS trade-off line
                                     #     3 (kra116) = and a chain over a SUPERSEDED premise (the reader recorded a newer answer for the same subject and relation) is not used
     inf_belief_gate_nq=0.95         #   12 Dec kra117: the null-chain quantile of the gate's cut (kra115 G4 v3 CUTS: 95% NEVER-READ .07 at -.12 right; 90% .10 at -.04)
+    inf_belief_wrong_src=0          #   12 Dec kra120: readout - WHERE THE WRONG BELIEFS COME FROM (wrong rule, superseded premise, premise never read, read premise wrong), before and after the gate
+    inf_mix_bynames=0               #   12 Dec kra120: MODEL CHANGE - the JEPA dream-pair selection takes its names from the byte reader (inf_units_mode bytes), not the capitalised-word rule; readout of both
+    inf_rt_eval=0                   #   12 Dec kra121: readout - REAL-TEXT EVALUATION of the system: Re-DocRED questions (stated / document-level / unread / fresh) through candidates, memory over the whole store and the FRESH cut
+    inf_rt_eval_n=150               #     questions per group
+    inf_rt_eval_k=5                 #     stored sentences nearest each question that the trunk reads an answer from
+    inf_rt_eval_mem=0               #     the newest N stored sentences as the memory (0 = the whole store; local checks: a cap for speed)
+    inf_rtx_directed=0              #   12 Dec kra121: the real-text recall readouts ask the DIRECTED gold relations (the embed's own list is unordered: some questions were backwards)
     inf_belief_fly_q=0.75           #   8 Dec kra89: on-the-fly cut = this quantile of the derived energies of the system's own unrecorded answers
     inf_belief_fly_prec=0.0         #   8 Dec kra89b: when > 0 the on-the-fly cut is calibrated on the system's OWN RECORDS instead: the largest derived energy at which
                                     #     the derivation, run on recorded composite keys (bridges only, the record never used), reproduces the record with this precision

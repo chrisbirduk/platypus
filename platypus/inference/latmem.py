@@ -483,6 +483,11 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     if ex8 and int(getattr(cfg, 'inf_cverify_rag', 0)):                         # kra118: candidates PROPOSED BY MEMORY (read from retrieved sentences)
         try: _cverify_rag(model, cfg, vis, rows, E, K, WF, MB)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY PROPOSES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if ex8 and int(getattr(cfg, 'inf_rt_eval', 0)):                             # kra121: REAL-TEXT EVALUATION of the system (whole store, Re-DocRED gold)
+        try:
+            from platypus.inference.rteval import rt_eval_readout
+            rt_eval_readout(model, cfg, S_, S_slot, vis)
+        except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if ex8 and int(getattr(cfg, 'inf_cverify_mdl', 0)):                         # kra117: the memory's DESCRIPTION LENGTH and redundancy pruning
         try: _cverify_mdl(model, vis, rows, stm, Hs, E, K, WF, MB, MS)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY DESCRIPTION LENGTH | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)

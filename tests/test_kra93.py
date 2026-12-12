@@ -737,3 +737,108 @@ def test_kra119_open_cands_batched_equal():
     one = [LM._open_cands(m, A, r, sl, 4) for A, r, sl in items]
     many = LM._open_cands_many(m, items, 4, vis=0)
     assert one == many, (one, many)
+
+
+def test_kra120_wrong_belief_sources(monkeypatch, capsys):
+    """kra120: each wrong PROBABLY answer is put in the first class that fits (superseded, premise never read, premises right)"""
+    import platypus.inference.kmem as K
+    c1, g1 = 'is a child of', 'is a grandchild of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    m = _kra108_mem(monkeypatch, [f"{a} {c1} {b}." for a, b in par.items()], 2)
+    m.__dict__['_rec_fs'] = [dict(d=0, A=a, r=c1, ans=b) for a, b in par.items()]
+    rules = {g1: (c1, c1)}
+    W = {'planted': [(0, '', 'grand', f"L{i}", par[par[f"L{i}"]]) for i in range(40)], 'parent': dict(par), 'mgr': {},
+         'rel': {'parent': c1, 'mgr': 'is supervised by'}, 'moves': {'L20': dict(kind='parent', d2=3, old='M10', new='M19')}}
+    ph = {'grand': g1, 'skip': 'is overseen by'}
+    row = lambda A, br, pick, rec=None: dict(r3=g1, A=A, C=par[par[A]], rec=rec, pick=pick, ed=0.1, eb=0.1, br=br, rbr=(par[A] if rec else None))
+    rd = [row(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]], rec=par[par[f"L{i}"]]) for i in range(20)]
+    wr = [row('L20', 'M10', 'R5'),          # the moved subject's OLD parent: superseded
+          row('L24', 'M12', 'R9'),          # true first hop, second hop 'M12 is a child of R9' never read and false
+          row('L28', 'M14', 'R7')]          # both premises read and true, labelled wrong: premises right
+    GS = {'READ (planted composites)': (rd, [('R', x['rec']) for x in rd], [True] * 20),
+          'WRITTEN, WRONG': (wr, [('S', x['pick']) for x in wr], [False] * 3)}
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0, src=dict(seen={0, 3}, ph=ph))
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'WRONG BELIEFS BY SOURCE | visit 3] kra120' in l]
+    assert ln and 'unavailable' not in out, out
+    pre = ln[0].split('WRITTEN, WRONG (n 3): wrong before the gate 3')[1].split('(before: ')[1]
+    assert 'superseded premise 1' in pre and 'a premise NEVER READ, false 1' in pre and 'premises right, answer wrong 1' in pre, ln[0]
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0)
+    assert 'WRONG BELIEFS BY SOURCE' not in capsys.readouterr().out
+
+
+def test_kra120_dream_pair_names_from_bytes(monkeypatch, capsys):
+    """kra120: the dream-pair selection takes names from the byte reader when switched on (word rule otherwise), with its readout"""
+    import platypus.inference.mixing as MX, platypus.inference.bytenames as BN
+    word = lambda t_: {w for w in t_.split() if w[:1].isupper() and len(w) >= 4}
+    df = {b'Qoravel': 3, b'Ann': 2, b'van': 50, b'Dorn': 4, b'Common': 900}
+    class FakeName:
+        def finditer(s, b_):
+            for n in (b'Qoravel', b'van Dorn', b'Common'):
+                i = b_.find(n)
+                if i >= 0: yield BN._BMatch((n,), ((i, i + len(n)),))
+    monkeypatch.setattr(BN, 'ByName', FakeName); monkeypatch.setattr(BN, 'by_alltokens', lambda o: o.split())
+    monkeypatch.setitem(BN._BY, 'on', True); monkeypatch.setitem(BN._BY, 'C', {'x': 1})
+    t = b'Ann met Qoravel and van Dorn near Common Street'
+    assert MX._mx_names(t, df, 40, word) == word(t)                          # switched off: the word rule, unchanged
+    seen = {}
+    def run(model, cfg, S_, ts): seen['names'] = MX._mx_names(t, df, 40, word); return 7
+    monkeypatch.setattr(MX, '_inf_mix_run', run)
+    from platypus.config import Config
+    c = Config(); c.inf_mix_bynames = 1
+    assert MX._inf_mix(type('M', (), {})(), c, {}, None) == 7
+    assert seen['names'] == {b'Qoravel', b'van Dorn'}, seen                    # 'van Dorn' by its rarest token; 'Common' too frequent
+    out = capsys.readouterr().out
+    assert 'JEPA DREAM PAIRS, WORD-FREE NAMES | visit 1] kra120' in out and 'ERROR' not in out and "van Dorn" in out, out
+    monkeypatch.setitem(BN._BY, 'on', False)
+    c.inf_mix_bynames = 1; MX._inf_mix(type('M', (), {})(), c, {}, None)
+    assert seen['names'] == word(t)                                           # before the byte reader's first lexicon: the word rule
+    assert not MX._MXB['on']
+
+
+def test_kra121_real_text_eval(monkeypatch, capsys):
+    """kra121: Re-DocRED questions through the system - a stated fact whose sentence is stored is answered right; invented subjects set the cut"""
+    import zlib, torch, torch.nn.functional as F
+    import platypus.inference.latmem as LM, platypus.inference.realchain as RC, platypus.inference.rteval as RT, platypus.inference.probes as P
+    from platypus.inference.distill import _BR_T
+    from platypus.config import Config
+    c = Config(); c.inf_bench = 'embedded'; c.inf_rt_eval = 1; c.inf_rt_eval_n = 40; c.seed = 0; c.inf_cverify_open = 4
+    G = P._bench(c); seen = {0, 1}
+    Q = RT.rt_questions(G, _BR_T, seen, 40, int(c.seed) * 31 + 7)
+    st = Q['STATED'][:20]                                                        # their source statements are stored; the other 20 are not
+    S_ = {'it': [{'k': 'real', 's': f"{q['A']} {q['r']} {q['golds'][0]}.".encode('latin-1', 'replace'), 'd': q['d']} for q in st]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today.".encode(), 'd': 0} for i in range(60)], 'rel': {}}
+    wv = lambda w: torch.randn(64, generator=torch.Generator().manual_seed(zlib.crc32(w) % 99991))
+    vec = lambda b: sum(wv(w) for w in bytes(b).replace(b'It is on record that ', b'').rstrip(b'.').split())   # bag of words: a question is near its statement
+    monkeypatch.setattr(LM, '_states', lambda model, items: F.normalize(torch.stack([vec(b) for b, s in items]), dim=-1))
+    monkeypatch.setattr(LM, '_open_cands_many', lambda model, items, m, vis=None: [['Nowhere'] for _ in items])
+    def greedy(model, prompts, sl, n=60, lp=False):
+        out = []
+        for p in prompts:
+            p = bytes(p); i = p.rfind(b' It is on record that ')
+            if i < 0: out.append('Nowhere.'); continue
+            ctx, q = p[:i].decode('latin-1'), p[i + len(' It is on record that '):].decode('latin-1')
+            out.append(ctx[len(q):].rstrip('.') + '.' if ctx.startswith(q) else 'Nowhere.')
+        return out
+    monkeypatch.setattr(RC, '_greedy_batch', greedy)
+    m = type('M', (), {})(); m.__dict__['_t2s'] = {0: 0, 1: 1}
+    m.__dict__['_cvmem'] = dict(E=lambda H: F.normalize(H, dim=-1), WF=lambda H: H, K=None, vis=2)
+    RT.rt_eval_readout(m, c, S_, lambda d: int(d), 2)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'REAL-TEXT SYSTEM EVALUATION | visit 3] kra121' in l]
+    assert ln and 'unavailable' not in out, out
+    s = ln[0].split('STATED n 40: ')[1].split(' || ')[0]
+    assert 'right answer among the candidates 0.50' in s and 'RIGHT 0.50' in s, s
+    assert float(s.split('WRONG ')[1][:4]) <= 0.10, s
+    assert 'FRESH n 40' in ln[0] and 'REAL-TEXT SYSTEM EVALUATION, CUTS | visit 3]' in out, out
+
+
+def test_kra121_directed_gold():
+    """kra121: the gold relations are directed (the embed's own list is unordered)"""
+    from platypus.inference.rteval import bench_directed
+    import platypus.inference.probes as P
+    from platypus.config import Config
+    c = Config(); c.inf_bench = 'embedded'; nm = P._bench(c)['ent_name']
+    T = {(nm[str(h)], p, nm[str(t)]) for h, t, p in bench_directed() if str(h) in nm and str(t) in nm}
+    assert ('Yuma County', 'P131', 'Colorado') in T and ('Colorado', 'P131', 'Yuma County') not in T
+    assert ('Stockholm', 'P17', 'Sweden') in T and ('Sweden', 'P17', 'Stockholm') not in T

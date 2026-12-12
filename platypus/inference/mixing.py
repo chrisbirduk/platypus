@@ -19,8 +19,54 @@ from platypus.inference.selftaught import (
     _blankw, _inf_cond_bytes, _mix_mask, _spec_codes, _spec_pass,
 )
 
-@torch.no_grad()
+_MXB={'on':False,'st':None}
+
+
+def _mx_names(t_,df_,dm_,word_,minl_=4):
+    """12 Dec kra120 WORD-FREE DREAM PAIRS (inf_mix_bynames): the names the dream-pair selection uses come from the byte reader (kra66-B:
+    names from a lexicon learned by description length on the raw bytes, inference.bytenames) instead of the capitalised-word rule
+    (4+ letters, capital first, lower case after). Rarity as before: 0 < reads <= the selection's own limit (a multi-token name: its rarest
+    token). Off, or before the byte reader's first lexicon: the word rule unchanged. With it on, both are counted for the readout."""
+    if not _MXB['on']: return word_(t_)
+    try:
+        from platypus.inference.bytenames import ByName, _BY, by_alltokens
+        if not (_BY.get('on') and _BY.get('C') is not None): return word_(t_)
+        out=set()
+        for m_ in ByName().finditer(t_):
+            n_=bytes(m_.group(0))
+            if len(n_)<minl_: continue
+            d_=df_.get(n_)
+            if d_ is None: d_=min((df_.get(x_,0) for x_ in (by_alltokens(n_) or [n_])),default=0)
+            if 0<d_<=dm_: out.add(n_)
+        st_=_MXB['st']
+        if st_ is not None:
+            w9_=word_(t_); st_['n']+=1; st_['w']+=len(w9_); st_['b']+=len(out); st_['both']+=len(w9_&out)
+            st_['wany']+=bool(w9_); st_['bany']+=bool(out)
+            if out-w9_ and len(st_['ex'])<4: st_['ex'].append(b'/'.join(sorted(out-w9_))[:40].decode('latin-1','replace'))
+        return out
+    except Exception as e_:
+        if _MXB['st'] is not None: _MXB['st']['err']=f"{type(e_).__name__}: {str(e_)[:80]}"
+        return word_(t_)
+
+
 def _inf_mix(model,cfg,S_,ts):
+    """kra120 wrapper: the dream-pair selection (_inf_mix_run) with the word-free names switch and its readout"""
+    on_=bool(int(getattr(cfg,'inf_mix_bynames',0))); _MXB['on']=on_
+    _MXB['st']=dict(n=0,w=0,b=0,both=0,wany=0,bany=0,ex=[],err=None) if on_ else None
+    try: return _inf_mix_run(model,cfg,S_,ts)
+    finally:
+        st_=_MXB['st']; _MXB['on']=False; _MXB['st']=None
+        if st_ is not None:
+            v_=int(model.__dict__.get('_visit',0))
+            print(f"  [JEPA DREAM PAIRS, WORD-FREE NAMES | visit {v_+1}] kra120: names for the dream-pair selection from the byte reader, not the "
+                  f"capitalised-word rule | {st_['n']} sentences looked at: names a sentence, bytes {st_['b']/max(1,st_['n']):.2f} vs words "
+                  f"{st_['w']/max(1,st_['n']):.2f}; sentences with any name {st_['bany']/max(1,st_['n']):.2f} vs {st_['wany']/max(1,st_['n']):.2f}; "
+                  f"of the word names, also byte names {st_['both']/max(1,st_['w']):.2f}; of the byte names, also word names {st_['both']/max(1,st_['b']):.2f}"
+                  + (f" | byte names the word rule misses, e.g. {st_['ex']}" if st_['ex'] else '') + (f" | ERROR (word rule used): {st_['err']}" if st_['err'] else ''),flush=True)
+
+
+@torch.no_grad()
+def _inf_mix_run(model,cfg,S_,ts):
     """MIXING WITHOUT A BRIDGE (cg20z lab): pair new sentences with stored ones (random mixing, and the trunk's own nearest neighbours),
     splice them both ways, and keep a pair only if EACH side makes the other cheaper for the trunk - beyond a random sentence in the same
     place, counting only bytes that are not a shared word (no credit for copying) - by at least inf_mix_bits on the weaker side (symmetry)"""
@@ -47,7 +93,7 @@ def _inf_mix(model,cfg,S_,ts):
         print(f"  [inference MIXING] skipped: {len(new_)} cue sentences from this visit, {len(old_)} older sentences",flush=True); return
     nq_=min(int(getattr(cfg,'inf_mix_q',48)),len(new_)); cr_=float(getattr(cfg,'inf_mix_cuerare',0.0))
     if cr_>0:                                                                   # cg22 CUES WITH A NAME: a share of the cues must hold a rare capitalised word (store frequency
-        dfq_=S_.get('df',{}); rn_=[i_ for i_ in new_ if any(w_.group(0)[:1].isupper() and 0<dfq_.get(w_.group(0),0)<=int(cfg.inf_df) for w_ in _UWORD.finditer(it_[i_]['s']))]   #   <= inf_df)
+        dfq_=S_.get('df',{}); rn_=[i_ for i_ in new_ if _mx_names(it_[i_]['s'],dfq_,int(cfg.inf_df),lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if w_.group(0)[:1].isupper() and 0<dfq_.get(w_.group(0),0)<=int(cfg.inf_df)},minl_=1)]   #   <= inf_df)
         k1_=min(len(rn_),int(round(nq_*cr_))); Q_=list(rs_.choice(rn_,k1_,replace=False)) if k1_ else []; rest_=[i_ for i_ in new_ if i_ not in set(Q_)]
         Q_+=list(rs_.choice(rest_,min(nq_-k1_,len(rest_)),replace=False)) if nq_-k1_>0 and rest_ else []; model.__dict__['_cueinfo']=(k1_,len(Q_),len(rn_),len(new_))
     else: Q_=list(rs_.choice(new_,nq_,replace=False))
@@ -80,7 +126,7 @@ def _inf_mix(model,cfg,S_,ts):
             if int(getattr(cfg,'inf_mix_sharename',0)) and int(getattr(cfg,'inf_mix_nameidx',0)):   # cg26 NAME-INDEXED POOL: candidates that share a rare name with some cue
                 try:                                                            #   come first (random candidates almost never do: cg25 GPU, 1 of 32 cues found one in 1500)
                     dfq9_=S_.get('df',{}); dm9_=int(cfg.inf_df)
-                    def nms9_(t_): return {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq9_.get(w_.group(0),0)<=dm9_ and dfq9_.get(w_.group(0).lower(),0)<=dm9_}
+                    def nms9_(t_): return _mx_names(t_,dfq9_,dm9_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq9_.get(w_.group(0),0)<=dm9_ and dfq9_.get(w_.group(0).lower(),0)<=dm9_})
                     qn9_=set().union(*[nms9_(it_[i_]['s']) for i_ in Q_]) if Q_ else set(); hit9_=[]
                     if qn9_:
                         for i_ in old_+ext8_:
@@ -120,7 +166,7 @@ def _inf_mix(model,cfg,S_,ts):
             else: Eq_=emb_(Q_); Ec_=emb_(C_); sim_=Eq_@Ec_.T; tag9_='neighbour'
             if int(getattr(cfg,'inf_mix_sharename',0)) and tag9_ in ('hybrid','spectral'):   # cg25 SHARED NAME: a candidate must share a rare name word with the cue (cg24 GPU: the
                 dfq_=S_.get('df',{}); dm_=int(cfg.inf_df)                           #   hybrid paired sentences of the same GENRE - two biographies - not about the same thing)
-                def nms_(t_): return {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq_.get(w_.group(0),0)<=dm_ and dfq_.get(w_.group(0).lower(),0)<=dm_}
+                def nms_(t_): return _mx_names(t_,dfq_,dm_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq_.get(w_.group(0),0)<=dm_ and dfq_.get(w_.group(0).lower(),0)<=dm_})
                 Nq_=[nms_(it_[i_]['s']) for i_ in Q_]; Nc_=[nms_(it_[i_]['s']) for i_ in C_]
                 Mk_=torch.tensor([[bool(a8_&b8_) for b8_ in Nc_] for a8_ in Nq_],dtype=torch.bool,device=sim_.device)
                 sim_=sim_.masked_fill(~Mk_,float('-inf')); model.__dict__['_nameinfo']=(int(Mk_.any(1).sum()),len(Q_),float(Mk_.float().sum(1).mean()))
@@ -145,7 +191,7 @@ def _inf_mix(model,cfg,S_,ts):
                             for j_ in sj_[a_].topk(kn_).indices.tolist(): P_.append((q_,int(C_[j_]),'jepa'))
                         if int(getattr(cfg,'inf_mix_jdname',0)):                # cg26b JEPA WITHIN THE NAME INDEX: the JEPA ranks only candidates sharing a rare name with the cue
                             dfq7_=S_.get('df',{}); dm7_=int(cfg.inf_df)          #   (name index brings recall, the JEPA judges which partner fits)
-                            def nms7_(t_): return {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq7_.get(w_.group(0),0)<=dm7_ and dfq7_.get(w_.group(0).lower(),0)<=dm7_}
+                            def nms7_(t_): return _mx_names(t_,dfq7_,dm7_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq7_.get(w_.group(0),0)<=dm7_ and dfq7_.get(w_.group(0).lower(),0)<=dm7_})
                             Nq7_=[nms7_(it_[i_]['s']) for i_ in Q_]; Nc7_=[nms7_(it_[i_]['s']) for i_ in C_]
                             Mk7_=torch.tensor([[bool(a7_&b7_) for b7_ in Nc7_] for a7_ in Nq7_],dtype=torch.bool,device=sj_.device)
                             sjn_=sj_.masked_fill(~Mk7_,float('-inf')); nh7_=0
@@ -203,7 +249,7 @@ def _inf_mix(model,cfg,S_,ts):
                   if int(getattr(cfg,'inf_mix_cxname',0)):                      # cg26c NAME-INDEXED REM TRACES: remote sentences that share a rare name with some cue, kept
                       try:                                                      #   if the trunk predicts them at least as well as the median familiar sample (familiar =
                           dfq6_=S_.get('df',{}); dm6_=int(cfg.inf_df)           #   absorbed by the cortex); cg26b GPU: REM traces chosen from a random familiar sample were
-                          nms6_=lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq6_.get(w_.group(0),0)<=dm6_ and dfq6_.get(w_.group(0).lower(),0)<=dm6_}
+                          nms6_=lambda t_: _mx_names(t_,dfq6_,dm6_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq6_.get(w_.group(0),0)<=dm6_ and dfq6_.get(w_.group(0).lower(),0)<=dm6_})
                           qn6_=set().union(*[nms6_(it_[i_]['s']) for i_ in Q_]) if Q_ else set(); have6_={c_[0] for c_ in CX_}
                           hit6_=[i_ for i_ in old_ if it_[i_].get('v',-9)<=vn_-2 and it_[i_]['s'] not in have6_ and nms6_(it_[i_]['s'])&qn6_][-int(getattr(cfg,'inf_mix_cxname_max',300)):]
                           nk6_=0
@@ -260,7 +306,7 @@ def _inf_mix(model,cfg,S_,ts):
                           for j_ in sj8_[a_].topk(min(kx_,len(CX_))).indices.tolist(): P_.append((q_,-(int(j_)+1),'cortex-jepa'))
                       if int(getattr(cfg,'inf_mix_cxname',0)):                  # cg26c REM JEPA WITHIN THE NAME INDEX: the JEPA ranks only the traces that share a rare name with the cue
                           dfq5_=S_.get('df',{}); dm5_=int(cfg.inf_df)
-                          nms5_=lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq5_.get(w_.group(0),0)<=dm5_ and dfq5_.get(w_.group(0).lower(),0)<=dm5_}
+                          nms5_=lambda t_: _mx_names(t_,dfq5_,dm5_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq5_.get(w_.group(0),0)<=dm5_ and dfq5_.get(w_.group(0).lower(),0)<=dm5_})
                           Nq5_=[nms5_(it_[i_]['s']) for i_ in Q_]; Nx5_=[nms5_(c_[0]) for c_ in CX_]
                           Mk5_=torch.tensor([[bool(a5_&b5_) for b5_ in Nx5_] for a5_ in Nq5_],dtype=torch.bool,device=sj8_.device)
                           sjn5_=sj8_.masked_fill(~Mk5_,float('-inf')); np5_=0
@@ -335,7 +381,7 @@ def _inf_mix(model,cfg,S_,ts):
         if src_ not in ('random','control+') and mg9_>=thr_: acc_.append((a_,b_,src_,gA_,gB_))
     if int(getattr(cfg,'inf_jd_judge',0)):                                     # cg26j: the judge's outcome for every tested pair, kept for training the JEPA selector
         JG9_=S_.setdefault('jd_judged',[]); dfj_=S_.get('df',{}); dmj_=int(cfg.inf_df)
-        nmj_=lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfj_.get(w_.group(0),0)<=dmj_}
+        nmj_=lambda t_: _mx_names(t_,dfj_,dmj_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfj_.get(w_.group(0),0)<=dmj_})
         for a_,b_,src_,mg9_,gr_,gA_,gB_ in G_:
             if src_=='control+' or a_<0: continue
             JG9_.append((T_(a_),T_(b_),bool(mg9_>=thr_ and src_!='random'),src_,bool(nmj_(T_(a_))&nmj_(T_(b_)))))   # (last: a shared rare name - a sign of a real link)
@@ -362,7 +408,7 @@ def _inf_mix(model,cfg,S_,ts):
                 sk9_=set(x_ for x_ in str(getattr(cfg,'inf_mix_jdfinal_skip','jepa,sequence') or '').split(',') if x_)|nd9_|{'random','control+'}   # cg26j: sequence pairs too - their judge gains are huge (neighbouring lines of one document), so the fair ranking would favour them; they keep their own capped path   #   dreamed - the JEPA, not a fixed source list, decides
                 cf9_=[(a_,b_,src_) for a_,b_,src_,_,_ in acc_ if src_ not in sk9_]  #   (left out: controls, sources scored but never dreamed, and whole-store 'jepa' - no better
                 dfF_=S_.get('df',{}); dmF_=int(cfg.inf_df); bF_=float(getattr(cfg,'inf_mix_jdfinal_bonus',0.3))   #   than random in cg26b; a shared rare name adds a bonus, since
-                nmF_=lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfF_.get(w_.group(0),0)<=dmF_}   #   the JEPA's own proposals score highest by construction)
+                nmF_=lambda t_: _mx_names(t_,dfF_,dmF_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfF_.get(w_.group(0),0)<=dmF_})   #   the JEPA's own proposals score highest by construction)
                 qs9_=sorted({a_ for a_,_,_ in cf9_}); bs9_=sorted({b_ for _,b_,_ in cf9_}); qi9_={a_:i_ for i_,a_ in enumerate(qs9_)}; bi9_={b_:j_ for j_,b_ in enumerate(bs9_)}
                 Mf9_=_jd_scores(model,cfg,[T_(a_) for a_ in qs9_],[T_(b_) for b_ in bs9_])
                 if Mf9_ is not None and cf9_:

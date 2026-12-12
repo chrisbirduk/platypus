@@ -121,6 +121,17 @@ def _dt_recall_para(model, S_slot, es):
     return (float(np.mean(ok)) if ok else float('nan')), len(ok)
 
 
+def _bench_rel(cfg, G):
+    """12 Dec kra121 (inf_rtx_directed): the benchmark's gold relations for the real-text recall readouts - the embed's own list (UNORDERED
+    pairs, the relation types of both directions merged, so some questions are asked backwards) or the DIRECTED list rebuilt from the
+    Re-DocRED source (inference.rteval), in the same shape (head, tail, 0, [relations])"""
+    if not int(getattr(cfg, 'inf_rtx_directed', 0)): return G['rel']
+    from platypus.inference.rteval import bench_directed
+    d = collections.defaultdict(list)
+    for h, t, p in bench_directed(): d[(h, t)].append(p)
+    return [(h, t, 0, ps) for (h, t), ps in sorted(d.items())]
+
+
 _BR_T = {'P19': "{h} was born in ", 'P20': "{h} died in ", 'P27': "{h} is a citizen of ", 'P69': "{h} was educated at ", 'P54': "{h} played for ",
          'P463': "{h} is a member of ", 'P50': "{h} was written by ", 'P57': "{h} was directed by ", 'P175': "{h} was performed by ",
          'P264': "{h} was released on the label ", 'P571': "{h} was founded in ", 'P577': "{h} was first published in ", 'P569': "{h} was born on ",
@@ -183,7 +194,7 @@ def _dw_bench_recall(model, cfg, S_slot, vis):
         inD = sorted(set(e for e, n in nm.items() if any(n in t for t in dl)))   # 26 Nov: sorted, so the distractor order does not depend on the hash seed
         for di, doc in enumerate(dl):
             sents = re.split(r'(?<=[.!?])\s+', doc); inX = set(e for e in inD if nm[e] in doc)
-            for h, t, fl, ps in G['rel']:
+            for h, t, fl, ps in _bench_rel(cfg, G):
                 if str(h) not in inX or str(t) not in inX: continue
                 pc = next((p for p in ps if p in _BR_T), None)
                 if pc is None: continue
@@ -233,7 +244,7 @@ def _dw_bench_diag(model, cfg, S_slot, vis):
         inD = sorted(set(e for e, n in nm.items() if any(n in t for t in dl)))   # 26 Nov: sorted, so the distractor order does not depend on the hash seed
         for di, doc in enumerate(dl):
             sents = re.split(r'(?<=[.!?])\s+', doc); inX = set(e for e in inD if nm[e] in doc)
-            for h, t, fl, ps in G['rel']:
+            for h, t, fl, ps in _bench_rel(cfg, G):
                 if str(h) not in inX or str(t) not in inX: continue
                 pc = next((p for p in ps if p in _BR_T), None)
                 if pc is None: continue
