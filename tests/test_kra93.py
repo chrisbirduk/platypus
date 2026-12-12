@@ -802,7 +802,7 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     import platypus.inference.latmem as LM, platypus.inference.realchain as RC, platypus.inference.rteval as RT, platypus.inference.probes as P
     from platypus.inference.distill import _BR_T
     from platypus.config import Config
-    c = Config(); c.inf_bench = 'embedded'; c.inf_rt_eval = 1; c.inf_rt_eval_n = 40; c.seed = 0; c.inf_cverify_open = 4
+    c = Config(); c.inf_bench = 'embedded'; c.inf_rt_eval = 1; c.inf_rt_eval_n = 40; c.seed = 0; c.inf_cverify_open = 4; c.inf_rt_eval_nameidx = 3
     G = P._bench(c); seen = {0, 1}
     Q = RT.rt_questions(G, _BR_T, seen, 40, int(c.seed) * 31 + 7)
     st = Q['STATED'][:20]                                                        # their source statements are stored; the other 20 are not
@@ -832,6 +832,8 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     assert float(s.split('WRONG ')[1][:4]) <= 0.10, s
     assert 'FRESH n 40' in ln[0] and 'REAL-TEXT SYSTEM EVALUATION, CUTS | visit 3]' in out, out
     assert 'unavailable' not in out and 'in all' in out, out
+    rv = [l for l in out.split('\n') if 'RETRIEVAL vs READING | visit 3] kra122' in l]
+    assert rv and 'by the name index 1.00' in rv[0] and 'IN THE STORE 0.50' in rv[0], rv   # 20 of 40 stated sources stored; the name index finds each
 
 
 def test_kra121_two_step_questions():
@@ -857,3 +859,29 @@ def test_kra121_directed_gold():
     T = {(nm[str(h)], p, nm[str(t)]) for h, t, p in bench_directed() if str(h) in nm and str(t) in nm}
     assert ('Yuma County', 'P131', 'Colorado') in T and ('Colorado', 'P131', 'Yuma County') not in T
     assert ('Stockholm', 'P17', 'Sweden') in T and ('Sweden', 'P17', 'Stockholm') not in T
+
+
+def test_kra122_premises_on_record_gate(monkeypatch, capsys):
+    """kra122: with inf_belief_gate_rec a PROBABLY chain needs both premises in the reader's records"""
+    import platypus.inference.kmem as K
+    c1, g1 = 'is a child of', 'is a grandchild of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    m = _kra108_mem(monkeypatch, [f"{a} {c1} {b}." for a, b in par.items()] + ["M12 is a child of R9."], 2)
+    m.__dict__['_rec_fs'] = [dict(d=0, A=a, r=c1, ans=b) for a, b in par.items()]
+    rules = {g1: (c1, c1)}; W = {'planted': [(0, '', 'grand', f"L{i}", par[par[f"L{i}"]]) for i in range(40)]}
+    row = lambda A, br, pick, rec=None: dict(r3=g1, A=A, C=par[par[A]], rec=rec, pick=pick, ed=0.1, eb=0.1, br=br, rbr=(par[A] if rec else None))
+    rd = [row(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]], rec=par[par[f"L{i}"]]) for i in range(20)]
+    wr = [row('L24', 'M12', 'R9'), row('L28', 'M14', 'R7')]              # 'M12 is a child of R9' is in memory but not in the records
+    GS = {'READ (planted composites)': (rd, [('R', x['rec']) for x in rd], [True] * 20), 'WRITTEN, WRONG': (wr, [('S', x['pick']) for x in wr], [False, True])}
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0, rec_req=1)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'PREMISES ON RECORD | visit 3] kra122' in l]
+    assert ln and 'WRITTEN, WRONG n 2: PROBABLY 1.00' in ln[0] and '-> 0.50' in ln[0], ln
+
+
+def test_kra122_cloze_pairs():
+    """kra122: cloze cuts fall inside the sentence, label-free"""
+    from platypus.inference.latmem import _cloze_pairs
+    MB = [f"Sentence number {i} mentions Qoravel near the old mill road.".encode() for i in range(50)] + [b'short']
+    P = _cloze_pairs(MB, 30, 0)
+    assert len(P) == 30 and all(8 <= c <= len(MB[j]) - 1 and j < 50 for j, c in P)

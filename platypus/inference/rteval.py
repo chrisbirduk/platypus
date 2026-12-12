@@ -170,6 +170,18 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
     if not MB: print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] empty store: skipped", flush=True); return
     K = torch.cat([E(WF(_states(model, list(zip(MB[i:i + 4096], MS[i:i + 4096]))))) for i in range(0, len(MB), 4096)])
     t1 = time.time()
+    BIG = b'\x00'.join(bytes(b) for b in MB); OFF = np.cumsum([0] + [len(b) + 1 for b in MB])   # kra122 NAME INDEX: stored sentences holding the subject's
+    def occ(nb, lim):                                                          #   bytes (a byte-string search; no word rule), the newest first
+        out, pos = [], len(BIG)
+        while len(out) < lim:
+            i = BIG.rfind(nb, 0, pos)
+            if i < 0: break
+            j = int(np.searchsorted(OFF, i, side='right')) - 1
+            if not out or out[-1] != j: out.append(j)
+            pos = int(OFF[j]) if OFF[j] > 0 else 0
+            if pos <= 0: break
+        return out
+    NIX = int(getattr(cfg, 'inf_rt_eval_nameidx', 0) or 0)
     dec = lambda x: x.decode('latin-1', 'replace') if isinstance(x, (bytes, bytearray)) else str(x)
     REC = collections.defaultdict(set)                                          # the reader's evidence record: objects per subject (any relation)
     for (a, r), ob in (S_.get('rel') or {}).items():
@@ -197,10 +209,21 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             for (qi, _), o in zip(L, outs):
                 c = o.strip().rstrip('.').strip()
                 if c and c not in CM[qi]: CM[qi].append(c)
+        CN = [[] for _ in rows]; NI_ = [[] for _ in rows]
+        if NIX:                                                                # kra122: candidates read from the sentences that hold the subject's bytes
+            jobs2 = collections.defaultdict(list)
+            for qi, r in enumerate(rows):
+                NI_[qi] = occ(_enc(r['A']), NIX); pr = _enc(f"It is on record that {r['A']} {r['r']} ")
+                for j in NI_[qi]: jobs2[r['sl']].append((qi, bytes(MB[j])[-120:] + b' ' + pr))
+            for sl, L in jobs2.items():
+                outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
+                for (qi, _), o in zip(L, outs):
+                    c = o.strip().rstrip('.').strip()
+                    if c and c not in CN[qi]: CN[qi].append(c)
         CR = [sorted(REC.get(r['A'], ()))[:20] for r in rows]; CW = [sorted(WRI.get(r['A'], ()))[:20] for r in rows]
         St = []
         for qi, r in enumerate(rows):
-            for c in dict.fromkeys(CO[qi] + CM[qi] + CR[qi] + CW[qi]):
+            for c in dict.fromkeys(CO[qi] + CM[qi] + CN[qi] + CR[qi] + CW[qi]):
                 if c: St.append((qi, c, _enc(f"{r['A']} {r['r']} {c}."), r['sl']))
         SUP = collections.defaultdict(dict)
         if St:
@@ -209,7 +232,7 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             for (qi, c, *_), v in zip(St, sup): SUP[qi][c] = float(v)
         pick = [max(SUP[qi], key=SUP[qi].get) if SUP[qi] else None for qi in range(len(rows))]
         best = [SUP[qi][pick[qi]] if pick[qi] is not None else -9.0 for qi in range(len(rows))]
-        return dict(TA=TA, CO=CO, CM=CM, CR=CR, CW=CW, SUP=SUP, pick=pick, best=best)
+        return dict(TA=TA, CO=CO, CM=CM, CN=CN, CR=CR, CW=CW, SUP=SUP, pick=pick, best=best, top=top, NI=NI_)
 
     GR = ('STATED', 'DOCUMENT-LEVEL', 'TWO-STEP', 'UNREAD', 'FRESH')
     rows = [dict(q, grp=g, sl=slot(q['d'])) for g in GR for q in QS.get(g, [])]
@@ -229,9 +252,9 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             return (f"{g} n {len(ix)}: trunk alone answers 1.00 (right {mean(trr):.2f}) | SYSTEM answers {mean(ans):.2f} (unfounded"
                     + (f"; right by chance {mean(ok):.2f}" if g == 'UNREAD' else '') + f"), NO ANSWER {1 - mean(ans):.2f}")
         cov = [any(rt_right(c, rows[qi]['golds']) for c in SUP[qi]) for qi in ix]
-        src = {nm_: mean([any(rt_right(c, rows[qi]['golds']) for c in R[k_][qi]) for qi in ix]) for nm_, k_ in (('own', 'CO'), ('memory', 'CM'), ('record', 'CR'), ('written', 'CW'))}
+        src = {nm_: mean([any(rt_right(c, rows[qi]['golds']) for c in R[k_][qi]) for qi in ix]) for nm_, k_ in (('own', 'CO'), ('memory', 'CM'), ('name index', 'CN'), ('record', 'CR'), ('written', 'CW'))}
         return (f"{g} n {len(ix)} (of {AV.get(g, '?')}): trunk alone right {mean(trr):.2f} (wrong {1 - mean(trr):.2f}) | right answer among the candidates {mean(cov):.2f} "
-                f"(own {src['own']:.2f}, memory {src['memory']:.2f}, record {src['record']:.2f}, written inferences {src['written']:.2f}) | SYSTEM: answered {mean(ans):.2f}, "
+                f"(own {src['own']:.2f}, memory {src['memory']:.2f}, name index {src['name index']:.2f}, record {src['record']:.2f}, written inferences {src['written']:.2f}) | SYSTEM: answered {mean(ans):.2f}, "
                 f"RIGHT {mean(ok):.2f}, WRONG {mean(wr):.2f} (right given an answer {mean([o for o, a in zip(ok, ans) if a]) if any(ans) else float('nan'):.2f}), NO ANSWER {1 - mean(ans):.2f}")
     print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] kra121 (readout; Re-DocRED documents read, DIRECTED gold used only to score) questions in plain "
           f"wording through the whole system: candidates from the trunk, from the {kmem} stored sentences nearest the question (memory code over the "
@@ -249,6 +272,30 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
     print(f"  [REAL-TEXT SYSTEM EVALUATION, CUTS | visit {vis + 1}] " + " || ".join(f"{nm_} ({t_:.3f}): {cell(t_)}" for nm_, t_ in cuts), flush=True)
     ex = [(rows[qi]['A'], rows[qi]['r'], pick[qi], rows[qi]['golds'][:2]) for qi, r in enumerate(rows) if r['grp'] in ('STATED', 'TWO-STEP') and pick[qi] is not None and best[qi] >= tau][:4]
     if ex: print(f"  [REAL-TEXT SYSTEM EVALUATION, EXAMPLES | visit {vis + 1}] answered: " + " | ".join(f"'{a} {r} ' -> '{p}' (gold {g})" for a, r, p, g in ex), flush=True)
+    try:                                                                       # kra122 RETRIEVAL vs READING (diagnostic; gold used only to score)
+        parts = []
+        for g in ('STATED', 'DOCUMENT-LEVEL'):
+            ix = [qi for qi, r in enumerate(rows) if r['grp'] == g]
+            if not ix: continue
+            src = {}
+            for qi in ix:
+                gb = [_enc(x) for x in rows[qi]['golds'] if len(x) >= 2]
+                src[qi] = [j for j in occ(_enc(rows[qi]['A']), 400) if any(x in bytes(MB[j]) for x in gb)]
+            st_ = [qi for qi in ix if src[qi]]
+            rc = mean([bool(set(R['top'][qi]) & set(src[qi])) for qi in st_]); rn = mean([bool(set(R['NI'][qi]) & set(src[qi])) for qi in st_]) if NIX else float('nan')
+            rd = float('nan')
+            if st_:
+                jobs3 = collections.defaultdict(list)
+                for qi in st_: jobs3[rows[qi]['sl']].append((qi, bytes(MB[src[qi][0]])[-160:] + b' ' + _enc(f"It is on record that {rows[qi]['A']} {rows[qi]['r']} ")))
+                okr = []
+                for sl, L in jobs3.items():
+                    outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
+                    okr += [rt_right(o.strip().rstrip('.').strip(), rows[qi]['golds']) for (qi, _), o in zip(L, outs)]
+                rd = mean(okr)
+            parts.append(f"{g} n {len(ix)}: a source sentence (subject and answer) IN THE STORE {len(st_) / len(ix):.2f} | of those, retrieved in the top {kmem} by the memory code "
+                         f"{rc:.2f}" + (f", by the name index {rn:.2f}" if NIX else '') + f" | the trunk READS the answer when GIVEN that sentence {rd:.2f}")
+        print(f"  [REAL-TEXT SYSTEM EVALUATION, RETRIEVAL vs READING | visit {vis + 1}] kra122 diagnostic: where the real-text answer is lost || " + " || ".join(parts), flush=True)
+    except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION, RETRIEVAL vs READING | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     T2 = [r for r in rows if r['grp'] == 'TWO-STEP']                            # STEP BY STEP WITH THE GOLD RULE (diagnostic: the rule is given)
     if T2:
         try:

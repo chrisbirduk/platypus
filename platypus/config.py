@@ -658,6 +658,9 @@ class Config:
     inf_rt_eval_k=5                 #     stored sentences nearest each question that the trunk reads an answer from
     inf_rt_eval_mem=0               #     the newest N stored sentences as the memory (0 = the whole store; local checks: a cap for speed)
     inf_rtx_directed=0              #   12 Dec kra121: the real-text recall readouts ask the DIRECTED gold relations (the embed's own list is unordered: some questions were backwards)
+    inf_rt_eval_nameidx=0           #   12 Dec kra122: the real-text system path also reads answers from up to N stored sentences that hold the subject's bytes (a name index, word-free)
+    inf_cverify_cloze=0             #   12 Dec kra122: the memory code also trained on N label-free CLOZE pairs - a stored real sentence's prefix up to a byte-name unit -> the sentence
+    inf_belief_gate_rec=0           #   12 Dec kra122: the memory gate keeps a PROBABLY chain only when both premises are in the reader's records (GPU kra121 / local: most wrong beliefs pass through an unread, false premise)
     inf_belief_fly_q=0.75           #   8 Dec kra89: on-the-fly cut = this quantile of the derived energies of the system's own unrecorded answers
     inf_belief_fly_prec=0.0         #   8 Dec kra89b: when > 0 the on-the-fly cut is calibrated on the system's OWN RECORDS instead: the largest derived energy at which
                                     #     the derivation, run on recorded composite keys (bridges only, the record never used), reproduces the record with this precision

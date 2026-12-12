@@ -2172,11 +2172,12 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
                         e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin()); bb = BR.get((A, r3))
                         if bb is not None and int(bb[i]) >= 0: NR.append((A, r3, DN[i], DN[int(bb[i])]))
             _belief_gate(model, vis, W, rules, GS, S_slot, NR, sup_chk=int(getattr(cfg, 'inf_belief_gate', 0)) >= 3, nq=float(getattr(cfg, 'inf_belief_gate_nq', 0.95) or 0.95),
-                         src=(dict(seen=seen, ph=ph) if int(getattr(cfg, 'inf_belief_wrong_src', 0)) else None))
+                         src=(dict(seen=seen, ph=ph) if int(getattr(cfg, 'inf_belief_wrong_src', 0)) else None),
+                         rec_req=int(getattr(cfg, 'inf_belief_gate_rec', 0)))
         except Exception as e_: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
 
 
-def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95, src=None):
+def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95, src=None, rec_req=0):
     """12 Dec kra108 THE MEMORY GATE ON THE SYSTEM ANSWER PATH (GPU kra103 v3-v4: PROBABLY answered 16-33% of NEVER-READ families and most WRONG
     written inferences, nearly all from the STORED latent traces). A PROBABLY answer (stored or on the fly) is kept only when BOTH premises of its
     chain, 'A r1 B.' and 'B r2 C.' (B the latent bridge behind the answer), are supported by the memory of what was read - this sleep's whitened
@@ -2215,10 +2216,21 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95
         d_ = NEW.get((str(A), str(r).strip()))                                 #   recorded 'A r B2' (B2 != B) after its last record of 'A r B' (label-free)
         if not d_: return False
         mine = d_.get(str(B), -1); return any(v_ > mine for b_, v_ in d_.items() if b_ != str(B))
-    def gate(rows, st, ok, t_, chk=sup_chk, why=None):
+    par8 = {str(a).strip(): str(b).strip() for a, b in (model.__dict__.get('_rm_merged') or ())}   # 12 Dec kra122 PREMISES ON RECORD: the reader's records
+    def cn8(r):                                                                #   (paraphrases merged by the relational module count as one)
+        r = str(r).strip(); k8 = 0
+        while r in par8 and k8 < 8: r = par8[r]; k8 += 1
+        return r
+    REC8 = {(str(e.get('A')), cn8(e.get('r', '')), str(e.get('ans'))) for e in (model.__dict__.get('_rec_fs') or [])}
+    onrec = lambda A, r, B: (str(A), cn8(r), str(B)) in REC8
+    def gate(rows, st, ok, t_, chk=sup_chk, why=None, rq=None):
         gst, gok = [], []
+        rq = rec_req if rq is None else rq
         for x, (k, a), o in zip(rows, st, ok):
             keep = k == 'R' or (k in ('S', 'F') and x['r3'] in rules and bool(x['br']) and S2(x['A'], rules[x['r3']][0], x['br'], rules[x['r3']][1], a) >= t_)
+            if keep and rq and k != 'R':                                       # kra122: both premises of the chain must be in the reader's records
+                r1_, r2_ = rules[x['r3']]
+                if not (onrec(x['A'], r1_, x['br']) and onrec(x['br'], r2_, a)): keep = False
             if keep and chk and k != 'R':
                 r1_, r2_ = rules[x['r3']]
                 if supd(x['A'], r1_, x['br']) or supd(x['br'], r2_, a):
@@ -2247,6 +2259,16 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95
         rw = lambda o_, m_: f" (right {np.mean([u for u, v in zip(o_, m_) if v]):.2f})" if any(m_) and g != 'NEVER-READ families' else ''
         print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}]   {g} n {len(rows)}: PROBABLY {np.mean(was):.2f}{rw(ok, was)} -> {np.mean(pr):.2f}{rw(gok, pr)} | "
               f"NO ANSWER {np.mean([k == 'N' for k in gst]):.2f} | right answers given {np.mean(ok):.2f} -> {np.mean(gok):.2f}", flush=True)
+    if rec_req:                                                               # kra122: the gate with and without the premises-on-record test
+        cmp8 = []
+        for g, (rows, st, ok) in GS.items():
+            if not rows: continue
+            a0, o0 = gate(rows, st, ok, tau, rq=0); a1, o1 = gate(rows, st, ok, tau, rq=1)
+            p0 = [k in ('S', 'F') for k in a0]; p1 = [k in ('S', 'F') for k in a1]
+            rr = lambda o_, m_: f" (right {np.mean([u for u, v in zip(o_, m_) if v]):.2f})" if any(m_) and g != 'NEVER-READ families' else ''
+            cmp8.append(f"{g} n {len(rows)}: PROBABLY {np.mean(p0):.2f}{rr(o0, p0)} -> {np.mean(p1):.2f}{rr(o1, p1)}, right answers given {np.mean(o0):.2f} -> {np.mean(o1):.2f}")
+        print(f"  [SYSTEM ANSWER PATH, MEMORY GATE, PREMISES ON RECORD | visit {vis + 1}] kra122 (applied to the gate above): a PROBABLY chain is kept only when both "
+              f"premises are in the reader's records ({len(REC8)} records); without -> with || " + " || ".join(cmp8), flush=True)
     if src:
         try: _belief_wrong_src(model, vis, W, rules, GS, gate, tau, src)
         except Exception as e_: print(f"  [SYSTEM ANSWER PATH, WRONG BELIEFS BY SOURCE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)

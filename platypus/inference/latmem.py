@@ -350,12 +350,17 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     Hp = _states(model, [(a, s) for a, _, s, _ in pairs]) if pairs else None; Hn = _states(model, [(b, s) for _, b, s, _ in pairs]) if pairs else None
     QT = int(getattr(cfg, 'inf_cverify_qtrain', 0)) and bool(pairs)          # 12 Dec kra119 QUERY TRAINING: the QUESTION ('A r ', no answer) -> its source sentence
     Hq = _states(model, [(q, s) for q, (_, _, s, _) in zip(pq, pairs)]) if QT else None   #   (kra118 G4: memory queried with the question retrieved the source 0.37)
+    CZ = int(getattr(cfg, 'inf_cverify_cloze', 0) or 0); cz = []              # 12 Dec kra122 CLOZE PAIRS (label-free; GPU kra121: real-text questions retrieved
+    if CZ > 0:                                                                #   nothing - the code was trained on rule-world and probe statements only): a
+        cz = _cloze_pairs(MB, CZ, seed)                                        #   stored real sentence's PREFIX up to a name unit -> the sentence itself
+    Hc = _states(model, [(MB[j][:c], MS[j]) for j, c in cz]) if cz else None
     Hm0, Hd0, Hp0, Hn0 = Hm, Hd, Hp, Hn; WF = lambda H: H                     # kra103f: WHITEN the trunk's states on the store's mean and
     if int(getattr(cfg, 'inf_cverify_white', 0)):                               #   covariance before any code is trained (the states use ~3 of
         mu_ = Hm.mean(0); C_ = torch.cov((Hm - mu_).T) + 1e-4 * torch.eye(Hm.shape[1]); ev_, U_ = torch.linalg.eigh(C_)   # their dimensions;
         W_ = U_ @ torch.diag(ev_.clamp(min=1e-6) ** -0.5) @ U_.T; WF = lambda H: (H - mu_) @ W_                         # offline s6 v3: 1% cap
         Hm, Hd = WF(Hm), WF(Hd); Hp = WF(Hp) if Hp is not None else None; Hn = WF(Hn) if Hn is not None else None     # .24 -> .40)
         Hq = WF(Hq) if Hq is not None else None
+        Hc = WF(Hc) if Hc is not None else None
     D = Hm.shape[1]; enc = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); opt = torch.optim.Adam(enc.parameters(), lr=1e-3)
     pk = torch.tensor([j for *_, j in pairs]) if pairs else None; dk = torch.tensor(dmg); E = lambda H: F.normalize(enc(H), dim=-1)
     for _ in range(int(getattr(cfg, 'inf_cverify_steps', 1500))):
@@ -365,6 +370,9 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
             loss = loss + F.cross_entropy(qp @ kq.t() / 0.1, torch.arange(len(i))) \
                         + F.cross_entropy(torch.stack([(qp * kq).sum(-1), (qn * kq).sum(-1)], 1) / 0.1, torch.zeros(len(i), dtype=torch.long))
             if Hq is not None: loss = loss + F.cross_entropy(E(Hq[i]) @ kq.t() / 0.1, torch.arange(len(i)))   # kra119: question -> source
+        if Hc is not None:                                                     # kra122: cloze prefix -> its own sentence
+            i = torch.randint(0, len(cz), (min(256, len(cz)),)); ck = torch.tensor([cz[int(t)][0] for t in i])
+            loss = loss + F.cross_entropy(E(Hc[i]) @ E(Hm[ck]).t() / 0.1, torch.arange(len(i)))
         opt.zero_grad(); loss.backward(); opt.step()
     enc.eval()
     with torch.no_grad(): K = E(Hm)
@@ -880,6 +888,29 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
           f"code picks for it holds the question's subject and that candidate; answer = the NEWEST attested (the trunk's first when none) || UPDATED (n {len(ups)}): "
           f"new {m_(U['sam new']):.3f} / OLD {m_(U['sam old']):.3f} | conflict seen {m_(U['sam conflict']):.3f} || NOT UPDATED (n {len(keep)}): right "
           f"{m_(N['sam right']):.3f} (trunk's first {m_(N['trunk right']):.3f}), false conflict {m_(N['sam conflict']):.3f}", flush=True)
+
+
+def _cloze_pairs(MB, n, seed):
+    """12 Dec kra122: (sentence index, cut) pairs - each a stored sentence cut where a NAME unit of the byte reader begins (at least 8 bytes in,
+    at least 3 bytes before the end), so the prefix asks for the name; before the byte reader's first lexicon (or with no name), a cut at a
+    random byte between 40% and 85% of the sentence (no word rule either way)"""
+    rr = random.Random(seed + 911); ix = list(range(len(MB))); rr.shuffle(ix); out = []
+    try:
+        from platypus.inference.bytenames import ByName, _BY
+        byn = ByName() if (_BY.get('on') and _BY.get('C') is not None) else None
+    except Exception: byn = None
+    for j in ix:
+        b = bytes(MB[j]); cut = None
+        if len(b) < 24: continue
+        if byn is not None:
+            try:
+                st = [m.start() for m in byn.finditer(b) if 8 <= m.start() <= len(b) - 3]
+                if st: cut = st[rr.randrange(len(st))]
+            except Exception: cut = None
+        if cut is None: cut = int(len(b) * (0.4 + 0.45 * rr.random()))
+        out.append((j, cut))
+        if len(out) >= n: break
+    return out
 
 
 def cv_support(model, items, vis=None):
