@@ -421,6 +421,9 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     if int(getattr(cfg, 'inf_cverify_trace', 0)):                               # kra104b: compact evidence traces for evicted sources
         try: _cverify_trace(cfg, vis, rows, stm, Hs, E, K, WF, MB, src_ok)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRACES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if int(getattr(cfg, 'inf_cverify_chain', 0)):                               # kra105: two-step answers, each step verified
+        try: _cverify_chain(model, cfg, vis, facts(ents), MB, E, K, WF, src_ok, byr, alla, rels, S_slot, seed)
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if int(getattr(cfg, 'inf_cverify_open', 0)):                                # kra104a: the trunk's OWN candidates instead of a list of 20
         try: _cverify_open(model, cfg, vis, rows, E, K, WF)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -584,3 +587,74 @@ def _cverify_open(model, cfg, vis, rows, E, K, WF):
     print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] kra104a (readout) the trunk's OWN candidates (top {m} first bytes, each continued greedily; no list given), "
           f"each statement looked up with the whitened contrastive code || {look} || all questions: {_belief_lines(spk, rt, cal) if len(spk) > 20 else 'too few'} || "
           f"{time.time() - t0:.0f}s", flush=True)
+
+
+def _cverify_chain(model, cfg, vis, F_, MB, E, K, WF, src_ok, byr, alla, rels, S_slot, seed):
+    """12 Dec kra105 TWO-STEP ANSWERS, EACH STEP VERIFIED (gap 1). Chains are built from facts the model reads: 'A r1 B' and 'B r2 C' (B is
+    the object of one fact and the subject of another); the question is A -r1-> ? -r2-> ?, answer C (never stated anywhere). Step 1: the
+    trunk ranks 20 names of r1 (B among them) and its top M are each looked up as 'A r1 b.' with the whitened contrastive code; the 2 best
+    supported bridges go on. Step 2: for each bridge the trunk ranks 20 names of r2 (C among them) and its top M are looked up as 'b r2 c.'.
+    BELIEF of a chain = the weaker of its two supports; the answer is the chain with the most belief. Groups: BOTH PREMISES STORED | SECOND
+    PREMISE'S SOURCE REMOVED (C cannot be vouched for) | FRESH subject (never read: any answer is false). Baselines: the trunk's own chain
+    (its first bridge, then its first answer, no lookup). Reported: bridge right, answer right (trunk chain / verified), right answers at
+    1/2/5% wrong over all chains (belief only)."""
+    from platypus.inference.distill import _dw_lp_batch
+    n = int(getattr(cfg, 'inf_cverify_chain', 150)); M = int(getattr(cfg, 'inf_cverify_top2', 0)) or 10; t0 = time.time()
+    rs = random.Random(seed + 505); rr = np.random.RandomState(seed + 505)
+    bys = collections.defaultdict(list)
+    for e in F_:
+        if isinstance(e.get('ans'), str): bys[e['A']].append(e)
+    has = lambda e: any(src_ok(b, e) for b in MB)
+    ch = []
+    for e1 in F_:
+        if not isinstance(e1.get('ans'), str): continue
+        for e2 in bys.get(e1['ans'], []):
+            if e2['r'] != e1['r'] and e2['ans'] != e1['A']: ch.append((e1, e2))
+    rs.shuffle(ch); ok_ = []
+    for e1, e2 in ch:
+        if has(e1) and has(e2): ok_.append((e1, e2))
+        if len(ok_) >= 2 * n: break
+    if len(ok_) < 40: print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] {len(ok_)} chains with both premises stored: skipped", flush=True); return
+    rem = [c for c in ok_ if zlib.crc32(_enc(c[0]['A'] + '|' + c[1]['r'] + '|rm')) % 3 == 0][:n // 2]
+    sto = [c for c in ok_ if c not in rem][:n]
+    drop = torch.zeros(len(MB), dtype=torch.bool)
+    for _, e2 in rem:
+        for j, b in enumerate(MB):
+            if src_ok(b, e2): drop[j] = True
+    Kr = K[~drop]
+    fr = _fresh_names(min(n // 2, 100), MB, seed + 505); allr = sorted(byr)
+    def names(r, must, k=20):
+        oth = sorted(byr[r] - {must}) if r in byr else []; oth = oth if len(oth) >= k - 1 else sorted(set(alla) - {must})
+        pick = [oth[int(i)] for i in rr.choice(len(oth), min(k - (1 if must else 0), len(oth)), replace=False)]
+        return ([must] if must else []) + pick
+    def look(KK, stms):                                                          # support of each statement (A, r, c, slot) in store KK
+        if not stms: return []
+        H = _states(model, [(_enc(f"{a} {r} {c}."), sl) for a, r, c, sl in stms])
+        with torch.no_grad(): return torch.cat([(E(WF(H[i:i + 512])) @ KK.t()).max(1).values for i in range(0, len(H), 512)]).tolist()
+    def rank(a, r, cs, sl):
+        sc = np.array([v for v, _ in _dw_lp_batch(model, [(_enc(f"It is on record that {a} {r} "), _enc(c + '.')) for c in cs], sl)]); return [cs[int(i)] for i in np.argsort(-sc)]
+    Q = [(e1['A'], e1['r'], e1['ans'], e2['r'], e2['ans'], int(S_slot(e1['d'])), 'both premises stored', K) for e1, e2 in sto] + \
+        [(e1['A'], e1['r'], e1['ans'], e2['r'], e2['ans'], int(S_slot(e1['d'])), "second premise's source removed", Kr) for e1, e2 in rem]
+    sl0 = Q[0][5]
+    for nm in fr:
+        r1 = rs.choice(allr); r2 = rs.choice([x for x in allr if x != r1] or allr); Q.append((nm, r1, None, r2, None, sl0, 'fresh subject', K))
+    R = collections.defaultdict(lambda: collections.defaultdict(list)); bel, rt, cal = [], [], []
+    for A, r1, B, r2, C, sl, g, KK in Q:
+        o1 = rank(A, r1, names(r1, B), sl); top1 = o1[:M]; s1 = look(KK, [(A, r1, b, sl) for b in top1])
+        brs = [top1[i] for i in np.argsort(-np.array(s1))[:2]]; sb = dict(zip(top1, s1))
+        tc = rank(o1[0], r2, names(r2, C), sl)[0]                                 # the trunk's own chain: its first bridge, then its first answer
+        best = (-9.0, None, None)
+        for b in brs:
+            o2 = rank(b, r2, names(r2, C), sl)[:M]; s2 = look(KK, [(b, r2, c, sl) for c in o2])
+            for c, v in zip(o2, s2):
+                bv = min(sb[b], v)
+                if bv > best[0]: best = (bv, b, c)
+        ok = bool(C and best[2] == C)
+        R[g]['tb'].append(bool(B and o1[0] == B)); R[g]['tc'].append(bool(C and tc == C)); R[g]['vb'].append(bool(B and best[1] == B)); R[g]['vc'].append(ok)
+        bel.append(best[0]); rt.append(ok); cal.append(zlib.crc32(_enc(A + '|' + r1 + '|' + r2 + '|cc')) % 2 == 0)
+    m_ = lambda xs: float(np.mean(xs)) if xs else float('nan')
+    look_ = " || ".join(f"{g.upper()} (n {len(R[g]['vc'])}): TRUNK'S OWN CHAIN bridge {m_(R[g]['tb']):.3f}, answer {m_(R[g]['tc']):.3f} | VERIFIED bridge "
+                        f"{m_(R[g]['vb']):.3f}, answer {m_(R[g]['vc']):.3f}" for g in ('both premises stored', "second premise's source removed", 'fresh subject') if R[g]['vc'])
+    print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] kra105 (readout) A -r1-> ? -r2-> ? from facts read (the answer never stated): each step the "
+          f"trunk's top {M} of 20 names, each looked up with the whitened contrastive code, 2 bridges kept; belief = the weaker step's support (chance "
+          f"answer 0.050) || {look_} || all chains, by belief: {_belief_lines(bel, rt, cal)} || {time.time() - t0:.0f}s", flush=True)

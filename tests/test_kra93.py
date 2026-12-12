@@ -373,3 +373,25 @@ def test_kra104_open_and_traces(monkeypatch, capsys):
     assert 'TRACES | visit 2] kra104b' in out and 'EVICTED + BYTE TRACE' in out and 'LATENT TRACE int8' in out, out
     assert 'OPEN | visit 2] kra104a' in out and 'answer among its own candidates' in out and 'unavailable' not in out, out
 
+
+def test_kra105_two_step_verified(monkeypatch, capsys):
+    """kra105: two-step chains from facts read, each step verified; groups and belief caps reported"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    mk2 = lambda j: dict(key=('fact', f'Tob{j}', 'owns', f'Pel{j % 30}'), A=f'Tob{j}', r='owns', ans=f'Pel{j % 30}', d=1)
+    ents = [mk(i) for i in range(300)] + [mk2(j) for j in range(50)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Tob{j} owns Pel{j % 30} down by the river bank".encode(), 'd': 1} for j in range(50)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_chain = 60
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'TWO STEPS | visit 2] kra105' in out and 'BOTH PREMISES STORED' in out and "SECOND PREMISE'S SOURCE REMOVED" in out and 'FRESH SUBJECT' in out, out
+    assert 'unavailable' not in out, out
+
