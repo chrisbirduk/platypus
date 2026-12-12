@@ -610,6 +610,9 @@ class Config:
     inf_cverify_dump=''             #       11 Dec kra103e: a path prefix - the readout's states, pairs and questions saved each visit (<prefix>_v<N>.pt)
     inf_cverify_white=0             #       11 Dec kra103f: 1 = both memory codes trained on the trunk's states WHITENED on the store's mean and covariance
                                     #         (offline s6 v3: contrastive 1% cap .24 -> .40; JEPA stops collapsing - .33-.35 with no negatives)
+    inf_cverify_trace=0             #       12 Dec kra104b: 1 = COMPACT EVIDENCE TRACES readout (half the taught facts' sources evicted; byte / int8 latent traces)
+    inf_cverify_open=0              #       12 Dec kra104a: k > 0 = the check with the trunk's OWN candidates (top k first bytes, greedy) instead of a list
+    inf_cverify_open_n=150          #         questions per group for the open-candidate readout
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)

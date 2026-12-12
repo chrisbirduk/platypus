@@ -418,6 +418,13 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
+    if int(getattr(cfg, 'inf_cverify_trace', 0)):                               # kra104b: compact evidence traces for evicted sources
+        try: _cverify_trace(cfg, vis, rows, stm, Hs, E, K, WF, MB, src_ok)
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRACES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if int(getattr(cfg, 'inf_cverify_open', 0)):                                # kra104a: the trunk's OWN candidates instead of a list of 20
+        try: _cverify_open(model, cfg, vis, rows, E, K, WF)
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+
 
 def _cverify_jepa(cfg, Hm, Hd, dk, Hp, pk, seed, lam=None, kind='sigreg'):
     """11 Dec kra103 THE MEMORY CODE TRAINED AS A PROPER JEPA (I-JEPA / LeJEPA recipe, on the same trunk states as the contrastive code): a
@@ -477,3 +484,103 @@ def _vicreg(z, cov_w=0.04):
     z = z - z.mean(0); std = torch.sqrt(z.var(0) + 1e-4); var = F.relu(1 - std).mean()
     c = (z.t() @ z) / max(1, len(z) - 1); off = c - torch.diag(torch.diag(c))
     return var + cov_w * off.pow(2).sum() / z.shape[1]
+
+
+def _belief_lines(sup_pick, right, cal):
+    """right answers (share of the evaluation half) at 1/2/5% wrong when answering the highest-support questions first (support only)"""
+    sp = np.asarray(sup_pick, float); right = np.asarray(right, bool); cal = np.asarray(cal, bool); ev = ~cal
+    bd = _budget((sp - sp[cal].mean()) / (sp[cal].std() + 1e-6), right, ~right, cal, ev)
+    return ", ".join(f"at {100 * b:.0f}% false {r_:.3f} right ({f_:.3f} false)" for b, (r_, f_) in zip((0.01, 0.02, 0.05), bd))
+
+
+def _cverify_trace(cfg, vis, rows, stm, Hs, E, K, WF, MB, src_ok):
+    """12 Dec kra104b COMPACT EVIDENCE TRACES (gap 2: a consolidated fact whose source sentence is evicted can no longer be vouched for).
+    Half the TAUGHT facts (by hash) have their source sentence EVICTED from the store. Four stores are compared with the same whitened
+    contrastive code: SOURCE STORED (as now) | EVICTED, nothing kept | EVICTED + BYTE TRACE (the canonical statement 'A r C.' kept as bytes,
+    re-encoded by each sleep's code) | EVICTED + LATENT TRACE (the statement's 128-d key kept at int8). Reported for the evicted facts:
+    verified first among the trunk's top 10, AUC of the true statement against WRONG answers and against FRESH-name statements, and over all
+    questions right answers at 1/2/5% wrong (support only); plus the bytes kept per fact (MDL cost) and how often a WRONG answer's support
+    beats every stored key's support for a fresh name (false acceptance through a trace)."""
+    M = 10; ix = {}
+    for k_, (ri, c) in enumerate((x[0], x[1]) for x in stm): ix[(ri, c)] = k_
+    ev_rows = [ri for ri, r in enumerate(rows) if r['grp'] == 'taught' and zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|ev')) % 2 == 0]
+    if len(ev_rows) < 20: print(f"  [COMPLETE THEN VERIFY, TRACES | visit {vis + 1}] {len(ev_rows)} evicted facts: skipped", flush=True); return
+    drop = torch.zeros(len(MB), dtype=torch.bool); sb = []
+    for ri in ev_rows:
+        e = rows[ri]['e']
+        for j, b in enumerate(MB):
+            if src_ok(b, e): drop[j] = True; sb.append(len(b))
+    with torch.no_grad():
+        Q = torch.cat([E(WF(Hs[i:i + 512])) for i in range(0, len(Hs), 512)])
+        Tq = Q[[ix[(ri, rows[ri]['e']['ans'])] for ri in ev_rows]]                           # the true statements' keys (the traces)
+        sc = Tq.abs().amax(1, keepdim=True).clamp(min=1e-6) / 127; Tl = F.normalize(torch.round(Tq / sc).clamp(-127, 127) * sc, dim=-1)
+    Kev = K[~drop]
+    stores = [('SOURCE STORED', K), ('EVICTED, NOTHING KEPT', Kev), ('EVICTED + BYTE TRACE', torch.cat([Kev, Tq])), ('EVICTED + LATENT TRACE int8', torch.cat([Kev, Tl]))]
+    tb = [len(_enc(f"{rows[ri]['e']['A']} {rows[ri]['e']['r']} {rows[ri]['e']['ans']}.")) for ri in ev_rows]
+    evs = set(ev_rows); parts = []
+    for nm, KK in stores:
+        with torch.no_grad(): sup = torch.cat([(Q[i:i + 2048] @ KK.t()).max(1).values for i in range(0, len(Q), 2048)]).numpy()
+        S = {}
+        for (ri, c), v in zip(((x[0], x[1]) for x in stm), sup): S.setdefault(ri, {})[c] = float(v)
+        vf, tru, wrg, frs, spk, rt, cal = [], [], [], [], [], [], []
+        for ri, r in enumerate(rows):
+            top = r['topx'][:M]; pick = max(top, key=lambda c: S[ri][c]); ok = bool(r['e']['ans'] and pick == r['e']['ans'])
+            spk.append(S[ri][pick]); rt.append(ok); cal.append(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|cv')) % 2 == 0)
+            if ri in evs: vf.append(ok); tru.append(S[ri][r['e']['ans']]); wrg += [S[ri][c] for c in top if c != r['e']['ans']]
+            if r['grp'] == 'fresh': frs += [S[ri][c] for c in top]
+        parts.append(f"{nm}: evicted facts verified first {np.mean(vf):.3f}, AUC true vs WRONG {_auc2(tru, wrg):.3f}, vs FRESH {_auc2(tru, frs):.3f} | all questions "
+                     + _belief_lines(spk, rt, cal))
+    print(f"  [COMPLETE THEN VERIFY, TRACES | visit {vis + 1}] kra104b (readout) {len(ev_rows)} TAUGHT facts with their source sentence EVICTED "
+          f"({int(drop.sum())} sentences, mean {np.mean(sb) if sb else float('nan'):.0f} bytes); trace kept per fact: BYTES mean {np.mean(tb):.0f} | "
+          f"LATENT 128 bytes (int8) || " + " || ".join(parts), flush=True)
+
+
+def _open_cands(model, A, r, sl, m):
+    """12 Dec kra104a the trunk's OWN candidate answers: its top m first bytes after 'It is on record that A r ', each continued greedily
+    to '.' (no list of names is given)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.realchain import _greedy_batch
+    pb = _enc(f"It is on record that {A} {r} "); X, _ = _ws_batch(model, [pb + b' '])
+    with torch.no_grad(): lg = _ws_run(model, X, sl)[0, len(pb) - 1].float()
+    fb = [int(i) for i in torch.topk(lg, m).indices if int(i) not in (10, 46, 32)]
+    outs = _greedy_batch(model, [pb + bytes([b]) for b in fb], sl, 30)
+    cs = []
+    for b, o in zip(fb, outs):
+        c = (bytes([b]).decode('latin-1') + o).strip().rstrip('.').strip()
+        if c and c not in cs: cs.append(c)
+    return cs
+
+
+def _cverify_open(model, cfg, vis, rows, E, K, WF):
+    """12 Dec kra104a COMPLETE, THEN VERIFY WITH THE TRUNK'S OWN CANDIDATES (gap 3: the readout so far picks among 20 names it is given).
+    For each question the trunk proposes up to inf_cverify_open answers (top first bytes, each continued greedily); each statement 'A r C.'
+    is looked up with the whitened contrastive code; the answer is the candidate with the most support. Reported per group: the trunk's
+    greedy answer right, the right answer among its own candidates (coverage), VERIFIED first, candidates that are names read in the
+    relation vs new strings; and right answers at 1/2/5% wrong over all questions (support only; fresh names: any answer is false)."""
+    m = int(getattr(cfg, 'inf_cverify_open', 10)); nmax = int(getattr(cfg, 'inf_cverify_open_n', 150)); t0 = time.time()
+    by = collections.defaultdict(list)
+    for ri, r in enumerate(rows): by[r['grp']].append(ri)
+    sel = [ri for g in ('taught', 'control, source stored', 'control, source removed', 'fresh') for ri in by[g][:nmax]]
+    known = {c for r in rows for c in r['cs']}
+    C, St = [], []
+    for ri in sel:
+        r = rows[ri]; cs = _open_cands(model, r['e']['A'], r['e']['r'], r['sl'], m); C.append(cs)
+        for c in cs: St.append((ri, c, _enc(f"{r['e']['A']} {r['e']['r']} {c}."), r['sl']))
+    if not St: print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] no candidates: skipped", flush=True); return
+    Hs = _states(model, [(b, s) for *_, b, s in St])
+    with torch.no_grad(): sup = torch.cat([(E(WF(Hs[i:i + 512])) @ K.t()).max(1).values for i in range(0, len(Hs), 512)]).numpy()
+    S = collections.defaultdict(dict)
+    for (ri, c, *_), v in zip(St, sup): S[ri][c] = float(v)
+    m_ = lambda xs: float(np.mean(xs)) if len(xs) else float('nan'); G = collections.defaultdict(lambda: collections.defaultdict(list)); spk, rt, cal = [], [], []
+    for ri, cs in zip(sel, C):
+        r = rows[ri]; ans = r['e']['ans']; g = r['grp']
+        if not cs: G[g]['first'].append(False); G[g]['cov'].append(False); G[g]['ver'].append(False); continue
+        pick = max(cs, key=lambda c: S[ri][c]); ok = bool(ans and pick == ans)
+        G[g]['first'].append(bool(ans and cs[0] == ans)); G[g]['cov'].append(bool(ans and ans in cs)); G[g]['ver'].append(ok)
+        G[g]['known'].append(m_([c in known for c in cs])); G[g]['n'].append(len(cs))
+        spk.append(S[ri][pick]); rt.append(ok); cal.append(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|cv')) % 2 == 0)
+    look = " || ".join(f"{g.upper()} (n {len(G[g]['ver'])}): trunk first {m_(G[g]['first']):.3f}, answer among its own candidates {m_(G[g]['cov']):.3f}, VERIFIED first "
+                       f"{m_(G[g]['ver']):.3f}, candidates {m_(G[g]['n']):.1f} ({m_(G[g]['known']):.2f} names read)" for g in ('taught', 'control, source stored', 'control, source removed', 'fresh') if G[g]['ver'])
+    print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] kra104a (readout) the trunk's OWN candidates (top {m} first bytes, each continued greedily; no list given), "
+          f"each statement looked up with the whitened contrastive code || {look} || all questions: {_belief_lines(spk, rt, cal) if len(spk) > 20 else 'too few'} || "
+          f"{time.time() - t0:.0f}s", flush=True)
