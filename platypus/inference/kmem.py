@@ -2158,11 +2158,23 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
               f"NO ANSWER {fr('N')}" + (f" | PROVENANCE ERROR (unread key on record) {pe:.2f}" if pe is not None else '')
               + (f" | FALSE MEMORY {fm:.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
     if int(getattr(cfg, 'inf_belief_gate', 0)):
-        try: _belief_gate(model, vis, W, rules, GS, S_slot)
+        try:
+            NR = []                                                            # kra113: NULL chains - subjects the system holds nothing about (no record,
+            if int(getattr(cfg, 'inf_belief_gate', 0)) >= 2:                   #   no belief; the evaluation's own subjects excluded), answered the same way
+                tst8 = {x['A'] for g in ('HELD BACK, never written', 'NEVER-READ families') for x in R.get(g, [])}
+                kn8 = set(REC) | {(A, r3) for (r3, A, C) in RW}
+                for r3 in rules:
+                    if r3 not in OP: continue
+                    for A in [a for a in NI if (a, r3) not in kn8 and a not in tst8][:300]:
+                        ed, eb = en(A, r3)
+                        if eb is None: continue
+                        e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin()); bb = BR.get((A, r3))
+                        if bb is not None and int(bb[i]) >= 0: NR.append((A, r3, DN[i], DN[int(bb[i])]))
+            _belief_gate(model, vis, W, rules, GS, S_slot, NR)
         except Exception as e_: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
 
 
-def _belief_gate(model, vis, W, rules, GS, S_slot):
+def _belief_gate(model, vis, W, rules, GS, S_slot, NR=()):
     """12 Dec kra108 THE MEMORY GATE ON THE SYSTEM ANSWER PATH (GPU kra103 v3-v4: PROBABLY answered 16-33% of NEVER-READ families and most WRONG
     written inferences, nearly all from the STORED latent traces). A PROBABLY answer (stored or on the fly) is kept only when BOTH premises of its
     chain, 'A r1 B.' and 'B r2 C.' (B the latent bridge behind the answer), are supported by the memory of what was read - this sleep's whitened
@@ -2184,19 +2196,35 @@ def _belief_gate(model, vis, W, rules, GS, S_slot):
             r1, r2 = rules[x['r3']]
             if k in ('S', 'F') and x['br']: need(x['A'], r1, x['br'], r2, a)
             if x['rec'] is not None and x['rbr'] and len(cal) < 600: need(x['A'], r1, x['rbr'], r2, x['rec']); cal.append((x['A'], r1, x['rbr'], r2, x['rec']))
+    nul = []
+    for (A, r3, C, B) in NR:
+        if r3 in rules: r1, r2 = rules[r3]; need(A, r1, B, r2, C); nul.append((A, r1, B, r2, C))
     sup = cv_support(model, items, vis)
     if sup is None: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] no memory code this sleep (complete-then-verify off or skipped)", flush=True); return
     S2 = lambda A, r1, B, r2, C: min(float(sup[idx[('p1', A, r1, B)]]), float(sup[idx[('p2', B, r2, C)]]))
     cs = [S2(*c) for c in cal]
     if len(cs) < 10: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] {len(cs)} recorded chains to set the cut: skipped", flush=True); return
-    tau = float(np.quantile(cs, 0.05))
-    print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] kra108: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; "
-          f"B its bridge) are supported by the memory of what was read; cut {tau:.3f} = 5% of {len(cs)} recorded chains (label-free; their median {np.median(cs):.3f})", flush=True)
-    for g, (rows, st, ok) in GS.items():
+    ns = [S2(*c) for c in nul]; tau_r = float(np.quantile(cs, 0.05)); tau_n = float(np.quantile(ns, 0.95)) if len(ns) >= 10 else None
+    tau = max(tau_r, tau_n) if tau_n is not None else tau_r
+    def gate(rows, st, ok, t_):
         gst, gok = [], []
         for x, (k, a), o in zip(rows, st, ok):
-            keep = k == 'R' or (k in ('S', 'F') and x['r3'] in rules and bool(x['br']) and S2(x['A'], rules[x['r3']][0], x['br'], rules[x['r3']][1], a) >= tau)
+            keep = k == 'R' or (k in ('S', 'F') and x['r3'] in rules and bool(x['br']) and S2(x['A'], rules[x['r3']][0], x['br'], rules[x['r3']][1], a) >= t_)
             gst.append(k if keep else 'N'); gok.append(o if keep else False)
+        return gst, gok
+    print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] kra108: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; "
+          f"B its bridge) are supported by the memory of what was read; cut {tau:.3f}: 5% of {len(cs)} recorded chains {tau_r:.3f} (label-free; their median {np.median(cs):.3f})"
+          + (f", {'RAISED to' if tau_n > tau_r else 'already above'} 95% of {len(ns)} NULL chains (subjects with no record or belief; {tau_n:.3f}) [kra113]" if tau_n is not None else ''), flush=True)
+    if tau_n is not None:                                                      # kra113: the cut's trade-off, every candidate label-free
+        sw = [('recorded 5%', tau_r), ('recorded 20%', float(np.quantile(cs, 0.2))), ('null 90%', float(np.quantile(ns, 0.9))), ('null 95%', tau_n), ('null 99%', float(np.quantile(ns, 0.99)))]
+        def cell(g, t_):
+            if g not in GS: return 'n/a'
+            gst, gok = gate(*GS[g], t_); return f"PROBABLY {np.mean([k in ('S', 'F') for k in gst]):.2f}, right given {np.mean(gok):.2f}"
+        print(f"  [SYSTEM ANSWER PATH, MEMORY GATE, CUTS | visit {vis + 1}] " + " || ".join(
+              f"{nm} ({t_:.3f}): NEVER-READ {cell('NEVER-READ families', t_)} | WRITTEN right {cell('WRITTEN, right', t_)} | HELD BACK {cell('HELD BACK, never written', t_)}"
+              for nm, t_ in sw), flush=True)
+    for g, (rows, st, ok) in GS.items():
+        gst, gok = gate(rows, st, ok, tau)
         pr = [k in ('S', 'F') for k in gst]; was = [k in ('S', 'F') for k, a in st]
         rw = lambda o_, m_: f" (right {np.mean([u for u, v in zip(o_, m_) if v]):.2f})" if any(m_) and g != 'NEVER-READ families' else ''
         print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}]   {g} n {len(rows)}: PROBABLY {np.mean(was):.2f}{rw(ok, was)} -> {np.mean(pr):.2f}{rw(gok, pr)} | "

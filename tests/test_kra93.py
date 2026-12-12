@@ -514,7 +514,7 @@ def test_kra108_gate_keeps_supported_chains(monkeypatch, capsys):
           'WRITTEN, right': (wr, [('S', x['pick']) for x in wr], [True, False, True, False])}
     K._belief_gate(m, 2, W, rules, GS, lambda d: 0)
     out = capsys.readouterr().out
-    assert 'cut 1.000 = 5% of 20 recorded chains' in out, out
+    assert 'cut 1.000: 5% of 20 recorded chains 1.000' in out, out
     ln = [l for l in out.split('\n') if 'WRITTEN, right n 4' in l][0]
     assert 'PROBABLY 1.00 (right 0.50) -> 0.25 (right 1.00)' in ln and 'NO ANSWER 0.75' in ln and 'right answers given 0.50 -> 0.25' in ln, ln
     ln = [l for l in out.split('\n') if 'READ (planted composites) n 20' in l][0]
@@ -560,3 +560,21 @@ def test_kra112_trunk_passes_by_caller(capsys):
         assert 'probe_loop' in ln and '(4, 3.0)' in ln and '(top)' in ln and '(1, 1.0)' in ln, ln
     finally:
         P._FT['on'], P._FT['t'], P._FT['wc'] = old
+
+
+def test_kra113_gate_null_cut(monkeypatch, capsys):
+    """kra113: with inf_belief_gate 2 the cut is also set above the support of NULL chains (subjects with nothing recorded), with a CUTS line"""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_kra89 import _world
+    import platypus.inference.kmem as K
+    from platypus.config import Config
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    par = W['parent']; m2 = _kra108_mem(monkeypatch, [f"{a} is a child of {b}." for a, b in par.items()], 2)
+    for k in ('_ra_written', '_rj_retr'): m2.__dict__[k] = m.__dict__[k]
+    c = Config(); c.inf_belief_answer = 1; c.inf_belief_gate = 2
+    K._belief_answer(m2, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, S_slot=lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'unavailable' not in out and 'NULL chains' in out, out
+    ln = [l for l in out.split('\n') if 'MEMORY GATE, CUTS | visit 3]' in l]
+    assert ln and 'null 95%' in ln[0] and 'recorded 20%' in ln[0] and 'NEVER-READ PROBABLY' in ln[0], out

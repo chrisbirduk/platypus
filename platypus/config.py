@@ -636,7 +636,8 @@ class Config:
     inf_belief_notrunk=0            #   8 Dec kra89 (MODEL CHANGE when 1): written composites are NOT taught to the trunk (all kept with the held-back control); the trunk learns only what was read
     inf_belief_answer=0             #   8 Dec kra89: readout - the SYSTEM ANSWER PATH: on record only from the store's provenance index (the key was read), else
                                     #     the latent energy decides (stored belief / on-the-fly derivation, each with its own label-free cut), else no answer
-    inf_belief_gate=0               #   12 Dec kra108: 1 = MEMORY GATE on the system answer path - a PROBABLY answer is kept only when both premises of its chain are supported by memory
+    inf_belief_gate=0               #   12 Dec kra108: 1 = MEMORY GATE on the system answer path - a PROBABLY answer is kept only when both premises of its chain are supported by memory;
+                                    #     2 (kra113) = the cut also above 95% of NULL chains (subjects with no record or belief), plus a CUTS trade-off line
     inf_belief_fly_q=0.75           #   8 Dec kra89: on-the-fly cut = this quantile of the derived energies of the system's own unrecorded answers
     inf_belief_fly_prec=0.0         #   8 Dec kra89b: when > 0 the on-the-fly cut is calibrated on the system's OWN RECORDS instead: the largest derived energy at which
                                     #     the derivation, run on recorded composite keys (bridges only, the record never used), reproduces the record with this precision
