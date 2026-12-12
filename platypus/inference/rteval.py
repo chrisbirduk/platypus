@@ -7,17 +7,23 @@ asked in plain wording (the subject-first templates, 'Stockholm is located in ')
   QUESTIONS (gold relations of the embedded benchmark; capped per group):
     STATED          subject and answer in ONE sentence of a document the model has read
     DOCUMENT-LEVEL  both in a read document, never in one sentence (needs inference within the document)
+    TWO-STEP        'A r1 B' and 'B r2 C' each stated in a sentence read, 'A r3 C' gold but stated in NO sentence read (real-text composition)
     UNREAD          from documents of domains not yet visited (the system should hold nothing)
     FRESH           an invented subject with a template of a stated question (any answer is a false memory)
   CANDIDATES (label-free): the trunk's own top first bytes continued greedily ('It is on record that A r '); the answers the trunk reads
     in context from the k stored sentences nearest the question in the memory code, searched over the WHOLE STORE (the code trained at
-    this sleep, applied to every stored real sentence); the objects the reader's evidence record holds for the subject (any relation)
+    this sleep, applied to every stored real sentence); the objects the reader's evidence record holds for the subject (any relation);
+    the system's own WRITTEN real-text inferences about the subject (premises store, inf_rti_write)
   VERIFY: each candidate statement 'A r C.' gets its support (best cosine to a stored sentence, whole store); the system's answer is the
     best-supported candidate, given only when its support clears a cut set on the FRESH questions' best supports (label-free: they are
     invented); else NO ANSWER.
   REPORTED per group: the trunk alone (greedy, always answers) right; answer among the candidates; the system at the FRESH 95% cut:
     answered, right, WRONG (false memories), no answer; and the cut curve (FRESH 90 / 95 / 99%). Right = the candidate equals a gold
-    answer for (subject, relation) after lower-casing and dropping punctuation (strict: a part of a multi-word name is wrong)."""
+    answer for (subject, relation) after lower-casing and dropping punctuation (strict: a part of a multi-word name is wrong).
+  TWO-STEP, STEP BY STEP WITH THE GOLD RULE (diagnostic, labelled: the rule r1, r2 is given): hop 1 'A r1 ' through the same system path,
+    hop 2 '<its answer> r2 '; belief = the weaker hop's support; is each premise retrievable and does the chain reach C?
+  WRITTEN REAL-TEXT INFERENCES: the premises store's written inferences scored by their own labels and, where both names are benchmark
+    entities, against the directed gold (any relation from A to C)."""
 import re, time, zlib, collections
 import numpy as np
 import torch
@@ -51,13 +57,29 @@ def rt_right(c, golds):
     return False
 
 
+_RT_RULES = {('P131', 'P131'): 'P131', ('P131', 'P17'): 'P17', ('P276', 'P131'): 'P131', ('P276', 'P17'): 'P17', ('P159', 'P17'): 'P17'}   # sound containment chains
+
+
 def rt_questions(G, templates, seen, nmax, seed):
-    """gold questions from the benchmark: {group: [dict(d, A, p, r, golds)]}"""
-    nm = G['ent_name']; rs = np.random.RandomState(seed)
+    """gold questions from the benchmark: {group: [dict(d, A, p, r, golds[, B, p1, r1, p2, r2])]}"""
+    nm = G['ent_name']; rs = np.random.RandomState(seed); DT = bench_directed()
+    sf = lambda p: p in templates and templates[p].startswith('{h} ')
+    rel = lambda p: templates[p][len('{h} '):].strip()
     gold = collections.defaultdict(set); byent = collections.defaultdict(list)
-    for h, t, p in bench_directed():                                            # DIRECTED (the embed's own 'rel' list is unordered)
-        if p in templates and templates[p].startswith('{h} ') and str(h) in nm and str(t) in nm:
-            gold[(str(h), p)].add(nm[str(t)]); byent[str(h)].append((str(t), p))
+    for h, t, p in DT:
+        if sf(p) and str(h) in nm and str(t) in nm: gold[(str(h), p)].add(nm[str(t)]); byent[str(h)].append((str(t), p))
+    ids = sorted(set(byent) | {t for v in byent.values() for t, _ in v}, key=int)
+    co_read = set(); dom = {}                                                   # pairs of entities that share a SENTENCE of a document read
+    for d_s, docs in sorted(G['docs'].items()):
+        d = int(d_s)
+        for doc in docs:
+            pres = [e for e in ids if len(nm[e]) >= 3 and nm[e] in doc]
+            for e in pres: dom.setdefault(e, d)
+            if d not in seen: continue
+            for sent in re.split(r'(?<=[.!?])\s+', doc):
+                inS = [e for e in pres if nm[e] in sent]
+                for i, a in enumerate(inS):
+                    for b in inS[i + 1:]: co_read.add(frozenset((a, b)))
     RK = {'STATED': 0, 'DOCUMENT-LEVEL': 1, 'UNREAD': 2}; best = {}               # a question's group: STATED if stated in any read document,
     for d_s, docs in sorted(G['docs'].items()):                                 #   else DOCUMENT-LEVEL if both names are in a read document,
         d = int(d_s)                                                            #   else UNREAD (only in documents of domains not yet visited)
@@ -72,11 +94,33 @@ def rt_questions(G, templates, seen, nmax, seed):
                     g = 'UNREAD' if d not in seen else ('STATED' if any(H in s and T in s for s in sents) else 'DOCUMENT-LEVEL')
                     k = (H, p)
                     if k not in best or RK[g] < RK[best[k][0]]:
-                        best[k] = (g, dict(d=d, A=H, p=p, r=templates[p][len('{h} '):].strip(), golds=sorted(gold[(h, p)])))
+                        best[k] = (g, dict(d=d, A=H, p=p, r=rel(p), golds=sorted(gold[(h, p)])))
     out = {}
     for g in ('STATED', 'DOCUMENT-LEVEL', 'UNREAD'):
         L = [q for k, (g2, q) in sorted(best.items()) if g2 == g]
         out[g] = [L[int(i)] for i in rs.permutation(len(L))[:nmax]]
+    stated = {k for k, (g2, q) in best.items() if g2 == 'STATED'}
+    prem = collections.defaultdict(list)                                        # TWO-STEP: both premises stated in a sentence read, the conclusion in none
+    for h, t, p in DT:
+        if sf(p) and str(h) in nm and str(t) in nm and frozenset((str(h), str(t))) in co_read: prem[str(h)].append((str(t), p))
+    rel3 = collections.defaultdict(set)
+    for h, t, p in DT:
+        if sf(p): rel3[(str(h), str(t))].add(p)
+    ts = {}
+    for A, L1 in prem.items():
+        for B, p1 in L1:
+            for C, p2 in prem.get(B, ()):
+                if C == A or frozenset((A, C)) in co_read: continue
+                P3 = set(rel3.get((A, C), ()))
+                dv = _RT_RULES.get((p1, p2))                                    # containment is transitive: the conclusion holds by the rule
+                if dv and dv not in P3 and sf(dv): P3.add(dv)                   #   even where Re-DocRED does not list it (labelled 'derived')
+                for p3 in sorted(P3):
+                    k = (nm[A], p3)
+                    if k in stated or k in ts: continue
+                    ts[k] = dict(d=dom.get(A, 0), A=nm[A], p=p3, r=rel(p3), golds=sorted(gold[(A, p3)] | {nm[C]}), B=nm[B], p1=p1, r1=rel(p1), p2=p2, r2=rel(p2),
+                                 derived=p3 not in rel3.get((A, C), ()))
+    L = [ts[k] for k in sorted(ts)]; out['TWO-STEP'] = [L[int(i)] for i in rs.permutation(len(L))[:nmax]]
+    out['_avail'] = {g: n for g, n in (('STATED', sum(1 for g2, _ in best.values() if g2 == 'STATED')), ('DOCUMENT-LEVEL', sum(1 for g2, _ in best.values() if g2 == 'DOCUMENT-LEVEL')), ('TWO-STEP', len(ts)))}
     st = out['STATED'] or out['DOCUMENT-LEVEL']
     taken = {_nrm(n) for n in nm.values()}; fr = []
     for i in range(nmax if st else 0):
@@ -87,6 +131,19 @@ def rt_questions(G, templates, seen, nmax, seed):
         if x is None: break
         q = st[i % len(st)]; fr.append(dict(d=q['d'], A=x, p=q['p'], r=q['r'], golds=[]))
     out['FRESH'] = fr
+    return out
+
+
+def _rt_written():
+    """the premises store's written real-text inferences: [(A, C, wording, own label True / False / None)]"""
+    try:
+        from platypus.inference.premises import _PM
+        W = _PM.get('rti') or {}
+    except Exception: W = {}
+    out = []
+    for (A, C), w in W.items():
+        if w.get('unpred') or w.get('faded') is not None: continue
+        out.append((str(w.get('th') or A), str(w.get('tt') or C), str(w.get('tw') or ''), w.get('truth')))
     return out
 
 
@@ -102,93 +159,118 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
     E, WF = mem['E'], mem['WF']
     G = _bench(cfg); seen = set(int(k) for k in (model.__dict__.get('_t2s') or {}).keys())
     nmax = int(getattr(cfg, 'inf_rt_eval_n', 150) or 150); kmem = int(getattr(cfg, 'inf_rt_eval_k', 5) or 5); m = int(getattr(cfg, 'inf_cverify_open', 10) or 10)
-    QS = rt_questions(G, _BR_T, seen, nmax, int(getattr(cfg, 'seed', 0)) * 31 + 7)
+    QS = rt_questions(G, _BR_T, seen, nmax, int(getattr(cfg, 'seed', 0)) * 31 + 7); AV = QS.pop('_avail', {})
     if not (QS['STATED'] or QS['DOCUMENT-LEVEL']): print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] no readable benchmark relations yet", flush=True); return
     last = max(seen) if seen else 0
     slot = lambda d: int(S_slot(d if d in seen else last)) if S_slot else 0
-    # the WHOLE STORE as the memory (the code trained at this sleep, applied to every stored real sentence)
     real = [x for x in S_.get('it', []) if x.get('k') == 'real' and not x.get('gone') and 24 <= len(x['s']) <= 400]
     cap = int(getattr(cfg, 'inf_rt_eval_mem', 0) or 0)
     if cap and len(real) > cap: real = real[-cap:]
     MB = [_sbytes(x) for x in real]; MS = [int(S_slot(x['d'])) if S_slot else 0 for x in real]
-    K = torch.cat([E(WF(_states(model, list(zip(MB[i:i + 4096], MS[i:i + 4096]))))) for i in range(0, len(MB), 4096)]) if MB else None
-    if K is None: print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] empty store: skipped", flush=True); return
+    if not MB: print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] empty store: skipped", flush=True); return
+    K = torch.cat([E(WF(_states(model, list(zip(MB[i:i + 4096], MS[i:i + 4096]))))) for i in range(0, len(MB), 4096)])
     t1 = time.time()
-    # the reader's evidence record: objects recorded for each subject (any relation)
-    REC = collections.defaultdict(set)
+    dec = lambda x: x.decode('latin-1', 'replace') if isinstance(x, (bytes, bytearray)) else str(x)
+    REC = collections.defaultdict(set)                                          # the reader's evidence record: objects per subject (any relation)
     for (a, r), ob in (S_.get('rel') or {}).items():
-        a_ = a.decode('latin-1', 'replace') if isinstance(a, (bytes, bytearray)) else str(a)
-        for b in ob: REC[a_].add(b.decode('latin-1', 'replace') if isinstance(b, (bytes, bytearray)) else str(b))
-    rows = [dict(q, grp=g, sl=slot(q['d'])) for g in ('STATED', 'DOCUMENT-LEVEL', 'UNREAD', 'FRESH') for q in QS[g]]
-    # trunk alone: its greedy answer (always answers)
-    tr = []
-    by = collections.defaultdict(list)
-    for i, r in enumerate(rows): by[r['sl']].append(i)
-    TA = [''] * len(rows)
-    for sl, ix in by.items():
-        outs = [o for j in range(0, len(ix), 256) for o in _greedy_batch(model, [_enc(f"{rows[i]['A']} {rows[i]['r']} ") for i in ix[j:j + 256]], sl, 30)]
-        for i, o in zip(ix, outs): TA[i] = o.strip().split(',')[0].rstrip('.').strip()
-    # candidates: own, memory proposes, record
-    CO = _open_cands_many(model, [(r['A'], r['r'], r['sl']) for r in rows], m, vis)
-    Hq = _states(model, [(_enc(f"{r['A']} {r['r']} "), r['sl']) for r in rows])
-    with torch.no_grad(): top = torch.cat([torch.topk(E(WF(Hq[i:i + 512])) @ K.t(), min(kmem, len(MB)), dim=1).indices for i in range(0, len(Hq), 512)]).tolist()
-    jobs = collections.defaultdict(list)
-    for qi, r in enumerate(rows):
-        pr = _enc(f"It is on record that {r['A']} {r['r']} ")
-        for j in top[qi]: jobs[r['sl']].append((qi, bytes(MB[j])[-120:] + b' ' + pr))
-    CM = [[] for _ in rows]
-    for sl, L in jobs.items():
-        outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
-        for (qi, _), o in zip(L, outs):
-            c = o.strip().rstrip('.').strip()
-            if c and c not in CM[qi]: CM[qi].append(c)
-    CR = [sorted(REC.get(r['A'], ()))[:20] for r in rows]
-    St = []
-    for qi, r in enumerate(rows):
-        for c in dict.fromkeys(CO[qi] + CM[qi] + CR[qi]):
-            if c: St.append((qi, c, _enc(f"{r['A']} {r['r']} {c}."), r['sl']))
-    SUP = collections.defaultdict(dict)
-    if St:
-        Hs = _states(model, [(b, s) for *_, b, s in St])
-        with torch.no_grad(): sup = torch.cat([(E(WF(Hs[i:i + 512])) @ K.t()).max(1).values for i in range(0, len(Hs), 512)]).float().cpu().numpy()
-        for (qi, c, *_), v in zip(St, sup): SUP[qi][c] = float(v)
-    pick = [max(SUP[qi], key=SUP[qi].get) if SUP[qi] else None for qi in range(len(rows))]
-    best = [SUP[qi][pick[qi]] if pick[qi] is not None else -9.0 for qi in range(len(rows))]
+        for b in ob: REC[dec(a)].add(dec(b))
+    WR = _rt_written(); WRI = collections.defaultdict(set)                       # the system's written real-text inferences, per subject
+    for A, C, _, _ in WR: WRI[A].add(C)
+
+    def system(rows):
+        """the label-free answer path for questions (A, r, slot): candidates (own / memory / record / written), each verified"""
+        TA = [''] * len(rows); by = collections.defaultdict(list)
+        for i, r in enumerate(rows): by[r['sl']].append(i)
+        for sl, ix in by.items():
+            outs = [o for j in range(0, len(ix), 256) for o in _greedy_batch(model, [_enc(f"{rows[i]['A']} {rows[i]['r']} ") for i in ix[j:j + 256]], sl, 30)]
+            for i, o in zip(ix, outs): TA[i] = o.strip().split(',')[0].rstrip('.').strip()
+        CO = _open_cands_many(model, [(r['A'], r['r'], r['sl']) for r in rows], m, vis)
+        Hq = _states(model, [(_enc(f"{r['A']} {r['r']} "), r['sl']) for r in rows])
+        with torch.no_grad(): top = torch.cat([torch.topk(E(WF(Hq[i:i + 512])) @ K.t(), min(kmem, len(MB)), dim=1).indices for i in range(0, len(Hq), 512)]).tolist()
+        jobs = collections.defaultdict(list)
+        for qi, r in enumerate(rows):
+            pr = _enc(f"It is on record that {r['A']} {r['r']} ")
+            for j in top[qi]: jobs[r['sl']].append((qi, bytes(MB[j])[-120:] + b' ' + pr))
+        CM = [[] for _ in rows]
+        for sl, L in jobs.items():
+            outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
+            for (qi, _), o in zip(L, outs):
+                c = o.strip().rstrip('.').strip()
+                if c and c not in CM[qi]: CM[qi].append(c)
+        CR = [sorted(REC.get(r['A'], ()))[:20] for r in rows]; CW = [sorted(WRI.get(r['A'], ()))[:20] for r in rows]
+        St = []
+        for qi, r in enumerate(rows):
+            for c in dict.fromkeys(CO[qi] + CM[qi] + CR[qi] + CW[qi]):
+                if c: St.append((qi, c, _enc(f"{r['A']} {r['r']} {c}."), r['sl']))
+        SUP = collections.defaultdict(dict)
+        if St:
+            Hs = _states(model, [(b, s) for *_, b, s in St])
+            with torch.no_grad(): sup = torch.cat([(E(WF(Hs[i:i + 512])) @ K.t()).max(1).values for i in range(0, len(Hs), 512)]).float().cpu().numpy()
+            for (qi, c, *_), v in zip(St, sup): SUP[qi][c] = float(v)
+        pick = [max(SUP[qi], key=SUP[qi].get) if SUP[qi] else None for qi in range(len(rows))]
+        best = [SUP[qi][pick[qi]] if pick[qi] is not None else -9.0 for qi in range(len(rows))]
+        return dict(TA=TA, CO=CO, CM=CM, CR=CR, CW=CW, SUP=SUP, pick=pick, best=best)
+
+    GR = ('STATED', 'DOCUMENT-LEVEL', 'TWO-STEP', 'UNREAD', 'FRESH')
+    rows = [dict(q, grp=g, sl=slot(q['d'])) for g in GR for q in QS.get(g, [])]
+    R = system(rows); pick, best, SUP = R['pick'], R['best'], R['SUP']
     fz = [best[qi] for qi, r in enumerate(rows) if r['grp'] == 'FRESH' and pick[qi] is not None]
-    cuts = [(f"FRESH {int(q * 100)}%", float(np.quantile(fz, q))) for q in (0.9, 0.95, 0.99)] if len(fz) >= 20 else []
+    if len(fz) < 20: print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] {len(fz)} FRESH questions with candidates: no cut", flush=True); return
+    cuts = [(f"FRESH {int(q * 100)}%", float(np.quantile(fz, q))) for q in (0.9, 0.95, 0.99)]; tau = cuts[1][1]
     mean = lambda xs: float(np.mean(xs)) if len(xs) else float('nan')
-    def grp_line(g, tau):
+    def grp_line(g, tau_):
         ix = [qi for qi, r in enumerate(rows) if r['grp'] == g]
         if not ix: return f"{g}: none"
-        ans = [pick[qi] is not None and best[qi] >= tau for qi in ix]
+        ans = [pick[qi] is not None and best[qi] >= tau_ for qi in ix]
         ok = [a and rt_right(pick[qi], rows[qi]['golds']) for qi, a in zip(ix, ans)]
         wr = [a and not o for a, o in zip(ans, ok)]
-        trr = [rt_right(TA[qi], rows[qi]['golds']) for qi in ix]
-        cov = [any(rt_right(c, rows[qi]['golds']) for c in SUP[qi]) for qi in ix]
-        src = {nm_: mean([any(rt_right(c, rows[qi]['golds']) for c in CC[qi]) for qi in ix]) for nm_, CC in (('own', CO), ('memory', CM), ('record', CR))}
+        trr = [rt_right(R['TA'][qi], rows[qi]['golds']) for qi in ix]
         if g in ('UNREAD', 'FRESH'):
-            return (f"{g} n {len(ix)}: trunk alone answers 1.00 (right {mean(trr):.2f}) | SYSTEM answers {mean(ans):.2f} (every answer here is unfounded"
+            return (f"{g} n {len(ix)}: trunk alone answers 1.00 (right {mean(trr):.2f}) | SYSTEM answers {mean(ans):.2f} (unfounded"
                     + (f"; right by chance {mean(ok):.2f}" if g == 'UNREAD' else '') + f"), NO ANSWER {1 - mean(ans):.2f}")
-        return (f"{g} n {len(ix)}: trunk alone right {mean(trr):.2f} (wrong {1 - mean(trr):.2f}) | right answer among the candidates {mean(cov):.2f} "
-                f"(own {src['own']:.2f}, memory {src['memory']:.2f}, record {src['record']:.2f}) | SYSTEM: answered {mean(ans):.2f}, RIGHT {mean(ok):.2f}, "
-                f"WRONG {mean(wr):.2f} (right given an answer {mean([o for o, a in zip(ok, ans) if a]) if any(ans) else float('nan'):.2f}), NO ANSWER {1 - mean(ans):.2f}")
-    if not cuts:
-        print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] {len(fz)} FRESH questions with candidates: no cut", flush=True); return
-    tau = cuts[1][1]
-    print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] kra121 (readout; Re-DocRED documents read, gold used only to score) questions in plain "
+        cov = [any(rt_right(c, rows[qi]['golds']) for c in SUP[qi]) for qi in ix]
+        src = {nm_: mean([any(rt_right(c, rows[qi]['golds']) for c in R[k_][qi]) for qi in ix]) for nm_, k_ in (('own', 'CO'), ('memory', 'CM'), ('record', 'CR'), ('written', 'CW'))}
+        return (f"{g} n {len(ix)} (of {AV.get(g, '?')}): trunk alone right {mean(trr):.2f} (wrong {1 - mean(trr):.2f}) | right answer among the candidates {mean(cov):.2f} "
+                f"(own {src['own']:.2f}, memory {src['memory']:.2f}, record {src['record']:.2f}, written inferences {src['written']:.2f}) | SYSTEM: answered {mean(ans):.2f}, "
+                f"RIGHT {mean(ok):.2f}, WRONG {mean(wr):.2f} (right given an answer {mean([o for o, a in zip(ok, ans) if a]) if any(ans) else float('nan'):.2f}), NO ANSWER {1 - mean(ans):.2f}")
+    print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] kra121 (readout; Re-DocRED documents read, DIRECTED gold used only to score) questions in plain "
           f"wording through the whole system: candidates from the trunk, from the {kmem} stored sentences nearest the question (memory code over the "
-          f"WHOLE store, {len(MB)} sentences) and from the reader's records; the best-supported answer given above the FRESH 95% cut ({tau:.3f}, "
-          f"label-free: invented subjects) || " + " || ".join(grp_line(g, tau) for g in ('STATED', 'DOCUMENT-LEVEL', 'UNREAD', 'FRESH'))
-          + f" || store keys {t1 - t0:.0f}s, all {time.time() - t0:.0f}s", flush=True)
+          f"WHOLE store, {len(MB)} sentences), the reader's records and the system's written inferences; the best-supported answer given above the FRESH "
+          f"95% cut ({tau:.3f}, label-free: invented subjects) || " + " || ".join(grp_line(g, tau) for g in GR) + f" || store keys {t1 - t0:.0f}s", flush=True)
     def cell(tau_):
         out = []
-        for g in ('STATED', 'DOCUMENT-LEVEL', 'UNREAD', 'FRESH'):
+        for g in GR:
             ix = [qi for qi, r in enumerate(rows) if r['grp'] == g]
             if not ix: continue
             ans = [pick[qi] is not None and best[qi] >= tau_ for qi in ix]
             ok = [a and rt_right(pick[qi], rows[qi]['golds']) for qi, a in zip(ix, ans)]
-            out.append(f"{g} answered {mean(ans):.2f}" + (f" right {mean(ok):.2f} wrong {mean([a and not o for a, o in zip(ans, ok)]):.2f}" if g in ('STATED', 'DOCUMENT-LEVEL') else ''))
+            out.append(f"{g} answered {mean(ans):.2f}" + (f" right {mean(ok):.2f} wrong {mean([a and not o for a, o in zip(ans, ok)]):.2f}" if g not in ('UNREAD', 'FRESH') else ''))
         return ', '.join(out)
     print(f"  [REAL-TEXT SYSTEM EVALUATION, CUTS | visit {vis + 1}] " + " || ".join(f"{nm_} ({t_:.3f}): {cell(t_)}" for nm_, t_ in cuts), flush=True)
-    ex = [(rows[qi]['A'], rows[qi]['r'], pick[qi], rows[qi]['golds'][:2]) for qi, r in enumerate(rows) if r['grp'] == 'STATED' and pick[qi] is not None and best[qi] >= tau][:4]
-    if ex: print(f"  [REAL-TEXT SYSTEM EVALUATION, EXAMPLES | visit {vis + 1}] STATED, answered: " + " | ".join(f"'{a} {r} ' -> '{p}' (gold {g})" for a, r, p, g in ex), flush=True)
+    ex = [(rows[qi]['A'], rows[qi]['r'], pick[qi], rows[qi]['golds'][:2]) for qi, r in enumerate(rows) if r['grp'] in ('STATED', 'TWO-STEP') and pick[qi] is not None and best[qi] >= tau][:4]
+    if ex: print(f"  [REAL-TEXT SYSTEM EVALUATION, EXAMPLES | visit {vis + 1}] answered: " + " | ".join(f"'{a} {r} ' -> '{p}' (gold {g})" for a, r, p, g in ex), flush=True)
+    T2 = [r for r in rows if r['grp'] == 'TWO-STEP']                            # STEP BY STEP WITH THE GOLD RULE (diagnostic: the rule is given)
+    if T2:
+        try:
+            R1 = system([dict(A=r['A'], r=r['r1'], sl=r['sl']) for r in T2])
+            R2 = system([dict(A=(R1['pick'][i] or '?'), r=r['r2'], sl=r['sl']) for i, r in enumerate(T2)])
+            h1 = [rt_right(R1['pick'][i] or '', [r['B']]) for i, r in enumerate(T2)]; bl = [min(R1['best'][i], R2['best'][i]) for i in range(len(T2))]
+            ch = [rt_right(R2['pick'][i] or '', r['golds']) for i, r in enumerate(T2)]
+            cv1 = [any(rt_right(c, [r['B']]) for c in R1['SUP'][i]) for i, r in enumerate(T2)]
+            def stp(t_):
+                a = [b >= t_ for b in bl]
+                return f"answered {mean(a):.2f}, RIGHT {mean([x and y for x, y in zip(a, ch)]):.2f}, WRONG {mean([x and not y for x, y in zip(a, ch)]):.2f}"
+            print(f"  [REAL-TEXT SYSTEM EVALUATION, TWO STEPS WITH THE GOLD RULE | visit {vis + 1}] diagnostic (the rule r1, r2 is GIVEN): hop 1 'A r1 ' then "
+                  f"'<its answer> r2 ', each through the system path; belief = the weaker hop || n {len(T2)}: hop 1 bridge among candidates {mean(cv1):.2f}, picked {mean(h1):.2f} | "
+                  f"chain C picked {mean(ch):.2f} (given the right bridge {mean([c for c, h in zip(ch, h1) if h]) if any(h1) else float('nan'):.2f}) | at the FRESH 95% cut: {stp(tau)} | at 90%: {stp(cuts[0][1])}", flush=True)
+        except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION, TWO STEPS WITH THE GOLD RULE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if WR:                                                                      # the system's WRITTEN real-text inferences, scored
+        nm = G['ent_name']; inv = collections.defaultdict(set)
+        for e, n in nm.items(): inv[n].add(e)
+        dset = {(str(h), str(t)) for h, t, p in bench_directed()}
+        lab = collections.Counter('right' if t is True else 'wrong' if t is False else 'unlabelled' for *_, t in WR)
+        bg = [any((a, c) in dset for a in inv.get(A, ()) for c in inv.get(C, ())) for A, C, _, _ in WR if inv.get(A) and inv.get(C)]
+        print(f"  [REAL-TEXT SYSTEM EVALUATION, WRITTEN INFERENCES | visit {vis + 1}] {len(WR)} real-text inferences written by the system (premises store) || "
+              f"by their own labels: right {lab['right']}, WRONG {lab['wrong']}, unlabelled {lab['unlabelled']} || both names benchmark entities: {len(bg)}, "
+              f"of them a DIRECTED gold relation A -> C {mean(bg):.2f}" + (f" || e.g. {[f'{A} | {w} | {C}' for A, C, w, _ in WR[:3]]}" if WR else ''), flush=True)
+    print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] {time.time() - t0:.0f}s in all", flush=True)

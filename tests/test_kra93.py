@@ -827,10 +827,25 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     out = capsys.readouterr().out
     ln = [l for l in out.split('\n') if 'REAL-TEXT SYSTEM EVALUATION | visit 3] kra121' in l]
     assert ln and 'unavailable' not in out, out
-    s = ln[0].split('STATED n 40: ')[1].split(' || ')[0]
+    s = ln[0].split('STATED n 40 (of ')[1].split(' || ')[0]
     assert 'right answer among the candidates 0.50' in s and 'RIGHT 0.50' in s, s
     assert float(s.split('WRONG ')[1][:4]) <= 0.10, s
     assert 'FRESH n 40' in ln[0] and 'REAL-TEXT SYSTEM EVALUATION, CUTS | visit 3]' in out, out
+    assert 'unavailable' not in out and 'in all' in out, out
+
+
+def test_kra121_two_step_questions():
+    """kra121: two-step real-text questions - both premises stated in a sentence read, the conclusion in none; containment chains derived"""
+    import platypus.inference.probes as P
+    from platypus.inference.rteval import rt_questions
+    from platypus.inference.distill import _BR_T
+    from platypus.config import Config
+    c = Config(); c.inf_bench = 'embedded'; G = P._bench(c)
+    Q = rt_questions(G, _BR_T, {0, 1, 2, 3, 4}, 500, 7)
+    T = Q['TWO-STEP']; assert len(T) >= 40 and any(q.get('derived') for q in T)
+    st = {(q['A'], q['p']) for q in Q['STATED']}
+    assert all((q['A'], q['p']) not in st and q['golds'] and q['B'] and q['r1'] and q['r2'] for q in T)
+    assert any(q['A'] == 'Corpus Christi' and q['B'] == 'Texas' and 'USA' in q['golds'] for q in T)
 
 
 def test_kra121_directed_gold():
