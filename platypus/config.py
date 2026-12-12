@@ -608,6 +608,7 @@ class Config:
     inf_cverify_jepa_loss='cos'     #       11 Dec kra103d: 'ln' = I-JEPA's loss (layer-normed target, smooth L1, prediction not normalised) with lookup centred
                                     #         on the store's mean key; 'cos' = distance of normalised vectors (kra103/103c: collapsed to one shared direction)
     inf_cverify_dump=''             #       11 Dec kra103e: a path prefix - the readout's states, pairs and questions saved each visit (<prefix>_v<N>.pt)
+    inf_cverify_dump_bytes=0        #       12 Dec kra111: 1 = also save per-byte last-block states and surprisal of the store and the statements (hierarchy tests)
     inf_cverify_white=0             #       11 Dec kra103f: 1 = both memory codes trained on the trunk's states WHITENED on the store's mean and covariance
                                     #         (offline s6 v3: contrastive 1% cap .24 -> .40; JEPA stops collapsing - .33-.35 with no negatives)
     inf_cverify_trace=0             #       12 Dec kra104b: 1 = COMPACT EVIDENCE TRACES readout (half the taught facts' sources evicted; byte / int8 latent traces)

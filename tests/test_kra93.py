@@ -452,3 +452,30 @@ def test_kra109_updates(monkeypatch, capsys):
     LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
     out = capsys.readouterr().out
     assert 'UPDATES | visit 2] kra109' in out and 'RECENCY RULE' in out and 'unavailable' not in out, out
+
+
+def test_kra111_dump_bytes(monkeypatch, capsys, tmp_path):
+    """kra103e: the readout's states and questions are saved for offline comparison"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_dump = str(tmp_path / 'cv'); c.inf_cverify_dump_bytes = 1
+    monkeypatch.setattr(LM, '_ws_bytes_sl', lambda model, bs, sls: [(torch.zeros(max(1, len(b) - 1), 8).half(), torch.zeros(max(1, len(b) - 1))) for b in bs])
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    d = torch.load(str(tmp_path / 'cv_v2.pt'), weights_only=False)
+    assert d['Hs'].shape[0] == len(d['stm']) and len(d['rows']) > 40 and 'fresh' in {r['grp'] for r in d['rows']}, d.keys()
+    d2 = torch.load(str(tmp_path / 'cv_v2_bytes.pt'), weights_only=False)
+    assert len(d2['mem_h']) == len(d2['mem']) and len(d2['stm_h']) == len(d2['stm_b']) > 0, d2.keys()
+

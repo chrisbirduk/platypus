@@ -54,6 +54,35 @@ def _ws_states(model, bs, sl):
     return torch.stack(out).cpu()
 
 
+def _ws_bytes(model, bs, sl):
+    """12 Dec kra111 (hierarchy tests): the last block's state at EVERY byte of each byte string (float16) and the trunk's surprisal of each
+    byte (bits, -log2 p of the byte given the bytes before it; the first byte nan) - for offline unit / phrase / sentence JEPA experiments"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    cap = {}; h9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', (o_[0] if isinstance(o_, tuple) else o_).detach()))
+    out = [None] * len(bs); order = sorted(range(len(bs)), key=lambda i: len(bs[i])); B_ = max(1, int(WS_BS))
+    try:
+        for i0 in range(0, len(order), B_):
+            ix = order[i0:i0 + B_]; ch = [bs[i] for i in ix]; X, _ = _ws_batch(model, ch)
+            with torch.no_grad(): lg = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+            h = cap['h'].float()
+            for j, (i, b) in enumerate(zip(ix, ch)):
+                n = max(1, min(len(b) - 1, h.shape[1]))
+                sp = [float('nan')] + [float(-lg[j, t, b[t + 1]] / np.log(2)) for t in range(n - 1)] if n > 1 else [float('nan')]
+                out[i] = (h[j, :n].half().cpu(), torch.tensor(sp, dtype=torch.float32))
+    finally: h9.remove()
+    return out
+
+
+def _ws_bytes_sl(model, bs, sls):
+    """_ws_bytes grouped by slot, in the given order"""
+    by = collections.defaultdict(list)
+    for i, sl in enumerate(sls): by[int(sl)].append(i)
+    out = [None] * len(bs)
+    for sl, ix in by.items():
+        for i, r in zip(ix, _ws_bytes(model, [bs[i] for i in ix], sl)): out[i] = r
+    return out
+
+
 def _states(model, items):
     """items: (bytes, slot) -> normalised states, grouped by slot, in the given order"""
     by = collections.defaultdict(list)
@@ -392,6 +421,10 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                         rows=[dict(grp=r['grp'], ans=r['e']['ans'], topx=r['topx'], sc=r['sc'], mg=r['mg'], cs=r['cs'],
                                    h=bool(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|cv')) % 2 == 0)) for r in rows]), f"{dp}_v{vis + 1}.pt")
         print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] states saved to {dp}_v{vis + 1}.pt", flush=True)
+        if int(getattr(cfg, 'inf_cverify_dump_bytes', 0)):                     # kra111: per-byte states and surprisal for hierarchy tests
+            torch.save(dict(mem=[(b, sl_) for b, sl_ in zip(MB, MS)], mem_h=_ws_bytes_sl(model, MB, MS), stm_b=[(x[2], x[3]) for x in stm],
+                            stm_h=_ws_bytes_sl(model, [x[2] for x in stm], [x[3] for x in stm])), f"{dp}_v{vis + 1}_bytes.pt")
+            print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] per-byte states saved to {dp}_v{vis + 1}_bytes.pt", flush=True)
     codes = [('', SUP)] + [(tg, SJ) for (_, _, tg), SJ in zip(JA, SUPJ)]  # kra103: the contrastive code, then the JEPA code
     for tag, SUPX in codes:
         for M in Ms:                                                                # kra103: each candidate count reported (one lookup pass)
