@@ -538,6 +538,25 @@ def _nm_readout(model, cfg, S_, S_slot, tag, n):
         if ws & sb and not ws & ans: ms.append((s, int(S_slot(x['d']))))
     def cost(L):
         b0 = b1 = nb = nf = 0.0
+        if int(getattr(cfg, 'inf_lean2', 0)) >= 2 and L:                        # 12 Dec kra118 SPEED: the texts of one slot in batches of 64 (one trunk pass per text
+            by9 = {}                                                           #   and memory state before: the probe's top one-sequence call site); bits per text from
+            for txt, sl in L: by9.setdefault(int(sl), []).append(txt)          #   its own row (right padding cannot reach earlier bytes); fires summed over the batch
+            for sl, T9 in by9.items():
+                for i9 in range(0, len(T9), 64):
+                    ch9 = T9[i9:i9 + 64]
+                    for on in (False, True):
+                        X, _ = _ws_batch(model, ch9); _NM['force'] = on; _NM['stats'] = [0, 0]
+                        try:
+                            with torch.no_grad(): lg = _ws_run(model, X, sl)
+                        finally: _NM['force'] = None
+                        for r9, txt in enumerate(ch9):
+                            T = min(len(txt) - 1, lg.shape[1], X.shape[1] - 1)
+                            if T <= 0: continue
+                            x9 = float(F.cross_entropy(lg[r9, :T].float(), X[r9, 1:T + 1], reduction='sum')) / np.log(2)
+                            if on: b1 += x9
+                            else: b0 += x9; nb += T
+                        if on: nf += _NM['stats'][0]
+            return f"fires {1000 * nf / max(1, nb):.1f} per 1000 bytes, BPC {(b1 - b0) / max(1, nb):+.4f} ({len(L)} texts, batched)"
         for txt, sl in L:
             x0, T, _ = bits(txt, sl, False); x1, _, f1 = bits(txt, sl, True); b0 += x0; b1 += x1; nb += T; nf += f1
         return f"fires {1000 * nf / max(1, nb):.1f} per 1000 bytes, BPC {(b1 - b0) / max(1, nb):+.4f} ({len(L)} texts)"

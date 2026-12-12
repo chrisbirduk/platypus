@@ -1639,7 +1639,8 @@ def kmi_readout(model, cfg, S_slot, ents, held, vis):
         print(f"  [INTEGRATED KEYED MEMORY | visit {vis + 1}] not yet trained", flush=True); return
     RTI_R = 'is connected to'; rs = np.random.RandomState(int(cfg.seed) + 5353 + vis); pool = sorted({e['ans'] for e in fs + hf})
     def score(L, form, cap=60, greedy=True):
-        L = L[:cap]; on, off, oon, ooff, gop = [], [], [], [], []
+        greedy = greedy and not int(getattr(cfg, 'inf_lean2', 0)) >= 2          # 12 Dec kra118 SPEED: lean 2 drops the byte-by-byte greedy part (one trunk pass per byte per
+        L = L[:cap]; on, off, oon, ooff, gop = [], [], [], [], []               #   question, memory off and on: the top one-sequence call site in the probe); ranks kept
         for e in L:
             pr = form(e); pb = pr.encode('latin-1', 'replace'); alts = [x for x in pool if x not in (e['ans'], e['A'])]
             if len(alts) < 9: continue
