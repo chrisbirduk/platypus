@@ -697,6 +697,10 @@ def test_kra118_memory_proposes(monkeypatch, capsys):
     out = capsys.readouterr().out
     ln = [l for l in out.split('\n') if 'MEMORY PROPOSES | visit 2] kra118' in l]
     assert ln and 'UNION' in ln[0] and 'unavailable' not in out, out
+    c.inf_cverify_qtrain = 1                                                   # kra119: question -> source training, runs and reports
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'MEMORY PROPOSES | visit 2] kra118' in out and 'unavailable' not in out, out
 
 
 def test_kra119_verified_writes(monkeypatch):
@@ -715,3 +719,21 @@ def test_kra119_verified_writes(monkeypatch):
     assert not V(unread)                                 # 'L31 is a child of M15' never stored: blocked
     assert not V(moved)                                  # L22's parent superseded by a later record: blocked
     assert not V(wrong)                                  # wrong bridge (not read): blocked
+
+
+def test_kra119_open_cands_batched_equal():
+    """kra119: batched open candidates give the same candidates as one question at a time (causal model, right padding)"""
+    import torch, types
+    import platypus.inference.latmem as LM
+    class TinyLM(torch.nn.Module):
+        def __init__(s):
+            super().__init__(); torch.manual_seed(3); s.e = torch.nn.Embedding(257, 16); s.o = torch.nn.Linear(16, 256); s.embed = s.e
+            s.cfg = types.SimpleNamespace(seq_len=96); s.blocks = []
+        def forward(s, X, sl):
+            h = torch.cumsum(s.e(X.clamp(max=256)), 1) / torch.arange(1, X.shape[1] + 1)[None, :, None]   # causal running mean
+            return s.o(torch.tanh(h))
+    m = TinyLM(); m.eval()
+    items = [(f"Nam{i}", 'knows', 0) for i in range(5)] + [("Ola", 'works with', 1)]
+    one = [LM._open_cands(m, A, r, sl, 4) for A, r, sl in items]
+    many = LM._open_cands_many(m, items, 4, vis=0)
+    assert one == many, (one, many)

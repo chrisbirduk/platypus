@@ -338,21 +338,24 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         if len(oth) < nn_: return None
         return ([e['ans']] if e['ans'] else []) + [oth[int(i)] for i in rr.choice(len(oth), nn_, replace=False)]
     # ---- training: damaged copies -> sentence; taught statements (never probe / control) -> source, wrong answer as hard negative
-    skip = {id(e) for e in T + C}; pairs = []
+    skip = {id(e) for e in T + C}; pairs = []; pq = []
     for e in facts(ents):
         if id(e) in skip: continue
         cs = cands(e, 2)
         if cs is None: continue
         for j, b in enumerate(MB):
-            if src_ok(b, e): pairs.append((_enc(f"{e['A']} {e['r']} {e['ans']}."), _enc(f"{e['A']} {e['r']} {cs[1]}."), int(S_slot(e['d'])), j)); break
+            if src_ok(b, e): pairs.append((_enc(f"{e['A']} {e['r']} {e['ans']}."), _enc(f"{e['A']} {e['r']} {cs[1]}."), int(S_slot(e['d'])), j)); pq.append(_enc(f"{e['A']} {e['r']} ")); break
         if len(pairs) >= 2000: break
     dmg = rs.sample(range(len(MB)), min(3000, len(MB))); Hd = _states(model, [(_corrupt(MB[j], seed + j), MS[j]) for j in dmg])
     Hp = _states(model, [(a, s) for a, _, s, _ in pairs]) if pairs else None; Hn = _states(model, [(b, s) for _, b, s, _ in pairs]) if pairs else None
+    QT = int(getattr(cfg, 'inf_cverify_qtrain', 0)) and bool(pairs)          # 12 Dec kra119 QUERY TRAINING: the QUESTION ('A r ', no answer) -> its source sentence
+    Hq = _states(model, [(q, s) for q, (_, _, s, _) in zip(pq, pairs)]) if QT else None   #   (kra118 G4: memory queried with the question retrieved the source 0.37)
     Hm0, Hd0, Hp0, Hn0 = Hm, Hd, Hp, Hn; WF = lambda H: H                     # kra103f: WHITEN the trunk's states on the store's mean and
     if int(getattr(cfg, 'inf_cverify_white', 0)):                               #   covariance before any code is trained (the states use ~3 of
         mu_ = Hm.mean(0); C_ = torch.cov((Hm - mu_).T) + 1e-4 * torch.eye(Hm.shape[1]); ev_, U_ = torch.linalg.eigh(C_)   # their dimensions;
         W_ = U_ @ torch.diag(ev_.clamp(min=1e-6) ** -0.5) @ U_.T; WF = lambda H: (H - mu_) @ W_                         # offline s6 v3: 1% cap
         Hm, Hd = WF(Hm), WF(Hd); Hp = WF(Hp) if Hp is not None else None; Hn = WF(Hn) if Hn is not None else None     # .24 -> .40)
+        Hq = WF(Hq) if Hq is not None else None
     D = Hm.shape[1]; enc = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); opt = torch.optim.Adam(enc.parameters(), lr=1e-3)
     pk = torch.tensor([j for *_, j in pairs]) if pairs else None; dk = torch.tensor(dmg); E = lambda H: F.normalize(enc(H), dim=-1)
     for _ in range(int(getattr(cfg, 'inf_cverify_steps', 1500))):
@@ -361,6 +364,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
             i = torch.randint(0, len(pairs), (min(256, len(pairs)),)); kq = E(Hm[pk[i]]); qp = E(Hp[i]); qn = E(Hn[i])
             loss = loss + F.cross_entropy(qp @ kq.t() / 0.1, torch.arange(len(i))) \
                         + F.cross_entropy(torch.stack([(qp * kq).sum(-1), (qn * kq).sum(-1)], 1) / 0.1, torch.zeros(len(i), dtype=torch.long))
+            if Hq is not None: loss = loss + F.cross_entropy(E(Hq[i]) @ kq.t() / 0.1, torch.arange(len(i)))   # kra119: question -> source
         opt.zero_grad(); loss.backward(); opt.step()
     enc.eval()
     with torch.no_grad(): K = E(Hm)
@@ -621,6 +625,37 @@ def _open_cands(model, A, r, sl, m):
     return cs
 
 
+def _open_cands_many(model, items, m, vis=None):
+    """12 Dec kra119 SPEED: _open_cands for many questions at once - first bytes from one pass per chunk of 256 prompts, then every
+    (question, first byte) continued greedily together (kra118 G4: one question at a time made 33,280 trunk passes, 216 s, in one sleep).
+    items: (A, r, slot). Results are cached for the sleep (both open-question readouts ask the same questions)."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.realchain import _greedy_batch
+    C9 = model.__dict__.setdefault('_ocache', {})
+    if C9.get('vis') != vis: C9.clear(); C9['vis'] = vis
+    out = [None] * len(items); by = collections.defaultdict(list)
+    for i, (A, r, sl) in enumerate(items):
+        k = (A, r, int(sl), m)
+        if k in C9: out[i] = C9[k]
+        else: by[int(sl)].append(i)
+    for sl, ix in by.items():
+        pbs = {i: _enc(f"It is on record that {items[i][0]} {items[i][1]} ") for i in ix}; jobs = []
+        for c0 in range(0, len(ix), 256):
+            ch = ix[c0:c0 + 256]; X, _ = _ws_batch(model, [pbs[i] + b' ' for i in ch])
+            with torch.no_grad(): lg = _ws_run(model, X, sl).float()
+            for r_, i in enumerate(ch):
+                p = min(len(pbs[i]) - 1, lg.shape[1] - 1)
+                for b in [int(t) for t in torch.topk(lg[r_, p], m).indices if int(t) not in (10, 46, 32)]: jobs.append((i, b))
+        outs = [o for c0 in range(0, len(jobs), 256) for o in _greedy_batch(model, [pbs[i] + bytes([b]) for i, b in jobs[c0:c0 + 256]], sl, 30)]
+        res = collections.defaultdict(list)
+        for (i, b), o in zip(jobs, outs):
+            c = (bytes([b]).decode('latin-1') + o).strip().rstrip('.').strip()
+            if c and c not in res[i]: res[i].append(c)
+        for i in ix:
+            out[i] = res[i]; C9[(items[i][0], items[i][1], int(items[i][2]), m)] = res[i]
+    return out
+
+
 def _cverify_open(model, cfg, vis, rows, E, K, WF):
     """12 Dec kra104a COMPLETE, THEN VERIFY WITH THE TRUNK'S OWN CANDIDATES (gap 3: the readout so far picks among 20 names it is given).
     For each question the trunk proposes up to inf_cverify_open answers (top first bytes, each continued greedily); each statement 'A r C.'
@@ -633,8 +668,10 @@ def _cverify_open(model, cfg, vis, rows, E, K, WF):
     sel = [ri for g in ('taught', 'control, source stored', 'control, source removed', 'fresh') for ri in by[g][:nmax]]
     known = {c for r in rows for c in r['cs']}
     C, St = [], []
-    for ri in sel:
-        r = rows[ri]; cs = _open_cands(model, r['e']['A'], r['e']['r'], r['sl'], m); C.append(cs)
+    CL = _open_cands_many(model, [(rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl']) for ri in sel], m, vis) if int(getattr(cfg, 'inf_lean2', 0)) >= 3 \
+        else [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]   # kra119: batched (lean 3)
+    for ri, cs in zip(sel, CL):
+        r = rows[ri]; C.append(cs)
         for c in cs: St.append((ri, c, _enc(f"{r['e']['A']} {r['e']['r']} {c}."), r['sl']))
     if not St: print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] no candidates: skipped", flush=True); return
     Hs = _states(model, [(b, s) for *_, b, s in St])
@@ -908,7 +945,8 @@ def _cverify_rag(model, cfg, vis, rows, E, K, WF, MB):
         for (qi, _), o in zip(L, outs):
             c = o.strip().rstrip('.').strip()
             if c and c not in CM[qi]: CM[qi].append(c)
-    CO = [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]
+    CO = _open_cands_many(model, [(rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl']) for ri in sel], m, vis) if int(getattr(cfg, 'inf_lean2', 0)) >= 3 \
+        else [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]   # kra119: batched, shared with the OPEN readout
     St = []
     for qi, ri in enumerate(sel):
         r = rows[ri]

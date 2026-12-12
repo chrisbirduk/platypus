@@ -622,6 +622,7 @@ class Config:
     inf_rule_steps_write_verify=0   #   12 Dec kra119 MODEL CHANGE: a new step write needs both premises supported by this sleep's memory code and not superseded
     inf_rule_steps_retract_contra=0 #   12 Dec kra117 MODEL CHANGE: an earlier step-by-step write is retracted only when its re-derivation gives a DIFFERENT gated answer (not when it abstains)
     inf_cverify_mdl=0               #   12 Dec kra117: readout - the store's DESCRIPTION LENGTH given the trunk and the memory check with redundant (predicted) sentences pruned
+    inf_cverify_qtrain=0            #   12 Dec kra119: the memory code also trained to match the QUESTION ('A r ', no answer) to its source sentence (retrieval for open questions)
     inf_cverify_rag=0               #   12 Dec kra118: readout - k stored sentences nearest each question; the trunk reads candidate answers from them in context; verified
     inf_lean2=0                     #   12 Dec kra115 SPEED (readouts only): 1 = one name-memory readout per state (the configured value mode; no gate variant),
                                     #     one complete-then-verify candidate count (the larger)
