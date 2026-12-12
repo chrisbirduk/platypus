@@ -466,6 +466,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
+    model.__dict__['_cvmem'] = dict(E=E, K=K, WF=WF, vis=vis)                 # kra108: this sleep's memory code, for the system answer path's gate
     if int(getattr(cfg, 'inf_cverify_update', 0)):                              # kra109: facts that CHANGE - does memory follow the newer one?
         try: _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, int(getattr(cfg, 'inf_cverify_update', 0)))
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -788,3 +789,12 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
           f"pick by support new {m_(U['sup new']):.3f} / OLD {m_(U['sup old']):.3f} | RECENCY RULE new {m_(U['rec new']):.3f} / OLD {m_(U['rec old']):.3f} / "
           f"no answer {m_(U['rec none']):.3f} | conflict seen {m_(U['conflict']):.3f} || NOT UPDATED (n {len(keep)}): recency rule right {m_(N['rec right']):.3f}, "
           f"pick by support right {m_(N['sup right']):.3f}, false conflict {m_(N['false conflict']):.3f} (threshold {tau:.3f})", flush=True)
+
+
+def cv_support(model, items, vis=None):
+    """12 Dec kra108: support of each statement (bytes, slot) in THIS sleep's whitened contrastive memory (best cosine to a stored sentence);
+    None when the complete-then-verify readout has not built one this sleep"""
+    m = model.__dict__.get('_cvmem')
+    if not m or (vis is not None and m.get('vis') != vis) or not items: return None
+    H = _states(model, items)
+    with torch.no_grad(): return torch.cat([(m['E'](m['WF'](H[i:i + 512])) @ m['K'].t()).max(1).values for i in range(0, len(H), 512)]).float().cpu().numpy()

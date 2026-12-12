@@ -479,3 +479,65 @@ def test_kra111_dump_bytes(monkeypatch, capsys, tmp_path):
     d2 = torch.load(str(tmp_path / 'cv_v2_bytes.pt'), weights_only=False)
     assert len(d2['mem_h']) == len(d2['mem']) and len(d2['stm_h']) == len(d2['stm_b']) > 0, d2.keys()
 
+
+
+def _kra108_mem(monkeypatch, stored, vis):
+    """a memory where every statement is a one-hot state: support 1.0 when stored, 0.0 otherwise (exact)"""
+    import torch, platypus.inference.latmem as L
+    ix = {}
+    def st(model, items):
+        out = torch.zeros(len(items), 512)
+        for k, (b, s) in enumerate(items): out[k, ix.setdefault(bytes(b), len(ix))] = 1.0
+        return out
+    monkeypatch.setattr(L, '_states', st)
+    m = _M(); I = lambda H: H
+    m.__dict__['_cvmem'] = dict(E=I, WF=I, K=st(m, [(s.encode(), 0) for s in stored]), vis=vis)
+    return m
+
+
+def test_kra108_gate_keeps_supported_chains(monkeypatch, capsys):
+    """a PROBABLY answer survives only when both premises of its chain are in memory; ON RECORD untouched; the cut comes from recorded chains"""
+    import platypus.inference.kmem as K
+    c1, g1 = 'is a child of', 'is a grandchild of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    stored = [f"{a} {c1} {b}." for a, b in par.items() if a not in ('L30', 'L31')]       # L30/L31: never read
+    m = _kra108_mem(monkeypatch, stored, 2)
+    rules = {g1: (c1, c1)}; W = {'planted': [(0, '', 'grand', f"L{i}", par[par[f"L{i}"]]) for i in range(40)]}
+    row = lambda A, br, pick, rec=None: dict(r3=g1, A=A, C=par[par[A]], rec=rec, pick=pick, ed=0.1, eb=0.1, br=br, rbr=(par[A] if rec else None))
+    rd = [row(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]], rec=par[par[f"L{i}"]]) for i in range(20)]
+    wr = [row('L20', par['L20'], par[par['L20']]),                    # right chain in memory: kept
+          row('L22', 'M9', 'R4'),                                    # wrong bridge (L22 is a child of M11): dropped
+          row('L30', par['L30'], par[par['L30']]),                   # premise never read: dropped
+          row('L24', par['L24'], 'R0')]                              # wrong second step: dropped
+    GS = {'READ (planted composites)': (rd, [('R', x['rec']) for x in rd], [True] * 20),
+          'WRITTEN, right': (wr, [('S', x['pick']) for x in wr], [True, False, True, False])}
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'cut 1.000 = 5% of 20 recorded chains' in out, out
+    ln = [l for l in out.split('\n') if 'WRITTEN, right n 4' in l][0]
+    assert 'PROBABLY 1.00 (right 0.50) -> 0.25 (right 1.00)' in ln and 'NO ANSWER 0.75' in ln and 'right answers given 0.50 -> 0.25' in ln, ln
+    ln = [l for l in out.split('\n') if 'READ (planted composites) n 20' in l][0]
+    assert 'PROBABLY 0.00 -> 0.00' in ln and 'NO ANSWER 0.00' in ln and 'right answers given 1.00 -> 1.00' in ln, ln
+
+
+def test_kra108_answer_path_wiring(monkeypatch, capsys):
+    """the gate runs inside the system answer path when switched on, says so when there is no memory code, and is silent when off"""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_kra89 import _world
+    import platypus.inference.kmem as K
+    from platypus.config import Config
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    c = Config(); c.inf_belief_answer = 1
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC)
+    assert 'MEMORY GATE' not in capsys.readouterr().out
+    c.inf_belief_gate = 1
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, S_slot=lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'MEMORY GATE | visit 3] no memory code this sleep' in out and 'unavailable' not in out, out
+    par = W['parent']; m2 = _kra108_mem(monkeypatch, [f"{a} is a child of {b}." for a, b in par.items()], 2)
+    for k in ('_ra_written', '_rj_retr'): m2.__dict__[k] = m.__dict__[k]
+    K._belief_answer(m2, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, S_slot=lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'unavailable' not in out and 'recorded chains' in out, out
+    assert 'MEMORY GATE | visit 3]   READ (planted composites) n 10' in out, out

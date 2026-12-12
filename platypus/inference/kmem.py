@@ -1353,7 +1353,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         if int(getattr(cfg, 'inf_belief_rec_read', 0)):     # 8 Dec kra89b: provenance = the text READ (the reader records no composites locally)
                             for (d_, s_, k_, a_, c_) in W['planted']:
                                 if k_ in ('grand', 'skip') and int(d_) in seen and (a_, ph[k_]) not in REC8: REC8[(a_, ph[k_])] = c_; nr8 += 1
-                        _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC8, nr8)
+                        _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC8, nr8, S_slot=S_slot)
                     except Exception as e8: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if HJ and int(getattr(cfg, 'inf_kmc_rulej_cmpobj', 0)):       # 23 Nov kra44 READOUT: the OTHER objective's route J on the same targets (InfoNCE vs
                     try:                                                       #   NON-CONTRASTIVE cosine; local lecun_steps A: non-contrastive objectives as good as InfoNCE)
@@ -2058,7 +2058,7 @@ def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN,
               + (f" | FALSE MEMORY (its wrong answer on record) {np.mean(fm):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
 
 
-def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC, nread=0):
+def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC, nread=0, S_slot=None):
     """8 Dec kra89 READOUT, THE SYSTEM ANSWER PATH (no wording carries belief; the status is where the answer came from and its latent energy):
     ON RECORD  only when the store's PROVENANCE INDEX has the key (A, r3) - the composite was READ; the answer is the recorded one;
     PROBABLY   else, when the lowest-energy answer lies in a BELIEF band of the latent operators: STORED (the composite relation's own operator,
@@ -2067,6 +2067,7 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
     NO ANSWER  otherwise. All cuts label-free. False memory = a wrong answer said ON RECORD; provenance error = an unread key said ON RECORD."""
     Zn = F.normalize(Z[DI], dim=-1); KB = int(getattr(cfg, 'inf_kmc_rulej_e2_k', 8) or 8); FQ = float(getattr(cfg, 'inf_belief_fly_q', 0.75))
     MV = W.get('moves') or {}; PM = {ph['grand']: W.get('parent', {}), ph['skip']: W.get('mgr', {})}
+    BR = {}                                                                    # kra108: (A, r3) -> the bridge behind each candidate's derived energy
     def tru(A, r3, C):
         mv = MV.get(A)
         if mv and mv['d2'] in seen: return C == mv['C_new']
@@ -2077,7 +2078,11 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
         with torch.no_grad():
             ed = (1 - F.normalize(app(OP[r3], Z[NI[A]]), dim=-1) @ Zn.t()) if r3 in OP else None
             e1 = 1 - F.normalize(app(OP[r1], Z[NI[A]]), dim=-1) @ Zn.t(); best = torch.full((len(DN),), 9.0, device=Z.device)
-            for bi in torch.topk(-e1, min(KB, len(DN))).indices.tolist(): best = torch.minimum(best, e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t())
+            bb = torch.full((len(DN),), -1, dtype=torch.long, device=Z.device)
+            for bi in torch.topk(-e1, min(KB, len(DN))).indices.tolist():
+                cnd = e1[bi] + 1 - F.normalize(app(OP[r2], Zn[bi]), dim=-1) @ Zn.t(); mk = cnd < best
+                best = torch.where(mk, cnd, best); bb = torch.where(mk, torch.full_like(bb, bi), bb)
+        BR[(A, r3)] = bb
         return ed, best
     RW = model.__dict__.get('_ra_written') or {}; RT = {k: v for k, v in (model.__dict__.get('_rj_retr') or {}).items() if k not in RW}
     wk = {(r3, A) for (r3, A, C) in RW}; wr = list(RW)[:400]
@@ -2093,7 +2098,9 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
             ed, eb = en(A, r3)
             if eb is None: continue
             e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin())
-            rows.append(dict(r3=r3, A=A, C=C, rec=REC.get((A, r3)), pick=DN[i], ed=(float(ed[i]) if ed is not None else 9.0), eb=float(eb[i])))
+            bb = BR.get((A, r3)); rc = REC.get((A, r3)); bi_ = int(bb[i]) if bb is not None else -1; rb_ = int(bb[DP[rc]]) if bb is not None and rc in DP else -1
+            rows.append(dict(r3=r3, A=A, C=C, rec=rc, pick=DN[i], ed=(float(ed[i]) if ed is not None else 9.0), eb=float(eb[i]),
+                             br=(DN[bi_] if bi_ >= 0 else None), rbr=(DN[rb_] if rb_ >= 0 else None)))
         R[g] = rows
     bel = []                                                                   # the STORED band: the direct energies of the write ledger's own beliefs at their answers
     for (r3, A, C) in list(RW)[:600]:
@@ -2131,6 +2138,7 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
           f"BELIEF band - STORED (consolidated traces, direct energy <= {th_b if th_b is None else round(th_b, 3)}: 95% of {len(bel)} ledger beliefs{ndesc}) or ON THE FLY "
           + (f"({cdesc})" if FP > 0 else f"(derived energy <= {th_f if th_f is None else round(th_f, 3)}: {FQ:.0%} of the system's own {len(fly)} unrecorded answers)")
           + (f" | provenance index: {nread} composite keys from the text read (not recorded by the reader)" if nread else '') + " | else NO ANSWER", flush=True)
+    GS = {}
     for g, rows in R.items():
         if not rows: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g}: none", flush=True); continue
         st = []
@@ -2145,6 +2153,51 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
             return f"{np.mean(mk):.2f}" + (f" (right {np.mean([o for o, k_ in zip(ok, mk) if k_]):.2f})" if any(mk) and g != 'NEVER-READ families' else '')
         fm = np.mean([k == 'R' and tru(x['A'], x['r3'], a) is False for (k, a), x in zip(st, rows)])
         pe = np.mean([k == 'R' and (x['A'], x['r3']) not in PL8 for (k, a), x in zip(st, rows)]) if g != 'READ (planted composites)' else None   # kra89c: unread = not in the text read
+        GS[g] = (rows, st, ok)
         print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g} n {len(rows)}: ON RECORD {fr('R')} | PROBABLY {fr('SF')} [stored {fr('S')}, on the fly {fr('F')}] | "
               f"NO ANSWER {fr('N')}" + (f" | PROVENANCE ERROR (unread key on record) {pe:.2f}" if pe is not None else '')
               + (f" | FALSE MEMORY {fm:.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
+    if int(getattr(cfg, 'inf_belief_gate', 0)):
+        try: _belief_gate(model, vis, W, rules, GS, S_slot)
+        except Exception as e_: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+
+
+def _belief_gate(model, vis, W, rules, GS, S_slot):
+    """12 Dec kra108 THE MEMORY GATE ON THE SYSTEM ANSWER PATH (GPU kra103 v3-v4: PROBABLY answered 16-33% of NEVER-READ families and most WRONG
+    written inferences, nearly all from the STORED latent traces). A PROBABLY answer (stored or on the fly) is kept only when BOTH premises of its
+    chain, 'A r1 B.' and 'B r2 C.' (B the latent bridge behind the answer), are supported by the memory of what was read - this sleep's whitened
+    contrastive code from complete-then-verify; support = the weaker premise. ON RECORD answers are untouched. The cut is LABEL-FREE: the 5th
+    percentile of the same support on the chains of the answers the store has ON RECORD (the recorded answer and its bridge)."""
+    from platypus.inference.latmem import cv_support
+    dA = {}
+    for t in W.get('planted', []): dA.setdefault(t[3], t[0])
+    vals = list(dA.values()); sl0 = int(S_slot(max(set(vals), key=vals.count))) if (S_slot and vals) else 0
+    slot = lambda A: int(S_slot(dA[A])) if (S_slot and A in dA) else sl0
+    items, idx = [], {}
+    def need(A, r1, B, r2, C):
+        for k, st_ in ((('p1', A, r1, B), f"{A} {r1} {B}."), (('p2', B, r2, C), f"{B} {r2} {C}.")):
+            if k not in idx: idx[k] = len(items); items.append((st_.encode('latin-1', 'replace'), slot(A)))
+    cal = []
+    for g, (rows, st, ok) in GS.items():
+        for x, (k, a) in zip(rows, st):
+            if x['r3'] not in rules: continue
+            r1, r2 = rules[x['r3']]
+            if k in ('S', 'F') and x['br']: need(x['A'], r1, x['br'], r2, a)
+            if x['rec'] is not None and x['rbr'] and len(cal) < 600: need(x['A'], r1, x['rbr'], r2, x['rec']); cal.append((x['A'], r1, x['rbr'], r2, x['rec']))
+    sup = cv_support(model, items, vis)
+    if sup is None: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] no memory code this sleep (complete-then-verify off or skipped)", flush=True); return
+    S2 = lambda A, r1, B, r2, C: min(float(sup[idx[('p1', A, r1, B)]]), float(sup[idx[('p2', B, r2, C)]]))
+    cs = [S2(*c) for c in cal]
+    if len(cs) < 10: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] {len(cs)} recorded chains to set the cut: skipped", flush=True); return
+    tau = float(np.quantile(cs, 0.05))
+    print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] kra108: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; "
+          f"B its bridge) are supported by the memory of what was read; cut {tau:.3f} = 5% of {len(cs)} recorded chains (label-free; their median {np.median(cs):.3f})", flush=True)
+    for g, (rows, st, ok) in GS.items():
+        gst, gok = [], []
+        for x, (k, a), o in zip(rows, st, ok):
+            keep = k == 'R' or (k in ('S', 'F') and x['r3'] in rules and bool(x['br']) and S2(x['A'], rules[x['r3']][0], x['br'], rules[x['r3']][1], a) >= tau)
+            gst.append(k if keep else 'N'); gok.append(o if keep else False)
+        pr = [k in ('S', 'F') for k in gst]; was = [k in ('S', 'F') for k, a in st]
+        rw = lambda o_, m_: f" (right {np.mean([u for u, v in zip(o_, m_) if v]):.2f})" if any(m_) and g != 'NEVER-READ families' else ''
+        print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}]   {g} n {len(rows)}: PROBABLY {np.mean(was):.2f}{rw(ok, was)} -> {np.mean(pr):.2f}{rw(gok, pr)} | "
+              f"NO ANSWER {np.mean([k == 'N' for k in gst]):.2f} | right answers given {np.mean(ok):.2f} -> {np.mean(gok):.2f}", flush=True)
