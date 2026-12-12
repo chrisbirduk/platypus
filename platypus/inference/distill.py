@@ -2353,10 +2353,17 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                             if PS9.get(k) != vis - 1: PS9[k] = vis; kp.append(C0 == x[4]); hs9 = model.__dict__.setdefault('_ss_held', [0]); hs9[0] += 1; continue   #   writes, 0.97 right, were retracted at once)
                             PS9.pop(k, None)
                         RW.pop((k[0], k[1], C0), None); WRm.pop((k[0], k[1], C0), None); BR.pop((k[0], k[1], C0), None); SSW.pop(k, None); rt.append(C0 == x[4])
+                VW9 = _dw_write_verifier(model, cfg, vis, sp, sh + su, LR, rw, gt, S_slot) if int(getattr(cfg, 'inf_rule_steps_write_verify', 0)) else None   # kra119
+                vb9 = []
                 for o in sh + su:
                     x = o[0]; k = (rw[x[2]], x[3])
                     if not gt(o) or k in SSW or not o[2] or o[2] in (x[3], o[1]): continue
+                    if VW9 is not None and not VW9(o): vb9.append(o[2] == x[4]); continue
                     RW[(k[0], k[1], o[2])] = vis; BR[(k[0], k[1], o[2])] = o[1]; SSW[k] = (o[2], vis, float(o[3])); nw += 1; okn.append(o[2] == x[4])
+                if VW9 is not None:
+                    print(f"  [RULE WORLD, VERIFIED WRITES | visit {vis + 1}] kra119 MODEL CHANGE: a new step write needs both premises supported by the memory of what was read "
+                          f"and not superseded ({VW9.desc}) || BLOCKED {len(vb9)} (of them right {np.mean(vb9) if vb9 else float('nan'):.2f}) | written {nw} (right "
+                          f"{np.mean(okn) if okn else float('nan'):.2f})", flush=True)
                 pr9 = lambda L: f"{np.mean(L):.2f}" if L else 'n/a'
                 print(f"  [RULE WORLD, STEP-BY-STEP WRITES | visit {vis + 1}] MODEL CHANGE: gated step-by-step answers written where route J abstained: NEW {nw} (right {pr9(okn)}) | "
                       f"earlier step writes re-derived: KEPT {len(kp)} (right {pr9(kp)}), RETRACTED {len(rt)} (were right {pr9(rt)}) | {len(SSW)} step writes now" + (f" | kept through an abstaining re-derivation (kra117) {model.__dict__.get('_ss_abst', [0])[0]} in all" if int(getattr(cfg, 'inf_rule_steps_retract_contra', 0)) else '')
@@ -3396,3 +3403,39 @@ def _gate_report(model, cfg, vis):
               f"{np.mean([x < 0.999 for x in B['gs']]) if B['gs'] else float('nan'):.2f}, min {min(B['gs']) if B['gs'] else float('nan'):.3f}", flush=True)
         if B['cur']: B['ref'] = float(np.median(B['cur'])) * float(getattr(cfg, 'inf_gate_beta_ref', 1.0))
         B['cur'] = []; B['gs'] = []; B['ema'] = None
+
+
+def _dw_write_verifier(model, cfg, vis, sp, cand, LR, rw, gt, S_slot):
+    """12 Dec kra119 VERIFIED WRITES (MODEL CHANGE, inf_rule_steps_write_verify): a gated step-by-step answer A -r1-> B -r2-> C is written
+    only when BOTH premises 'A r1 B.' and 'B r2 C.' are supported by this sleep's memory code (the complete-then-verify readout runs earlier
+    in the same sleep) and neither is SUPERSEDED in the reader's records (a newer answer for the same subject and relation). Label-free cut:
+    the 5th percentile of the weaker premise's support on the gated chains of the PLANTED composites (composites read in the text). With no
+    memory code this sleep (early visits) every gated write goes through as before. Returns a predicate on step tuples (with .desc)."""
+    from platypus.inference.latmem import cv_support
+    NEW = {}
+    for i_, e_ in enumerate(model.__dict__.get('_rec_fs') or []):
+        NEW.setdefault((str(e_.get('A')), str(e_.get('r', '')).strip()), {})[str(e_.get('ans'))] = i_
+    def supd(A, r, B):
+        d_ = NEW.get((str(A), str(r).strip()))
+        if not d_: return False
+        mine = d_.get(str(B), -1); return any(v_ > mine for b_, v_ in d_.items() if b_ != str(B))
+    def prem(o):
+        p_ = LR.get(rw[o[0][2]])
+        return None if not p_ or not o[1] or not o[2] else (f"{o[0][3]} {p_[0]} {o[1]}.", f"{o[1]} {p_[1]} {o[2]}.", p_)
+    cal = [o for o in sp if gt(o) and prem(o)]; use = [o for o in cand if gt(o) and prem(o)]
+    items = [(t.encode('latin-1', 'replace'), int(S_slot(o[0][0]))) for o in cal + use for t in prem(o)[:2]]
+    sup = cv_support(model, items, vis) if items else None
+    class _V:
+        desc = ''
+        def __call__(s, o): return True
+    V = _V()
+    if sup is None or len(cal) < 10: V.desc = f"no memory code or {len(cal)} read chains this sleep: writes unchanged"; return V
+    S2 = {}
+    for j, o in enumerate(cal + use): S2[id(o)] = min(float(sup[2 * j]), float(sup[2 * j + 1]))
+    cut = float(np.quantile([S2[id(o)] for o in cal], 0.05)); V.desc = f"cut {cut:.3f} = 5% of {len(cal)} chains of composites read"
+    def ok(o):
+        if id(o) not in S2: return True
+        a_, b_, p_ = prem(o)
+        return S2[id(o)] >= cut and not supd(o[0][3], p_[0], o[1]) and not supd(o[1], p_[1], o[2])
+    V.__class__.__call__ = lambda s, o: ok(o)
+    return V

@@ -476,6 +476,9 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     if ex8 and int(getattr(cfg, 'inf_cverify_update', 0)):                              # kra109: facts that CHANGE - does memory follow the newer one?
         try: _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, int(getattr(cfg, 'inf_cverify_update', 0)))
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if ex8 and int(getattr(cfg, 'inf_cverify_rag', 0)):                         # kra118: candidates PROPOSED BY MEMORY (read from retrieved sentences)
+        try: _cverify_rag(model, cfg, vis, rows, E, K, WF, MB)
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY PROPOSES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if ex8 and int(getattr(cfg, 'inf_cverify_mdl', 0)):                         # kra117: the memory's DESCRIPTION LENGTH and redundancy pruning
         try: _cverify_mdl(model, vis, rows, stm, Hs, E, K, WF, MB, MS)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY DESCRIPTION LENGTH | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -878,3 +881,55 @@ def _cverify_mdl(model, vis, rows, stm, Hs, E, K, WF, MB, MS):
     print(f"  [COMPLETE THEN VERIFY, MEMORY DESCRIPTION LENGTH | visit {vis + 1}] kra117 (readout) {len(MB)} stored sentences: raw {8 * ln.sum() / 8e3:.1f} kB, "
           f"description length given the trunk {tot / 8e3:.1f} kB ({tot / (8 * ln.sum()):.2f} of raw; median {np.median(bpb):.2f} bits/byte; already predicted "
           f"by the weights (< 1 bit/byte) {np.mean(bpb < 1.0):.2f} of sentences) || " + " || ".join(parts), flush=True)
+
+
+def _cverify_rag(model, cfg, vis, rows, E, K, WF, MB):
+    """12 Dec kra118 MEMORY PROPOSES THE CANDIDATES (GPU kra108/kra115: the trunk's own 10 candidates held the answer for only .31-.49 of
+    taught facts, against 1.00 when a list of 20 names is given). For each question 'A r ?': the question is encoded with the whitened
+    contrastive code and the k stored sentences nearest to it are retrieved; for each, the trunk READS the answer in context - the sentence,
+    then 'It is on record that A r ', continued greedily to '.' (word-free: no name is parsed out of the sentence). Each candidate statement
+    is then verified (support) as in the readout; the answer is the best-supported. Reported per group: answer among memory's candidates
+    (coverage), VERIFIED first, and the same for the UNION with the trunk's own top first-byte candidates; right at 1/2/5% false."""
+    from platypus.inference.realchain import _greedy_batch
+    k = int(getattr(cfg, 'inf_cverify_rag', 5)); m = int(getattr(cfg, 'inf_cverify_open', 10) or 10); nmax = int(getattr(cfg, 'inf_cverify_open_n', 150)); t0 = time.time()
+    by = collections.defaultdict(list)
+    for ri, r in enumerate(rows): by[r['grp']].append(ri)
+    sel = [ri for g in ('taught', 'control, source stored', 'control, source removed', 'fresh') for ri in by[g][:nmax]]
+    if not sel: return
+    Hq = _states(model, [(_enc(f"{rows[ri]['e']['A']} {rows[ri]['e']['r']} "), rows[ri]['sl']) for ri in sel])
+    with torch.no_grad(): top = torch.cat([torch.topk(E(WF(Hq[i:i + 512])) @ K.t(), k, dim=1).indices for i in range(0, len(Hq), 512)]).tolist()
+    jobs = collections.defaultdict(list)
+    for qi, ri in enumerate(sel):
+        r = rows[ri]; pr = _enc(f"It is on record that {r['e']['A']} {r['e']['r']} ")
+        for j in top[qi]: jobs[r['sl']].append((qi, bytes(MB[j])[-120:] + b' ' + pr))
+    CM = [[] for _ in sel]
+    for sl, L in jobs.items():
+        outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]   # chunks: GPU memory
+        for (qi, _), o in zip(L, outs):
+            c = o.strip().rstrip('.').strip()
+            if c and c not in CM[qi]: CM[qi].append(c)
+    CO = [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]
+    St = []
+    for qi, ri in enumerate(sel):
+        r = rows[ri]
+        for c in dict.fromkeys(CM[qi] + CO[qi]): St.append((ri, c, _enc(f"{r['e']['A']} {r['e']['r']} {c}."), r['sl']))
+    if not St: print(f"  [COMPLETE THEN VERIFY, MEMORY PROPOSES | visit {vis + 1}] no candidates: skipped", flush=True); return
+    Hs = _states(model, [(b, s) for *_, b, s in St])
+    with torch.no_grad(): sup = torch.cat([(E(WF(Hs[i:i + 512])) @ K.t()).max(1).values for i in range(0, len(Hs), 512)]).numpy()
+    S = collections.defaultdict(dict)
+    for (ri, c, *_), v in zip(St, sup): S[ri][c] = float(v)
+    m_ = lambda xs: float(np.mean(xs)) if len(xs) else float('nan')
+    out = []
+    for nm, CC in (('MEMORY PROPOSES', CM), ('UNION with the trunk\'s own', [list(dict.fromkeys(a + b)) for a, b in zip(CM, CO)]), ('trunk\'s own (kra104a)', CO)):
+        G = collections.defaultdict(lambda: collections.defaultdict(list)); spk, rt, cal = [], [], []
+        for qi, ri in enumerate(sel):
+            r = rows[ri]; ans = r['e']['ans']; g = r['grp']; cs = CC[qi]
+            if not cs: G[g]['cov'].append(False); G[g]['ver'].append(False); continue
+            pick = max(cs, key=lambda c: S[ri][c]); ok = bool(ans and pick == ans)
+            G[g]['cov'].append(bool(ans and ans in cs)); G[g]['ver'].append(ok); G[g]['n'].append(len(cs))
+            spk.append(S[ri][pick]); rt.append(ok); cal.append(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|cv')) % 2 == 0)
+        grp = " | ".join(f"{g} {m_(G[g]['cov']):.2f} / {m_(G[g]['ver']):.2f}" for g in ('taught', 'control, source stored', 'control, source removed') if G[g]['ver'])
+        out.append(f"{nm} (answer among candidates / verified first: {grp}; candidates {m_([x for g in G for x in G[g]['n']]):.1f}): "
+                   f"{_belief_lines(spk, rt, cal) if len(spk) > 20 else 'too few'}")
+    print(f"  [COMPLETE THEN VERIFY, MEMORY PROPOSES | visit {vis + 1}] kra118 (readout) the {k} stored sentences nearest each question (whitened contrastive "
+          f"code); the trunk reads the answer from each in context (word-free); every candidate verified || " + " || ".join(out) + f" || {time.time() - t0:.0f}s", flush=True)

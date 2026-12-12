@@ -562,6 +562,8 @@ def test_kra112_trunk_passes_by_caller(capsys):
         out = capsys.readouterr().out
         ln = [l for l in out.split('\n') if 'TRUNK PASSES BY CALLER' in l][0]
         assert 'probe_loop' in ln and '(4, 3.0)' in ln and '(top)' in ln and '(1, 1.0)' in ln, ln
+        cs = [l for l in out.split('\n') if 'TRUNK PASSES BY CALL SITE' in l]
+        assert cs and 'test_kra93.py:' in cs[0] and '(4, 3.0)' in cs[0], out   # kra118: the Python call site behind the wrapped name
     finally:
         P._FT['on'], P._FT['t'], P._FT['wc'] = old
 
@@ -671,3 +673,45 @@ def test_kra117_memory_description_length(monkeypatch, capsys):
     ln = [l for l in out.split('\n') if 'MEMORY DESCRIPTION LENGTH | visit 2] kra117' in l]
     assert ln and 'WHOLE STORE' in ln[0] and 'PRUNED below 1.0 bits/byte' in ln[0] and 'unavailable' not in out, out
     kept = float(ln[0].split('PRUNED below 1.0 bits/byte: sentences kept ')[1][:4]); assert 0.3 < kept < 0.6, ln[0]   # the fillers are redundant
+
+
+def test_kra118_memory_proposes(monkeypatch, capsys):
+    """kra118: candidates read by the trunk from the nearest stored sentences, verified; coverage beats the trunk's own when it cannot generate"""
+    import torch, zlib
+    import platypus.inference.latmem as LM, platypus.inference.realchain as RC
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    monkeypatch.setattr(LM, '_open_cands', lambda model, A, r, sl, m: ['Nobody'])          # the trunk's own guess is useless
+    def read(model, prompts, sl, n=60, lp=False):                                          # "reads" the name after 'knows' in the context sentence
+        return [p.split(b' knows ')[1].split(b' ')[0].decode() if b' knows ' in p else 'x' for p in prompts]
+    monkeypatch.setattr(RC, '_greedy_batch', read)
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_rag = 5
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'MEMORY PROPOSES | visit 2] kra118' in l]
+    assert ln and 'UNION' in ln[0] and 'unavailable' not in out, out
+
+
+def test_kra119_verified_writes(monkeypatch):
+    """kra119: a step write goes through only when both premises are in memory and not superseded"""
+    c1 = 'is a child of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    m = _kra108_mem(monkeypatch, [f"{a} {c1} {b}." for a, b in par.items() if a != 'L31'], 2)
+    m.__dict__['_rec_fs'] = [dict(d=0, A=a, r=c1, ans=b) for a, b in par.items()] + [dict(d=3, A='L22', r=c1, ans='M19')]
+    rw = {'grand': 'is a grandchild of'}; LR = {'is a grandchild of': (c1, c1)}
+    st = lambda A, b, c: ((0, '', 'grand', A, par[par[A]]), b, c, 0.9, None)
+    sp = [st(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]]) for i in range(20)]
+    good, unread, moved, wrong = st('L24', 'M12', 'R6'), st('L31', 'M15', 'R7'), st('L22', 'M11', 'R5'), st('L24', 'M3', 'R1')
+    V = D._dw_write_verifier(m, None, 2, sp, [good, unread, moved, wrong], LR, rw, lambda o: True, lambda d: 0)
+    assert 'cut 1.000' in V.desc, V.desc
+    assert V(good)                                       # both premises read: written
+    assert not V(unread)                                 # 'L31 is a child of M15' never stored: blocked
+    assert not V(moved)                                  # L22's parent superseded by a later record: blocked
+    assert not V(wrong)                                  # wrong bridge (not read): blocked

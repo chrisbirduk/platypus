@@ -26,7 +26,7 @@ def _label_regions():
 
 
 # ---------------- cg26q FUNCTION TIMES (PLATYPUS_FNTIME=1): wall-clock seconds per sleep and readout function, to find what to run less often ----------------
-_FT={'on':False,'t':{},'stk':[],'tot':{},'nm':[],'wc':{},'wr':[0,0,0.0]}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
+_FT={'on':False,'t':{},'stk':[],'tot':{},'nm':[],'wc':{},'wr':[0,0,0.0],'wd':{}}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
 _FT_MODULES=('inference.audit','inference.closed_form','inference.decay','inference.evaluate','inference.infer','inference.jepa','inference.ledger',
              'inference.mixing','inference.need','inference.readouts','inference.rem','inference.selftaught','inference.sentences','inference.sleep',
              'diagnostics','importance','meta','dream_bank','orth')
@@ -43,6 +43,15 @@ def _timed(fn,name):
             dt=time.perf_counter()-t0; ch=_FT['stk'].pop(); _FT['nm'].pop()
             if name=='_ws_run':
                 cl=_FT['nm'][-1] if _FT['nm'] else '(top)'; w=_FT['wc'].setdefault(cl,[0,0.0,0]); w[0]+=1; w[1]+=dt
+                try:                                                          # 12 Dec kra118: the PYTHON caller (nested functions are not wrapped, so the wrapped
+                    import sys as _s8                                         #   name hides them: GPU kra115, 'distill_wake_sleep' 24,000 passes a visit)
+                    f8=_s8._getframe(1)
+                    while f8 is not None and f8.f_code.co_name in ('g','_ws_run'): f8=f8.f_back
+                    if f8 is not None:
+                        k8=f"{f8.f_code.co_name}@{f8.f_code.co_filename.rsplit('/',1)[-1]}:{f8.f_lineno}"; v8=_FT['wd'].setdefault(k8,[0,0.0,0]); v8[0]+=1; v8[1]+=dt
+                        try: v8[2]+=int(a[1].shape[0])
+                        except Exception: pass
+                except Exception: pass
                 try: w[2]+=int(a[1].shape[0])
                 except Exception: pass
                 try:
@@ -96,7 +105,10 @@ def _ft_report(tag,top=30):
         print(f"  [FUNCTION TIMES, TRUNK PASSES BY CALLER | {tag}] _ws_run s (calls, sequences per call): "
               +" | ".join(f"{k} {v[1]:.1f} ({v[0]}, {v[2]/max(1,v[0]):.1f})" for k,v in wc)
               +(f" || REPEAT PASSES (same input, slot, weights, memory state; kra115, upper bound for a cache): {_FT['wr'][1]} of {_FT['wr'][0]} calls, {_FT['wr'][2]:.1f} s" if _FT['wr'][0] else ''),flush=True)
-        _FT['wc']={}; _FT['wr']=[0,0,0.0]
+        wd=sorted(_FT['wd'].items(),key=lambda kv:-kv[1][1])[:10]
+        if wd: print(f"  [FUNCTION TIMES, TRUNK PASSES BY CALL SITE | {tag}] _ws_run s (calls, sequences per call): "
+                     +" | ".join(f"{k} {v[1]:.1f} ({v[0]}, {v[2]/max(1,v[0]):.1f})" for k,v in wd),flush=True)
+        _FT['wc']={}; _FT['wr']=[0,0,0.0]; _FT['wd']={}
         try:
             import sys as _s9; cf9=_s9.modules.get('platypus.inference.closed_form')
             if cf9: cf9._WSREP['seen']=set()
