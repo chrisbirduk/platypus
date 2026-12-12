@@ -2170,11 +2170,11 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
                         if eb is None: continue
                         e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin()); bb = BR.get((A, r3))
                         if bb is not None and int(bb[i]) >= 0: NR.append((A, r3, DN[i], DN[int(bb[i])]))
-            _belief_gate(model, vis, W, rules, GS, S_slot, NR)
+            _belief_gate(model, vis, W, rules, GS, S_slot, NR, sup_chk=int(getattr(cfg, 'inf_belief_gate', 0)) >= 3)
         except Exception as e_: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
 
 
-def _belief_gate(model, vis, W, rules, GS, S_slot, NR=()):
+def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False):
     """12 Dec kra108 THE MEMORY GATE ON THE SYSTEM ANSWER PATH (GPU kra103 v3-v4: PROBABLY answered 16-33% of NEVER-READ families and most WRONG
     written inferences, nearly all from the STORED latent traces). A PROBABLY answer (stored or on the fly) is kept only when BOTH premises of its
     chain, 'A r1 B.' and 'B r2 C.' (B the latent bridge behind the answer), are supported by the memory of what was read - this sleep's whitened
@@ -2206,10 +2206,22 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=()):
     if len(cs) < 10: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] {len(cs)} recorded chains to set the cut: skipped", flush=True); return
     ns = [S2(*c) for c in nul]; tau_r = float(np.quantile(cs, 0.05)); tau_n = float(np.quantile(ns, 0.95)) if len(ns) >= 10 else None
     tau = max(tau_r, tau_n) if tau_n is not None else tau_r
-    def gate(rows, st, ok, t_):
+    NEW = {}                                                                   # 12 Dec kra116 SUPERSEDED PREMISES (GPU kra108 v4-v6: the wrong beliefs the gate let
+    for i_, e_ in enumerate(model.__dict__.get('_rec_fs') or []):             #   through were chains over a fact that CHANGED - the old premise was read and
+        k_ = (str(e_.get('A')), str(e_.get('r', '')).strip()); NEW.setdefault(k_, {})[str(e_.get('ans'))] = i_   #   is still in memory). From the READER's own
+    def supd(A, r, B):                                                         #   records, in reading order: a premise 'A r B' is SUPERSEDED when the reader
+        d_ = NEW.get((str(A), str(r).strip()))                                 #   recorded 'A r B2' (B2 != B) after its last record of 'A r B' (label-free)
+        if not d_: return False
+        mine = d_.get(str(B), -1); return any(v_ > mine for b_, v_ in d_.items() if b_ != str(B))
+    def gate(rows, st, ok, t_, chk=sup_chk, why=None):
         gst, gok = [], []
         for x, (k, a), o in zip(rows, st, ok):
             keep = k == 'R' or (k in ('S', 'F') and x['r3'] in rules and bool(x['br']) and S2(x['A'], rules[x['r3']][0], x['br'], rules[x['r3']][1], a) >= t_)
+            if keep and chk and k != 'R':
+                r1_, r2_ = rules[x['r3']]
+                if supd(x['A'], r1_, x['br']) or supd(x['br'], r2_, a):
+                    keep = False
+                    if why is not None: why.append(bool(o))
             gst.append(k if keep else 'N'); gok.append(o if keep else False)
         return gst, gok
     print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] kra108: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; "
@@ -2223,8 +2235,12 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=()):
         print(f"  [SYSTEM ANSWER PATH, MEMORY GATE, CUTS | visit {vis + 1}] " + " || ".join(
               f"{nm} ({t_:.3f}): NEVER-READ {cell('NEVER-READ families', t_)} | WRITTEN right {cell('WRITTEN, right', t_)} | HELD BACK {cell('HELD BACK, never written', t_)}"
               for nm, t_ in sw), flush=True)
+    if sup_chk: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] kra116: a chain over a SUPERSEDED premise (the reader recorded a newer "
+                      f"answer for the same subject and relation) is not used ({sum(len(v_) > 1 for v_ in NEW.values())} recorded subject-relation pairs have more than one answer)", flush=True)
     for g, (rows, st, ok) in GS.items():
-        gst, gok = gate(rows, st, ok, tau)
+        why = []; gst, gok = gate(rows, st, ok, tau, why=why)
+        if sup_chk and rows: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE, SUPERSEDED | visit {vis + 1}]   {g} n {len(rows)}: blocked as superseded {len(why) / len(rows):.2f}"
+                                   + (f" (of them right {np.mean(why):.2f})" if why and g != 'NEVER-READ families' else ''), flush=True)
         pr = [k in ('S', 'F') for k in gst]; was = [k in ('S', 'F') for k, a in st]
         rw = lambda o_, m_: f" (right {np.mean([u for u, v in zip(o_, m_) if v]):.2f})" if any(m_) and g != 'NEVER-READ families' else ''
         print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}]   {g} n {len(rows)}: PROBABLY {np.mean(was):.2f}{rw(ok, was)} -> {np.mean(pr):.2f}{rw(gok, pr)} | "

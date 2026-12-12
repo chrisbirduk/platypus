@@ -453,6 +453,9 @@ def test_kra109_updates(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert 'UPDATES | visit 2] kra109' in out and 'RECENCY RULE' in out and 'unavailable' not in out, out
     assert 'UPDATES, MUTUAL MATCH | visit 2] kra112' in out and 'false conflict' in out.split('MUTUAL MATCH')[1], out
+    ln = [l for l in out.split('\n') if 'UPDATES, SAME SUBJECT | visit 2] kra116' in l]
+    assert ln and 'false conflict' in ln[0], out
+    nu = float(ln[0].split('NOT UPDATED')[1].split('false conflict ')[1][:5]); assert nu <= 0.2, ln[0]   # unchanged facts: one sentence about them
 
 
 def test_kra111_dump_bytes(monkeypatch, capsys, tmp_path):
@@ -623,3 +626,26 @@ def test_kra115_lean_cverify(monkeypatch, capsys):
         tops = {l.split('kra102 (readout) the trunk')[1][:12] for l in out.split('\n') if 'kra102 (readout) the trunk' in l}
         assert len(tops) == 1, tops                                            # one candidate count (the larger) only
         assert ('UPDATES | visit' in out) == want and 'TRUNK PICKS' in out and 'unavailable' not in out, (vis, out)
+
+
+def test_kra116_superseded_premise(monkeypatch, capsys):
+    """kra116: a chain over a premise the reader later recorded a NEWER answer for is not used; other chains unchanged"""
+    import platypus.inference.kmem as K
+    c1, g1 = 'is a child of', 'is a grandchild of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    m = _kra108_mem(monkeypatch, [f"{a} {c1} {b}." for a, b in par.items()], 2)
+    m.__dict__['_rec_fs'] = [dict(d=0, A=a, r=c1, ans=b) for a, b in par.items()] + [dict(d=3, A='L20', r=c1, ans='M19')]   # L20 moved later
+    rules = {g1: (c1, c1)}; W = {'planted': [(0, '', 'grand', f"L{i}", par[par[f"L{i}"]]) for i in range(40)]}
+    row = lambda A, br, pick, rec=None: dict(r3=g1, A=A, C=par[par[A]], rec=rec, pick=pick, ed=0.1, eb=0.1, br=br, rbr=(par[A] if rec else None))
+    rd = [row(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]], rec=par[par[f"L{i}"]]) for i in range(20)]
+    wr = [row('L20', par['L20'], par[par['L20']]), row('L24', par['L24'], par[par['L24']])]
+    GS = {'READ (planted composites)': (rd, [('R', x['rec']) for x in rd], [True] * 20),
+          'WRITTEN, WRONG': (wr, [('S', x['pick']) for x in wr], [False, True])}
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0, sup_chk=True)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'MEMORY GATE | visit 3]   WRITTEN, WRONG n 2' in l][0]
+    assert 'PROBABLY 1.00 -> 0.50' in ln.replace(' (right 0.50)', '').replace(' (right 1.00)', ''), ln
+    assert 'blocked as superseded 0.50' in out and '1 recorded subject-relation pairs have more than one answer' in out, out
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0, sup_chk=False)
+    ln = [l for l in capsys.readouterr().out.split('\n') if 'WRITTEN, WRONG n 2' in l][0]
+    assert '-> 1.00' in ln, ln

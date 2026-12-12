@@ -781,6 +781,20 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
         with torch.no_grad(): Sm = Q[ks] @ K2[It[ks]].t()                     # rows: candidates, columns: each candidate's best sentence
         best = Sm.argmax(0).tolist()
         return [c for i_, c in enumerate(top) if best[i_] == i_]
+    B2 = list(MB) + list(newb)                                                 # 12 Dec kra116 SAME SUBJECT: a candidate is attested only when its best-matching
+    def att_s(ri):                                                             #   stored sentence (the learned code's pick) holds the question's SUBJECT and that
+        import re as _re9                                                      #   candidate (kra112's mutual match counted sentences about the rival itself)
+        has = lambda nm, b9: _re9.search(rb'(?<![0-9A-Za-z])' + _re9.escape(_enc(nm)) + rb'(?![0-9A-Za-z])', b9) is not None   # whole name, not a prefix of another
+        out = []
+        for c in rows[ri]['topx'][:M]:
+            if (ri, c) in ix:
+                b9 = bytes(B2[int(It[ix[(ri, c)]])])
+                if has(rows[ri]['e']['A'], b9) and has(c, b9): out.append(c)
+        return out
+    def sam(ri, tf):
+        a_ = att_s(ri)
+        if not a_: return tf, a_
+        return max(a_, key=lambda c: (S[(ri, c)][1], c == tf, S[(ri, c)][0])), a_
     def mut(ri, tf):
         a_ = att(ri)
         if not a_: return tf, a_                                               # nothing attested: the trunk's first
@@ -798,11 +812,13 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
         U['rec new'].append(rc == D); U['rec old'].append(rc == C); U['rec none'].append(rc is None)
         U['conflict'].append(S[(ri, C)][0] >= tau and S[(ri, D)][0] >= tau)
         mc, a_ = mut(ri, tf); U['mut new'].append(mc == D); U['mut old'].append(mc == C); U['mut conflict'].append(C in a_ and D in a_)
+        sc_, b_ = sam(ri, tf); U['sam new'].append(sc_ == D); U['sam old'].append(sc_ == C); U['sam conflict'].append(C in b_ and D in b_)
     for ri in keep:
         r = rows[ri]; C = r['e']['ans']; rc = rec(ri); sp = max(r['topx'][:M], key=lambda c: S[(ri, c)][0])
         N['rec right'].append(rc == C); N['sup right'].append(sp == C)
         N['false conflict'].append(sum(S[(ri, c)][0] >= tau for c in r['topx'][:M]) >= 2)
         tf = r['cs'][int(np.argmax(r['sc']))]; mc, a_ = mut(ri, tf); N['mut right'].append(mc == C); N['trunk right'].append(tf == C); N['mut conflict'].append(len(a_) >= 2)
+        sc_, b_ = sam(ri, tf); N['sam right'].append(sc_ == C); N['sam conflict'].append(len(b_) >= 2)
     print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] kra109 (readout) {len(ups)} taught facts UPDATED (a newer sentence gives the answer as a rival "
           f"the trunk ranks in its top 10; the old sentence stays) || UPDATED: trunk's first new {m_(U['trunk new']):.3f} / OLD {m_(U['trunk old']):.3f} | "
           f"pick by support new {m_(U['sup new']):.3f} / OLD {m_(U['sup old']):.3f} | RECENCY RULE new {m_(U['rec new']):.3f} / OLD {m_(U['rec old']):.3f} / "
@@ -812,6 +828,10 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
           f"sentence matches it better than any other candidate; answer = the NEWEST attested (the trunk's first when none) || UPDATED (n {len(ups)}): new "
           f"{m_(U['mut new']):.3f} / OLD {m_(U['mut old']):.3f} | conflict seen {m_(U['mut conflict']):.3f} || NOT UPDATED (n {len(keep)}): right "
           f"{m_(N['mut right']):.3f} (trunk's first {m_(N['trunk right']):.3f}), false conflict {m_(N['mut conflict']):.3f}", flush=True)
+    print(f"  [COMPLETE THEN VERIFY, UPDATES, SAME SUBJECT | visit {vis + 1}] kra116 (readout) a candidate is ATTESTED only when the stored sentence the memory "
+          f"code picks for it holds the question's subject and that candidate; answer = the NEWEST attested (the trunk's first when none) || UPDATED (n {len(ups)}): "
+          f"new {m_(U['sam new']):.3f} / OLD {m_(U['sam old']):.3f} | conflict seen {m_(U['sam conflict']):.3f} || NOT UPDATED (n {len(keep)}): right "
+          f"{m_(N['sam right']):.3f} (trunk's first {m_(N['trunk right']):.3f}), false conflict {m_(N['sam conflict']):.3f}", flush=True)
 
 
 def cv_support(model, items, vis=None):
