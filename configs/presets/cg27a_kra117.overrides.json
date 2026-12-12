@@ -562,5 +562,7 @@
  "_kra116": "kra115 + SUPERSEDED PREMISES in the memory gate (inf_belief_gate 3: a chain over a premise the reader later recorded a newer answer for is not used; GPU kra108 v4-v6 wrong beliefs) + facts that change by SAME-SUBJECT attestation ([COMPLETE THEN VERIFY, UPDATES, SAME SUBJECT]; kra108 v6 false conflict .87). Answer path and readouts only; training as kra115.",
  "inf_rule_steps_retract_contra": 1,
  "inf_cverify_mdl": 1,
- "_kra117": "kra116 + MODEL CHANGE: a step-by-step write is retracted only when its re-derivation CONTRADICTS it (GPU kra108 v6: 9 right writes dropped when the gate abstained) + readout: the store's DESCRIPTION LENGTH given the trunk, and the memory check with redundant (predicted) sentences pruned (MDL)."
+ "_kra117": "kra116 + MODEL CHANGE: a step-by-step write is retracted only when its re-derivation CONTRADICTS it (GPU kra108 v6: 9 right writes dropped when the gate abstained) + readout: the store's DESCRIPTION LENGTH given the trunk, and the memory check with redundant (predicted) sentences pruned (MDL).",
+ "inf_belief_gate_nq": 0.9,
+ "_kra117_nq": "kra115 G4 visit 3 CUTS: null 95% cut NEVER-READ PROBABLY .32 -> .07 but WRITTEN right given .93 -> .81; null 90% -> .10 at .89 (HELD BACK .81 vs .79): 90% chosen."
 }

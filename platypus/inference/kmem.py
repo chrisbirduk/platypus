@@ -2170,11 +2170,11 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
                         if eb is None: continue
                         e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin()); bb = BR.get((A, r3))
                         if bb is not None and int(bb[i]) >= 0: NR.append((A, r3, DN[i], DN[int(bb[i])]))
-            _belief_gate(model, vis, W, rules, GS, S_slot, NR, sup_chk=int(getattr(cfg, 'inf_belief_gate', 0)) >= 3)
+            _belief_gate(model, vis, W, rules, GS, S_slot, NR, sup_chk=int(getattr(cfg, 'inf_belief_gate', 0)) >= 3, nq=float(getattr(cfg, 'inf_belief_gate_nq', 0.95) or 0.95))
         except Exception as e_: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
 
 
-def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False):
+def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False, nq=0.95):
     """12 Dec kra108 THE MEMORY GATE ON THE SYSTEM ANSWER PATH (GPU kra103 v3-v4: PROBABLY answered 16-33% of NEVER-READ families and most WRONG
     written inferences, nearly all from the STORED latent traces). A PROBABLY answer (stored or on the fly) is kept only when BOTH premises of its
     chain, 'A r1 B.' and 'B r2 C.' (B the latent bridge behind the answer), are supported by the memory of what was read - this sleep's whitened
@@ -2204,7 +2204,7 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False):
     S2 = lambda A, r1, B, r2, C: min(float(sup[idx[('p1', A, r1, B)]]), float(sup[idx[('p2', B, r2, C)]]))
     cs = [S2(*c) for c in cal]
     if len(cs) < 10: print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] {len(cs)} recorded chains to set the cut: skipped", flush=True); return
-    ns = [S2(*c) for c in nul]; tau_r = float(np.quantile(cs, 0.05)); tau_n = float(np.quantile(ns, 0.95)) if len(ns) >= 10 else None
+    ns = [S2(*c) for c in nul]; tau_r = float(np.quantile(cs, 0.05)); tau_n = float(np.quantile(ns, nq)) if len(ns) >= 10 else None
     tau = max(tau_r, tau_n) if tau_n is not None else tau_r
     NEW = {}                                                                   # 12 Dec kra116 SUPERSEDED PREMISES (GPU kra108 v4-v6: the wrong beliefs the gate let
     for i_, e_ in enumerate(model.__dict__.get('_rec_fs') or []):             #   through were chains over a fact that CHANGED - the old premise was read and
@@ -2226,7 +2226,7 @@ def _belief_gate(model, vis, W, rules, GS, S_slot, NR=(), sup_chk=False):
         return gst, gok
     print(f"  [SYSTEM ANSWER PATH, MEMORY GATE | visit {vis + 1}] kra108: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; "
           f"B its bridge) are supported by the memory of what was read; cut {tau:.3f}: 5% of {len(cs)} recorded chains {tau_r:.3f} (label-free; their median {np.median(cs):.3f})"
-          + (f", {'RAISED to' if tau_n > tau_r else 'already above'} 95% of {len(ns)} NULL chains (subjects with no record or belief; {tau_n:.3f}) [kra113]" if tau_n is not None else ''), flush=True)
+          + (f", {'RAISED to' if tau_n > tau_r else 'already above'} {nq:.0%} of {len(ns)} NULL chains (subjects with no record or belief; {tau_n:.3f}) [kra113]" if tau_n is not None else ''), flush=True)
     if tau_n is not None:                                                      # kra113: the cut's trade-off, every candidate label-free
         sw = [('recorded 5%', tau_r), ('recorded 20%', float(np.quantile(cs, 0.2))), ('null 90%', float(np.quantile(ns, 0.9))), ('null 95%', tau_n), ('null 99%', float(np.quantile(ns, 0.99)))]
         def cell(g, t_):
