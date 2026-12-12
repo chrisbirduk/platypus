@@ -4,7 +4,7 @@ Results go here as they come, with the conditions that limit them; negatives sta
 without an explicit seed are seed 0; local recall differences under about 0.15 are seed noise). GPU = Colab, 130 probes, pass 1 (10 visits).
 "Shadow" = a readout that fits a variant on one sleep's conclusions alone, applies it to the pre-edit weights, measures and removes it.
 
-**Latest:** "4-5 December: the familiarity gate's cost recovered from the read sentence" (0.91 right, 0 wrong at GPU visit 5; no false memories; the trunk learns read facts over visits). Before it: "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself". **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
+**Latest:** "11-12 December: the trunk proposes and memory vouches; a memory gate whose cut does not drift; facts that change by the same-subject check" (at the end of this file; GPU RTX PRO 6000, seed 5). Before it: "4-5 December: the familiarity gate's cost recovered from the read sentence" (0.91 right, 0 wrong at GPU visit 5; no false memories; the trunk learns read facts over visits). Before it: "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself". **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
 
 ## Words used carefully
 
@@ -7436,3 +7436,86 @@ Belief carried in the latent traces, not the trunk and not the wording:
   system's own unrecorded answers); else no answer. All cuts label-free.
 - The kra88 belief readout now covers never-read families (their answers are not recorded names; the energies of the model's own answer are used).
 - Code anchoring (inf_kmc_rulej_zema 0.8) was already on since kra54.
+
+
+## 11-12 December: the trunk proposes and memory vouches; a memory gate whose cut does not drift; facts that change by the same-subject check (kra103 to kra118)
+
+GPU: Colab RTX PRO 6000 (96 GB), pass 1, seed 5, one run per build, six visits unless noted. Local: five-domain harness, seed 6, three visits.
+"Visit" numbers are as printed in the logs (visit 1 = the first domain). kra89-kra102 (8-11 December) are not yet written up.
+
+### Builds
+
+| Build | What changed | Type |
+|---|---|---|
+| kra103 | complete-then-verify memory check on whitened trunk states; JEPA memory code (I-JEPA loss, whitened inputs) | readouts |
+| kra106 | speed: 20 diagnostic readouts off, larger and length-sorted batches; readouts for evidence traces, own candidates, two steps, trunk picks, updates | readouts (one error, below) |
+| kra108 | memory gate on the system answer path (premises of a PROBABLY chain verified by memory; cut 5% of recorded chains); route J's latent program search restored | answer path |
+| kra112 / kra113 | updates by mutual best match; trunk passes by caller; gate cut also above 95% of NULL chains (subjects with no record or belief) | readouts, answer path |
+| kra115 | kra113 + speed (one name-memory readout per state, one candidate count, evidence readouts every 2nd visit, shadow-edit readout off) + repeated-pass count | readouts |
+| kra116 | superseded premises in the gate (from the reader's records in reading order); updates by the same-subject check | answer path, readout |
+| kra117 | kra116 + step writes retracted only on contradiction (MODEL CHANGE) + memory description length + null cut at 90% (and from visit 2) | model, readouts |
+| kra118 | kra117 + memory proposes the candidates for open questions; byte-by-byte greedy part of one readout dropped; misfire costs batched; trunk passes by call site | readouts, speed |
+
+### The trunk proposes, memory vouches (right answers at about 1% false, all question groups, evaluation half)
+
+| Build, visit | Memory picks among the trunk's top 10 | Trunk's first, memory decides whether to answer (combined) | Trunk's first right on taught facts |
+|---|---|---|---|
+| kra106 GPU, v3 | 0.37 (0.6% false) | 0.59 (2.4%); at 5% false 0.62 vs 0.39 | 0.995 |
+| kra108 GPU, v4 | 0.37 | 0.63 (0.9%) | 0.997 |
+| kra108 GPU, v6 | - | 0.66 (0.5%) | - |
+| kra107 local, v3 | 0.35 | 0.13 | 0.38 |
+
+### Memory gate on the system answer path (PROBABLY before -> after the gate)
+
+| Build, visit | Cut | NEVER-READ families | WRITTEN, WRONG | WRITTEN right: right answers given | HELD BACK: right given |
+|---|---|---|---|---|---|
+| kra108 v3 | 5% recorded (0.569) | 0.28 -> 0.14 | 1 case | 0.93 -> 0.92 | - |
+| kra108 v4 | 5% recorded (0.474) | 0.17 -> 0.12 | 1.00 -> 0.92 (n 12) | 0.97 -> 0.94 | 0.82 -> 0.82 |
+| kra108 v5 | 5% recorded (0.451) | 0.20 -> 0.18 | 1.00 -> 0.95 (n 21) | 0.95 -> 0.94 | 0.80 -> 0.80 |
+| kra108 v6 | 5% recorded (0.567) | 0.17 -> 0.10 | 1.00 -> 0.73 (n 11) | 0.82 -> 0.79 | - |
+| kra115 v3 | 95% null (0.708) | 0.32 -> 0.07 | 1 case | 0.93 -> 0.81 | 0.89 -> 0.79 |
+| kra115 v4 | 95% null (0.716) | 0.18 -> 0.06 | 1.00 -> 0.44 (n 9) | 0.97 -> 0.82 | 0.78 -> 0.78 |
+| kra117 v3 | 90% null (0.738) | 0.30 -> 0.05 | 0.50 -> 0.50 (n 2) | 0.93 -> 0.82 | 0.86 -> 0.75 |
+| kra117 v4 | 90% null (0.668) | 0.14 -> 0.07 | 0.90 -> 0.30 (n 10) | 0.96 -> 0.83 | 0.78 -> 0.78 |
+| kra117 v5 | 90% null (0.640) | 0.20 -> 0.06 | 1.00 -> 0.57 (n 21) | 0.95 -> 0.86 | 0.80 -> 0.80 |
+| kra117 v6 | 90% null | 0.12 -> 0.05 | 1.00 -> 0.75 (n 12) | 0.82 -> 0.76 | 0.71 -> 0.71 |
+| kra117 local v3 | 95% null | 0.04 -> 0.00 | 0.75 -> 0.00 (n 24) | 0.90 -> 0.55 | 0.13 -> 0.09 |
+
+- The cut set from recorded chains alone falls as the store grows; the null cut holds. The kra115 CUTS line (v3: NEVER-READ 0.10 at WRITTEN right 0.89 for 90% null, 0.07 at 0.81 for 95%) chose 90% for kra117.
+- Superseded premises (kra116/117): 23 subject-relation pairs with two recorded answers by visit 4; blocked 0.10 of wrong written beliefs at visits 4-5, none of them right. Most wrong beliefs do not come through a superseded premise.
+
+### Facts that change (100 taught facts given a newer rival sentence; the old sentence stays)
+
+| Build, visit | Rule | Updated: new / old | Unchanged: right (trunk alone) | False conflict on unchanged |
+|---|---|---|---|---|
+| kra106 v3 | recency, threshold | 0.42 / 0.33 | 0.60 (pick by support 0.67) | 1.00 |
+| kra108 v6 | recency, threshold | 0.78 / 0.16 | - | 0.87 |
+| kra115 v2 | mutual best match | 0.26 / 0.65 | 0.86 (0.94) | 1.00 |
+| kra115 v4 | mutual best match | 0.41 / 0.57 | 0.86 (1.00) | 1.00 |
+| kra112 local v3 | mutual best match | 0.67 / 0.01 | 0.18 (0.44) | 1.00 |
+| kra117 v2 | same subject | 0.33 / 0.65 | 0.98 (0.94) | 0.003 |
+| kra117 v4 | same subject | 0.45 / 0.55 | 0.99 (1.00) | 0.013 |
+| kra117 v6 | same subject | 0.72 / 0.28 | 0.99 (0.99) | 0.017 |
+
+The trunk's first answer on updated facts is the old one every time (new 0.00).
+
+### Inferences, forgetting, evidence
+
+- Route J's latent program search off in kra106 (a lean-preset error): no rules learned, 0 inferences written by visit 3 (kra103: 55). Restored in kra108: rules found at visit 2-3, 61 step writes at visit 3, 80 by visit 6, all right.
+- Retraction on contradiction only (kra117): 80 inferences kept through abstaining re-derivations, 0 retracted; 75 at visit 6, all right (kra108 retracted 9 right ones at visit 6). Trunk's own chain (store and memory off) on held-back families never written: 0.48 at visit 6 (kra115: 0.35); planted 0.78.
+- Held-out BPC at the end vs right after the domain's own visit (kra117): Gutenberg 1.882 -> 1.898, Wikipedia 1.973 -> 1.962, ArXiv 1.907 -> 1.899, PubMed 1.628 -> 1.657, FreeLaw 1.539 -> 1.564. kra108: +0.004 / -0.006 / -0.005 / +0.030 / +0.027. Routing 6/6.
+- Two steps verified (kra106 v3): both premises stored, verified answer 0.98 (trunk's own chain 0.95); second premise's source removed, verified 0.05 (trunk 0.97); all chains 0.51 right at about 2% false.
+- Evidence traces (kra106 v3): taught facts whose source sentence was evicted, verified first 1.00 with a 27-28 byte trace kept vs 0.15 with nothing kept.
+- Open questions without a list: the trunk's own ten candidates hold the answer for 0.31-0.49 of taught facts (right at 1% false 0.11-0.12). Memory proposes (kra118 v2): 0.37 (verified first 0.32; right at 1% 0.10; with the trunk's own 0.43 / 0.12). The memory code is queried with the question alone and was trained on full statements.
+- Memory description length (kra117): 40,000 sentences, raw 4.14 MB -> 0.83 MB given the trunk (0.20; 0.18 at visit 6); 14-21% under 1 bit a byte. Pruning those under 0.5 bits a byte (13% of sentences, 1% of the bits): right at 1% false 0.36 -> 0.25.
+
+### Speed
+
+| Build | Visit 3 starts | Visit 5 starts | Six visits | Timed functions, visit 3 |
+|---|---|---|---|---|
+| kra103 | 58.4 min | - | about 2 h 45 min (estimate) | 1,675 s |
+| kra108 | 43.3 min | 68.3 min | about 1 h 58 min | 1,405 s |
+| kra117 | 42.8 min | 65.9 min | about 1 h 52 min | 1,291 s |
+
+kra117 whole run: 100.9 timed minutes; trunk passes 30.3 min (201,779 calls). Repeated identical passes 0.1-14% (no cache). Largest call site at kra118 visit 2: greedy decoding in the open-question readouts, 33,280 passes, 216 s.
+
