@@ -545,8 +545,10 @@
   "inf_cverify_jepa_regs": "none,vicreg:1",
   "inf_cverify_jepa_ema": 0.99,
   "inf_ws_bs": 512,
-  "_kra106": "kra106 = kra103 + SPEED, the model unchanged: LEAN READOUTS (20 diagnostic readouts off: inf_bench_swap, inf_bytes_av, inf_bytes_bprobe, inf_cverify_jepa, inf_distill_chain_conf, inf_distill_ever, inf_distill_probe_rank, inf_distill_probe_recog, inf_fm_cost, inf_fm_evict_sim, inf_kmc_keyread, inf_kmc_rulej_e2, inf_kmc_rulej_ens, inf_kmc_rulej_search, inf_lc, inf_lc_agree, inf_lc_belief, inf_mquake_jsep, inf_mquake_readout, inf_nm_trace; kept every visit: consolidation (inf_distill_probe_n), complete-then-verify on whitened states (contrastive, top 3 and 10), the system answer path, the inference evaluation, forgetting and BPC) + LARGER BATCHES (inf_ws_bs 512: state, candidate-scoring and generation helpers, rows sorted by length; results unchanged) + three readouts tested locally on 12 Dec: EVIDENCE TRACES (inf_cverify_trace: evicted sources, 26-byte statement traces), the trunk's OWN CANDIDATES (inf_cverify_open 10) and TWO-STEP ANSWERS each step verified (inf_cverify_chain 150; same-relation chains allowed)",
+  "_kra106": "kra106 = kra103 + SPEED, the model unchanged: LEAN READOUTS (20 diagnostic readouts off: inf_bench_swap, inf_bytes_av, inf_bytes_bprobe, inf_cverify_jepa, inf_distill_chain_conf, inf_distill_ever, inf_distill_probe_rank, inf_distill_probe_recog, inf_fm_cost, inf_fm_evict_sim, inf_kmc_keyread, inf_kmc_rulej_e2, inf_kmc_rulej_ens, inf_kmc_rulej_search, inf_lc, inf_lc_agree, inf_lc_belief, inf_mquake_jsep, inf_mquake_readout, inf_nm_trace; kept every visit: consolidation (inf_distill_probe_n), complete-then-verify on whitened states (contrastive, top 3 and 10), the system answer path, the inference evaluation, forgetting and BPC) + LARGER BATCHES (inf_ws_bs 512: state, candidate-scoring and generation helpers, rows sorted by length; results unchanged) + three readouts tested locally on 12 Dec: EVIDENCE TRACES (inf_cverify_trace: evicted sources, 26-byte statement traces), the trunk's OWN CANDIDATES (inf_cverify_open 10) and TWO-STEP ANSWERS each step verified (inf_cverify_chain 150; same-relation chains allowed) + THE TRUNK PICKS, MEMORY VOUCHES (inf_cverify_vouch) and FACTS THAT CHANGE (inf_cverify_update 100) readouts",
   "inf_cverify_trace": 1,
   "inf_cverify_open": 10,
-  "inf_cverify_chain": 150
+  "inf_cverify_chain": 150,
+  "inf_cverify_vouch": 1,
+  "inf_cverify_update": 100
 }
