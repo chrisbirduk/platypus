@@ -22,6 +22,12 @@ from platypus.common import _fail
 from platypus.inference.compress import _cg_auc, _cg_bits
 
 _PM = {}
+
+
+class _SkipEval86(Exception):
+    """kra86: the seeded reader was trained for confirmation only; skip the wording readout's evaluation."""
+
+
 _SENT = re.compile(r'[^.!?]+[.!?]*')
 
 
@@ -272,7 +278,12 @@ def premises_readout(model, cfg, S_slot, vis):
                            f"B's own surprise {a9(-ov)} | distance {a9(dv)} | agreement (other documents) {a9(np.log1p(ag))} | gain + distance + agreement (ranks) {a9(rk2(gv) + rk2(dv) + rk2(np.log1p(ag)))}")
         except Exception as e: _fail('inference.premises:subst'); msg.append(f"SUBSTITUTION READER unavailable ({type(e).__name__}: {e})"[:160])
     scE = {}
-    if int(getattr(cfg, 'inf_premises_wording', 0)) and len(RB) >= 100 and nD >= 1000:   # 19 Nov kra9 SELF-TRAINED WORDING READER (label-free; labels for evaluation):
+    _PM.pop('rdscore', None)                                                   # 7 Dec kra86: never reuse an earlier readout's scores (lengths differ: the fallback line says so)
+    rdr86 = int(getattr(cfg, 'inf_rti_reader', 0)) and (int(getattr(cfg, 'inf_rti_conf_rated', 0)) or float(getattr(cfg, 'inf_rcode_reader', 0.0)) > 0)   # 7 Dec kra86 BUG FIX
+    wrd86 = int(getattr(cfg, 'inf_premises_wording', 0)); t86 = time.time()   #   (MODEL CHANGE): the seeded reader feeds RATED CONFIRMATION and the reader's graph, but
+    if (wrd86 or rdr86) and len(RB) >= 100 and nD >= 1000:                    #   trained only under the wording READOUT, off in the lean presets since kra74 - every GPU run
+                                                                               #   since confirmed on any record. inf_rti_reader 1 trains it for them; the evaluation stays off.
+                                                                               # 19 Nov kra9 SELF-TRAINED WORDING READER (label-free; labels for evaluation):
         try:                                                                   #   usefulness over time (would the stored pair predict the other name when one turns up
             from sklearn.feature_extraction.text import HashingVectorizer       #   again? hits minus misses, weighted by surprise) gives pseudo-labels on the store's
             from sklearn.linear_model import LogisticRegression                  #   records seen in other documents; a logistic regression on the words between the
@@ -327,6 +338,10 @@ def premises_readout(model, cfg, S_slot, vis):
                 if float(getattr(cfg, 'inf_rcode_reader', 0.0)) > 0:          # the reader's score for every store record (the compressed fact table's graph, kra13)
                     _PM['rdscore'] = np.concatenate([clf.decision_function(hv.transform([txw(RD[i]) for i in range(j, min(nD, j + 200000))])) for j in range(0, nD, 200000)])
                 if kn9 or rv9: msg.append(f"READER TEACHING: + {kn9} records of confirmed inferences, + {rv9} ReVerb phrase records, multi-instance rounds {int(getattr(cfg, 'inf_premises_mi', 0))}")
+                if rdr86: print(f"  [READER FOR CONFIRMATION | visit {vis + 1}] kra86: seeded reader trained on {len(ps9) + len(ng9)} records ({len(ps9)} related); scores for "
+                                f"{0 if _PM.get('rdscore') is None else len(_PM['rdscore'])} of {nD} store records (rated confirmation, reader graph); evaluation "
+                                f"{'on' if wrd86 else 'off'}; {time.time() - t86:.0f} s", flush=True)
+                if not wrd86: raise _SkipEval86()                              # kra86: the readout's evaluation only under inf_premises_wording
                 def ev(L, own_of, yy):
                     sw = clf.decision_function(hv.transform([txw(r) for r in L])); dv_ = -np.array([r[5] for r in L], float)
                     uu = np.array([usew(r, own_of(r)) for r in L]); sn = ~np.isnan(uu); rk3 = lambda x: np.argsort(np.argsort(x, kind='stable'), kind='stable').astype(float)
@@ -385,6 +400,7 @@ def premises_readout(model, cfg, S_slot, vis):
                     msg.append(f"STATE READER (the trunk's own states, last block; {k9} + {k9} pseudo-labelled training records) || benchmark records: STATES {a8(sB9, yB)} | word counts {a8(swB, yB)} | "
                                f"states + words (ranks) {a8(rk8(sB9) + rk8(swB), yB)} || held-out distant {len(tS)}: STATES {a8(sD9, yD9)} | word counts {a8(swD, yD9)} | "
                                f"states + words {a8(rk8(sD9) + rk8(swD), yD9)} || CURVE over readouts (visit: benchmark AUC): " + ", ".join(f"{v_}: {a_:.3f}" for v_, a_ in _PM['states_curve']))
+        except _SkipEval86: pass
         except Exception as e: _fail('inference.premises:wording'); msg.append(f"WORDING READER unavailable ({type(e).__name__}: {e})"[:160])
         if int(getattr(cfg, 'inf_premises_parse', 0)) and locals().get('clf') is not None:     # 19 Nov kra10 PARSER READER (readout; spaCy en_core_web_sm, an outside parser, by the user's
             try:                                                               #   decision): the dependency path between the two names in the record's text (labels, the
@@ -460,6 +476,7 @@ def premises_readout(model, cfg, S_slot, vis):
 
 
 _RTI_R = 'is connected to'
+_HEDGE = 'probably'                                                       # 7 Dec kra87: the hedge word of inferences taught as inferences
 
 
 def rti_ent(k, w, **kw):
@@ -789,7 +806,7 @@ def _rcode_step(model, cfg, S_slot, seen, RD, vis):
     t0 = time.time(); LAB = _PM['LAB']; W = _PM.setdefault('rti', {}); nD = len(RD); hf = float(getattr(cfg, 'inf_rcode_hold', 0.1))
     ndv_ = (max(r[0] for r in RD) + 1) if RD else 0; _PM['ndv_now'] = int(ndv_)   # 17 Nov: composed writes are judged from here
     if int(getattr(cfg, 'inf_rret', 0)):
-        try: _rret_judge(cfg, RD, ndv_, vis)
+        try: _rret_judge(cfg, RD, ndv_, vis, model, S_slot)
         except Exception as e9:
             _fail('inference.premises:rret'); print(f"  [RETRACTION TRIGGER | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
     hold = lambda d: zlib.crc32(b'rcode%d' % int(d)) % 1000 < hf * 1000
@@ -949,7 +966,7 @@ def _rret_listlike(r):
     return False
 
 
-def _rret_judge(cfg, RD, ndv_, vis):
+def _rret_judge(cfg, RD, ndv_, vis, model=None, S_slot=None):
     """14 Nov RETRACTION TRIGGER (inf_rret; THE ONE MODEL CHANGE of cg27a_rret). Each written inference not yet judged, written at an earlier
     readout, is judged by what the store has read SINCE it was written (documents ndv at the write .. now), label-free: SHORT = records stating
     the pair with 3 or fewer words between the names; PMI = log((documents stating the pair + 0.5) x documents read / (documents naming A + 1)
@@ -990,8 +1007,45 @@ def _rret_judge(cfg, RD, ndv_, vis):
         if not TN:
             print(f"  [CONFIRM AND CONSOLIDATE | visit {vis + 1}] nothing tentative to judge ({len(W)} written)", flush=True); return
         fv = int(getattr(cfg, 'inf_rti_fade', 4)); cf9, fd9, st9 = [], [], []
-        for k in TN:
+        if int(getattr(cfg, 'inf_mdl_keep', 0)) and model is not None:        # 9 Dec kra92 COMPRESSION KEEP RULE (inference.mdlkeep): bits decide, not wording
+            from platypus.inference.mdlkeep import mdl_update
+            from platypus.inference.compress import _cg_auc
+            old9 = {k: bool(rel9[frozenset(k)] >= cm9 and (cdn9 <= 1 or len(dc9[frozenset(k)]) >= cdn9)) for k in TN}   # what the relational-record rule would do (readout)
+            cost9, lam9, inf9 = mdl_update(model, cfg, S_slot, RD, TN, W, ndv_, vis); bd9 = []
+            nul9 = int(getattr(cfg, 'inf_mdl_null', 0)); raw9 = []             # kra93 FREQUENCY NULL: keep needs saving > cost AND saving > the null's
+            for k in TN:
+                w = W[k]; m9 = float(w.get('mdl', 0.0)); x9 = m9 - float(w.get('mdl0', 0.0))
+                if nul9 and m9 > cost9: raw9.append(w['truth'])                #   (what the raw rule alone would keep: readout)
+                if m9 > cost9 and (not nul9 or x9 > 0): w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False, mdlkept=vis); cf9.append(w['truth'])
+                elif m9 < -cost9: w.update(tent=False, faded=vis, state='faded', judged=vis, flag=True, ret=False, mdlbad=vis); fd9.append(w['truth']); bd9.append(w['truth'])
+                elif vis - w['vis'] >= fv: w.update(tent=False, faded=vis, state='faded', judged=vis, flag=True, ret=False); fd9.append(w['truth'])
+                else: st9.append(w['truth'])
+            rr = lambda L: f"{len(L)} (right {np.mean([bool(x) for x in L]):.2f})" if L else "0"
+            y9 = np.array([bool(W[k]['truth']) for k in TN]); mv9 = np.array([float(W[k].get('mdl', 0.0)) for k in TN]); ev9 = np.array([int(W[k].get('mdl_n', 0)) > 0 for k in TN])
+            au9 = lambda m_: _cg_auc(mv9[m_ & y9], mv9[m_ & ~y9]) if (m_ & y9).any() and (m_ & ~y9).any() else float('nan')
+            allc = [w['truth'] for w in W.values() if w.get('state') == 'confirmed']; allf = [w['truth'] for w in W.values() if w.get('state') == 'faded']
+            print(f"  [COMPRESSION KEEP RULE | visit {vis + 1}] MODEL CHANGE (inf_mdl_keep): a tentative inference is KEPT (taught) when the trunk + the link codes the "
+                  f"text read since its write in more than {cost9:.1f} bits less than the trunk alone (cost = 2 log2 {inf9['names']} names), FADES when it costs more than that, "
+                  f"else waits ({fv} visits) || measured on {inf9['spans']} record spans naming a tentative name; lam by match depth {[round(x, 3) for x in lam9]} (EM on "
+                  f"{inf9['lam_preds']} predictions of links read earlier, {inf9['lam_spans']} spans) | {int(ev9.sum())} of {len(TN)} with evidence; KEPT now {rr(cf9)} | "
+                  f"FADED now {rr(fd9)} (by cost {rr(bd9)}) | waiting {rr(st9)} || ALL SO FAR confirmed {rr(allc)}, faded {rr(allf)} || evaluation only: AUC right vs wrong of the "
+                  f"saving {au9(ev9):.3f} (with evidence) | the RELATIONAL-RECORD rule would confirm {rr([W[k]['truth'] for k in TN if old9[k]])}; both {rr([W[k]['truth'] for k in TN if old9[k] and W[k].get('mdlkept') == vis])}"
+                  + (f" || FREQUENCY NULL (inf_mdl_null): kept only if the saving also beats the same link with a partner of the same store frequency; the "
+                     f"raw rule alone would keep {rr(raw9)} | AUC right vs wrong of the EXCESS (saving - null) "
+                     f"{(lambda xv: _cg_auc(xv[ev9 & y9], xv[ev9 & ~y9]) if (ev9 & y9).any() and (ev9 & ~y9).any() else float('nan'))(np.array([float(W[k].get('mdl', 0.0)) - float(W[k].get('mdl0', 0.0)) for k in TN])):.3f} vs raw saving {au9(ev9):.3f}" if nul9 else "")
+                  + f" | e.g. " + "; ".join(f"{k[0]} ~ {k[1]} {W[k].get('mdl', 0.0):+.0f} bits ({'right' if W[k]['truth'] else 'wrong'})" for k in sorted(TN, key=lambda k: -abs(W[k].get('mdl', 0.0)))[:4]), flush=True)
+            return
+        fix9 = int(getattr(cfg, 'inf_rti_fadefix', 1)); fx9 = 0                # 9 Dec kra93 FIX: the fade 'elif' below binds to the re-word 'if', so a pair CONFIRMED
+        for k in TN:                                                           #   now (and not re-worded) was also counted tentative, or FADED if aged >= fv
             w = W[k]; fk = frozenset(k)
+            ok9 = rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9)
+            if fix9 and ok9:
+                w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False); cf9.append(w['truth'])
+                if int(getattr(cfg, 'inf_rti_conf_retype', 0)) and rw9.get(fk):
+                    cl9 = [x for x in rw9[fk] if 1 <= len(x[1].split()) <= 4 and all(t.isalpha() for t in x[1].split()) and x[1] not in _RRET_LISTW and x[1] not in ('and', 'or', 'with', 'to')]
+                    if cl9: X9, w9_, Y9 = collections.Counter(cl9).most_common(1)[0][0]; w.update(th=X9, tw=w9_, tt=Y9, retyped=vis)
+                continue
+            if not fix9 and ok9 and not (int(getattr(cfg, 'inf_rti_conf_retype', 0)) and rw9.get(fk)) and (vis - w['vis'] >= fv): fx9 += 1   # (old path: confirmed then faded)
             if rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9): w.update(tent=False, conf=vis, ndc=ndv_, state='confirmed', judged=vis, flag=False, ret=False); cf9.append(w['truth'])
             if rel9[fk] >= cm9 and (cdn9 <= 1 or len(dc9[fk]) >= cdn9) and int(getattr(cfg, 'inf_rti_conf_retype', 0)) and rw9.get(fk):   # 21 Nov kra23 RE-WORD ON
                 cl9 = [x for x in rw9[fk] if 1 <= len(x[1].split()) <= 4 and all(t.isalpha() for t in x[1].split()) and x[1] not in _RRET_LISTW and x[1] not in ('and', 'or', 'with', 'to')]
@@ -1005,7 +1059,8 @@ def _rret_judge(cfg, RD, ndv_, vis):
         print(f"  [CONFIRM AND CONSOLIDATE | visit {vis + 1}] MODEL CHANGE: tentative inferences judged on documents read since their write (a relational record of the pair "
               f"confirms; unconfirmed after {fv} visits fade - removed, never taught against): CONFIRMED now {rr(cf9)} | FADED now {rr(fd9)} | still tentative {rr(st9)} || "
               f"ALL SO FAR: confirmed {rr(allc)}, faded {rr(allf)}, tentative {rr([w['truth'] for w in W.values() if w.get('tent')])} | any later record of the pair "
-              f"(plain recurrence, evaluation) {sum(1 for k in TN if any9[frozenset(k)])} of {len(TN)}", flush=True)
+              f"(plain recurrence, evaluation) {sum(1 for k in TN if any9[frozenset(k)])} of {len(TN)}"
+              + ("" if fix9 else f" | OLD PATH (inf_rti_fadefix 0): confirmed then faded in the same pass {fx9}"), flush=True)
         return
     groups = collections.defaultdict(list)
     for k, w in W.items():
@@ -1105,16 +1160,20 @@ def rti_write(model, cfg, S_slot, ents, held, ctl, vis):
     W = _PM.get('rti') or {}
     if not W:
         print(f"  [REAL-TEXT INFERENCE WRITES | visit {vis + 1}] none yet", flush=True); return ents, held
-    nup = 0
+    nup = 0; hdg87 = int(getattr(cfg, 'inf_rti_hedge', 0))                   # 7 Dec kra87 HEDGED TEACHING (MODEL CHANGE): inferences taught AS INFERENCES
     for e in ents + held:                                                      # 16 Nov RETYPE ON CONFIRMATION: pool entries follow their ledger entry's new type
         if is_rti(e):
             w9 = W.get(rti_wkey(e)) or {}
-            if w9.get('retyped') is not None and (e['A'], e['r'], e['ans']) != (w9['th'], w9['tw'], w9['tt']):
-                e.update(A=w9['th'], r=w9['tw'], ans=w9['tt']); e['pfs'] = [f"{e['A']} {e['r']} "]; nup += 1
+            tw86 = (_HEDGE + ' ' + w9['tw']) if hdg87 and w9.get('tw') else w9.get('tw')   # 7 Dec kra87: the confirmed wording, hedged when inf_rti_hedge
+            if w9.get('retyped') is not None and (e['A'], e['r'], e['ans']) != (w9['th'], tw86, w9['tt']):
+                e.update(A=w9['th'], r=tw86, ans=w9['tt'], r0=w9['tw']); e['pfs'] = [f"{e['A']} {e['r']} "]; nup += 1
     if nup: print(f"  [RETYPE ON CONFIRMATION | visit {vis + 1}] {nup} taught inferences now taught in their confirming wording", flush=True)
     have = {repr(e['key']) for e in ents + held}; T_, H_, U_, X_ = [], [], [], []
     for (A_, C_), w in W.items():
-        e = rti_ent((A_, C_), w, seen=2, src=(), rm=w['vis'], truth=w['truth'], novel=w.get('novel')); e['pfs'] = [f"{e['A']} {e['r']} "]
+        e = rti_ent((A_, C_), w, seen=2, src=(), rm=w['vis'], truth=w['truth'], novel=w.get('novel'))
+        e['r0'] = e['r']
+        if hdg87: e['r'] = _HEDGE + ' ' + e['r']                                #   ('A probably is connected to C'): usable, never stated as read (route 3)
+        e['pfs'] = [f"{e['A']} {e['r']} "]
         if repr(e['key']) in have: continue
         hc = float(getattr(cfg, 'inf_rti_ctl', 0.0))                          # 13 Nov: its own held-back share (a third in cg27a_rti2), else the pool's fifth
         held_ = (zlib.crc32((repr(e['key']) + '|rti').encode()) % 1000 < hc * 1000) if hc > 0 else ctl(e)
@@ -1123,6 +1182,10 @@ def rti_write(model, cfg, S_slot, ents, held, ctl, vis):
         if w.get('ret') and not held_: e['flag'] = True; X_.append(e); continue   # 14 Nov cg27a_rret: RETRACTED - no longer taught (unlikelihood rows)
         if w.get('flag'): e['flag'] = True
         (H_ if held_ else T_).append(e)
+    if hdg87 and int(getattr(cfg, 'inf_rti_hedge_ul', 0)):                   # 7 Dec kra87 PROVENANCE CONTRAST (MODEL CHANGE, inf_rti_hedge_ul): every taught hedged
+        model.__dict__['_rti_plainul'] = [e for e in list(ents) + T_ if e.get('r0') and e['r'].startswith(_HEDGE + ' ')]   #   inference also gets unlikelihood rows
+        print(f"  [PROVENANCE CONTRAST | visit {vis + 1}] {len(model.__dict__['_rti_plainul'])} taught inferences: answer pushed UP as an inference ('A {_HEDGE} r C') and "
+              f"DOWN as read ('A r C', the plain wording, unlikelihood rows next visit)", flush=True)   #   under the PLAIN wording (built in distill with the retraction rows)
     old = lambda L, t: [e for e in L if e['rm'] < vis and e['truth'] is t]
     g = lambda d: f"{d['facts'][0]:.2f} ({d['facts'][1]})"
     rec = {t: (_dt_recall(model, S_slot, old(T_, t)), _dt_recall(model, S_slot, old(H_, t))) for t in (True, False, None)}
@@ -1152,6 +1215,23 @@ def rti_write(model, cfg, S_slot, ents, held, ctl, vis):
             return f"{np.mean(hit):.2f} ({len(hit)})" if hit else "nan (0)"
         tr_ = lambda L, t: [e for e in L if e['truth'] is t]
         dl_ = (model.__dict__.get('_dtw') or {}).get('rtil') or []
+        if hdg87:                                                              # 7 Dec kra87 READOUT, HEDGED TEACHING: the same candidates asked AS READ ('It is on
+            def rq_(L, qf):                                                    #   record that A r ', never taught: a FALSE MEMORY if a wrong inference comes first) and
+                L = [e for e in L if e['rm'] < vis][:150]; hit = []            #   AS AN INFERENCE ('A probably r ': the inference still usable). Success: taught under
+                for e in L:                                                    #   'on record' near HELD BACK, under 'probably' high
+                    alts = [x for x in pool_ if x not in (e['ans'], e['A'])]
+                    if len(alts) < 9: continue
+                    cs = [e['ans']] + [alts[j] for j in rr_.choice(len(alts), 9, replace=False)]; q = qf(e)
+                    if len(q.encode('latin-1', 'replace')) + max(len(c) for c in cs) + 2 > sq_: continue
+                    hit.append(int(_dw_cand_mc(model, int(S_slot(e['d'])), q, cs) == 0))
+                return f"{np.mean(hit):.2f} ({len(hit)})" if hit else "nan (0)"
+            qR = lambda e: f"It is on record that {e['A']} {e.get('r0', e['r'])} "; qH = lambda e: f"{e['A']} {_HEDGE} {e.get('r0', e['r'])} "
+            try:
+                print(f"  [HEDGED INFERENCES | visit {vis + 1}] rank among 10 from the trunk (chance 0.10), asked AS READ ('It is on record that A r', a false memory if wrong) vs "
+                      f"AS AN INFERENCE ('A {_HEDGE} r'): TAUGHT right {rq_(tr_(T_, True), qR)} vs {rq_(tr_(T_, True), qH)} | TAUGHT WRONG {rq_(tr_(T_, False), qR)} vs "
+                      f"{rq_(tr_(T_, False), qH)} || HELD BACK right {rq_(tr_(H_, True), qR)} vs {rq_(tr_(H_, True), qH)} | HELD BACK wrong {rq_(tr_(H_, False), qR)} vs "
+                      f"{rq_(tr_(H_, False), qH)}", flush=True)
+            except Exception as e9: print(f"  [HEDGED INFERENCES | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:200], flush=True)
         print(f"  [REAL-TEXT INFERENCE RANK RECALL | visit {vis + 1}] the answer first among itself and 9 held-back answers (chance 0.10), from the trunk, test wording: TAUGHT right "
               f"{rk_(tr_(T_, True))} / wrong {rk_(tr_(T_, False))} | HELD BACK right {rk_(tr_(H_, True))} / wrong {rk_(tr_(H_, False))}"
               + (f" | UNPREDICTED right {rk_(tr_(U_, True))} / wrong {rk_(tr_(U_, False))}" if U_ else '')

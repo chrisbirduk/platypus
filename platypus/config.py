@@ -99,13 +99,6 @@ class Config:
     polar_diag=False                # print, once per domain, whether token angles separate old from new content (no training effect)
     data_free=False                 # NO stored samples: sensitivity from each domain's last live batches, orthogonal
     cov_every=10; cov_tokens=512    # data-free covariance sampling: every N steps, token subsample size
-    topic_k=16; topic_h=1024; topic_window=128
-    topic_center='running'          # profiles centred on a running mean: 'running' (centroids stored centred: drift as the mean
-    topic_cover=0.05                # head-coverage: a topic 'knows' a domain if it got >= this share of its training contexts
-    topic_temp=0.03                 # softness of topic assignment (centred cosine / temp)
-    topic_new=0.2                   # a context is 'unmatched' when its best centred cosine is below this
-    topic_jump=0.05; topic_gap=50   # open a topic when the unmatched share jumps this far above its long-term level
-    topic_lr=0.2; topic_mature=300.0
     reserve_mult=0                  # 0 = off (growth as before); 16 = x16 state and MLP units allocated at init
     init_state_mult=2.0             # initially active state units = d_state * this (2.0 ~ first-domain width of the growth runs)
     init_mlp_mult=1.0               # initially active MLP units = 2*d_model * this
@@ -214,7 +207,6 @@ class Config:
                                     #   AND its BPC is within infer_delta_rep of its reference, else a NEW slot (cg8: the representation jump flagged every
                                     #   revisit, the loss jump only half; the loss jump flagged every new domain)
     infer_margin=0.6
-    infer_delta_rep=0.6
     infer_drift_fix=0               # cg20x ROUTING FIX: slot gaps corrected for trunk drift, measured on each slot's own dream-bank rows (see route_fix)
     infer_proto_gap=0.0             # cg14d: >0 = with the gap rule, a clear prototype overrides only if ITS slot's BPC is within this many bits of that slot's
                                     #   own reference. All 4 overrides so far: correct ones (Gutenberg) +0.013 / +0.088 / +0.102, the wrong one (cg14 visit 14:
@@ -226,23 +218,7 @@ class Config:
     ctx_carry=False                 # CONTINUOUS CONTEXT: every batch row is a lane that reads its part of the shard in order, and each block's delta-rule
     ctx_lanes=False                 #   control: the same lanes (consecutive segments) without carrying the memory
     ctx_bptt=1                      # WRITE-PATH TRAINING ON REAL TEXT (with ctx_carry): every training row is K = ctx_bptt CONSECUTIVE segments of its lane
-    ctx_bptt_from=1                 #   CURRICULUM (short first - essential in the passkey test): visits 1..ctx_bptt_from train single segments, later
-    oracle_batches=64
-    oracle_lams=(1e-2,1e-1,1.0,10.0)
-    oracle_scales=(0.25,0.5,1.0)        #   S* also scaled by each of these (the trunk was trained reading memories of the delta rule's own scale)
-    oracle_gd_lr=0.01
-    oracle_persist=True             #   also the PERSISTENT-READ oracle: S* read at EVERY position (out += scale S* k~, no decay) instead of as the window's
-    oracle_pscales=(0.1,0.25,0.5,1.0)   #   initial state (which the short-horizon decay gates fade within the window); oracle_gd optimises it too
-    oracle_adapter=()               #   ranks of a LOW-RANK ADAPTER ORACLE: per domain, x += B (A hn) beside every block's MLP (A random, B zero, as LoRA),
-    oracle_ad_steps=300
-    oracle_ad_lr=0.003
     real_w_pass=()                  # REAL-TEXT LOSS WEIGHT PER PASS, e.g. (1.0, 0.0): in pass 2 the weights get NO gradient from the real text's labels (the
-    mk_dream=0                      # MEMORY-KEYED DREAMS (context distillation from episodic memory): every mk_every steps the delta-rule memories at the end
-    mk_every=4
-    mk_rows=8
-    mk_pool=128
-    mk_w=1.0
-    mk_teacher='mem'                #   'mem' = teacher reads with the snapshot memory; 'none' = control (teacher without memory: self-distillation)
     recon_w=0.0                     # REPLAY TRAINING (memory as a CONDUIT): with real-text gradient on, recon_rows windows per step are encoded into their
     recon_rows=8                    #   end-of-window delta-rule memory (differentiable) and the model is trained to REGENERATE each window starting from its
     recon_mark=False                # REPLAY TRAINING v2 (harness encoder/decoder): each of recon_rows random cd_seg-byte SEGMENTS is encoded into its
@@ -304,8 +280,6 @@ class Config:
     cd_floor_every=4                #   at weight 0: only every this-many-th conduit call generates (to keep measuring), the others skip
     cd_buf=0.0                      # v9f REPLAY BUFFER: share of each pass-2 conduit step's windows taken (at random) from a short-lived buffer
     cd_buf_visits=2                 #   of OTHER domains' verified replay windows, kept for this many later visits
-    cd_buf_per_step=1               #   windows stored per conduit step
-    cd_buf_cap=400                  #   max windows kept per domain visit
     cd_buf_detach=False             # v9g: buffered windows read with their domain's head + private units DETACHED (they train the shared trunk only)
     cd_graph=False                  # SPEED: conduit replay generation recorded as CUDA GRAPHS (one per byte position and batch size; replayed with one
                                     #   launch instead of hundreds). The SAME model forward as the eager path (same kernels for the same batch size);
@@ -370,48 +344,16 @@ class Config:
     cd_fixed=False                  # conduit teacher FIXED for the whole no-real-text phase: the weights at its first conduit step (= end of the last
                                     #   real-text pass; the harness 'hippocampus'), instead of each visit's start (whose replay skill erodes)
     recon_diag=False                # at the run end: REPLAY FIDELITY per domain - held-out BPC of a window read starting from ITS OWN snapshot vs from none
-    mk_gen='mem'                    #   'mem' = dreams generated starting from the snapshot memory; 'none' = from an empty memory (pure self-dreams control)
     ctx_jump=0                      #   >0: every ctx_jump segments all lanes jump to fresh random places (memory reset): episodes of ctx_jump segments,
     ctx_jump_keep=False             #   True: the memory is NOT reset at a jump - each episode starts from the memory of another document of the same
     slot_mem=False                  # MEDIUM-TIMESCALE MEMORY PER SLOT: every slot d keeps a persistent delta-rule state S_d per block; its real rows start
     slot_mem_gamma=0.98
     dream_pair_full=False           # WRITE-PATH TRAINING (with dream_pair > 0 for the 2 x length bank): every dream row is a WHOLE 2 x seq_len dream
-    slot_mem_reenc=0                # >0: at every visit end each other slot's memory is RE-ENCODED with the current weights: S_d = mean segment-end
     dream_pair=0.0                  # PAIRED-DREAM EPISODES (learning to use carried memory): the bank holds 2 x seq_len dreams with stored targets from the
     eval_ctx=0                      # evaluation windows of (1 + eval_ctx) x seq_len bytes, scored on the last seq_len bytes only (long-context reading)
     guard=False                     # EARLY DRIFT GUARD (needs bank_hold >= guard_rows): in the first guard_span of a visit, every guard_every (fractions of
-    guard_rows=32                   #   the visit) the KL(stored targets || current) of each old domain is measured on guard_rows held-out bank rows (never
-    guard_span=0.4                  #   trained on: an unbiased sensor). An old domain is flagged when its KL exceeds max(guard_ratio x its visit-start KL,
-    guard_every=0.025               #   visit-start KL + guard_min); for guard_dur of the visit after a flag it gets guard_boost x its dream-row share
-    guard_ratio=2.0                 #   (the other domains give up rows: same dream cost) and its Fisher factors count guard_kf x in the Kalman whitening
-    guard_min=0.02                  #   (stronger protection of its directions; the whitening is rebuilt when the flagged set changes)
-    guard_dur=0.05
-    guard_boost=3.0
-    guard_kf=1.0
-    guard_mode='ratio'              # 'atr': VOLATILITY-SCALED (average true range, as in trading): per old domain ATR = EMA over guard_atr_n checks of the
-    guard_atr_n=5                   #   true range |KL_t - KL_t-1| of its held-out KL; flag on a channel breakout KL > EMA(KL) + guard_atr_k x ATR (EMA over the same
-    guard_atr_k=3.0                 #   with guard_atr_share the dream-row shares follow ATR_d / mean ATR (clipped to [0.5, guard_boost]) all the time - the
-    guard_atr_share=True            #   domains whose function is moving fastest get more of the (unchanged) dream rows
-    guard_rows_min=0.5              #   to [guard_rows_min, guard_rows_max] x dream_batch: more rows while the old domains' functions move fast, fewer when calm
-    guard_rows_max=2.0              #   (the ratio averages ~1: about the same total dream rows)
     stream=False                    # NO VISIT BOUNDARIES (implies infer_ctx): one byte stream; the model is never told where a domain ends. It watches its
-    stream_k=0.5                    #   CUSUM on z = (l - level) / noise: level = median of the last stream_win in-control losses, noise = the batch-to-batch
-    stream_h=5.0                    #   spread (1.4826 median |l_t - l_t-1| / sqrt 2: blind to the slow fall of the loss while learning); S = max(0, S + z - k),
-    stream_sig_floor=0.02           #   alarm at S > stream_h (a jump of d noise units is caught after ~ h / (d - k) batches). Floor on the noise (bits)
-    stream_win=16
-    stream_trace=False              #   diagnostic: print the detector's statistics around every true boundary
-    stream_warm=20                  #   steps at a visit start that only feed the statistics
-    stream_rep=False                #   cg15: alarm on the REPRESENTATION JUMP (1 - cos(batch-mean top-block output, its running mean)) instead of the
-                                    #   loss CUSUM (cdet log, cg12b/cg13c: 15/15 switches flagged by the jump, no step inside a visit at or above it; loss 12/15)
-    stream_rep_z=12.0               #   alarm when the jump is this many robust noise units (1.4826 MAD of the visit's in-control jumps) above their median
-    stream_rep_or=True              #   with stream_rep: alarm on the jump OR the loss CUSUM
-    stream_rep_floor=1e-4           #   floor on that noise
-    stream_cap=3.0                  #   longest visit, x steps_per_task (only a safety bound: visits end by detection)
     ema_tail=0.0                    # >0: TAIL AVERAGING - an exponential moving average of all weights (private rows included) with horizon
-    sleep_merge=1                   #   rows per training step = sleep_merge x batch_size (merged batch)
-    sleep_dream=True                #   dream rows scaled with the merged batch (same real : dream ratio as a normal step)
-    sleep_wake=True                 #   rows not queued train their domain's private rows (head-only backward)
-    sleep_score='loss'              #   'loss' = rows ranked by loss; 'mem' = by MEMORY GAIN: loss on the window's second half read WITHOUT the first half minus
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features
     gn_diag=0                       # >0: GRADIENT-NOISE DIAGNOSTIC every gn_diag steps: per-row (window) gradients of the real-text loss on the current batch
@@ -432,7 +374,6 @@ class Config:
                                     #   itself, rescaled to Muon's size (no Newton-Schulz orthogonalisation); the per-domain private units (pu_*) and
                                     #   FiLM matrices keep Muon. Local d128: with private units 2.006 -> 1.960 law at the same near-zero forgetting
     muon_ns_steps=5                 # cg12a: Newton-Schulz iterations per Muon step (5 = standard; 3 = cheaper, weak directions amplified ~41x instead of ~490x)
-    muon_precise_pit=2              #   power-iteration steps per update (warm-started)
     muon_mom=0.95                   #   Zero rows / columns of a gradient stay zero (private / reserve units keep their isolation).
     dec_prot=0.0                    # >0: DECOUPLED PROTECTION (AdamW-style): the dream-KL gradient of the trunk's 2-D weights is taken OUT of the Muon
     dec_mode='move'                 #   normalisation and applied as a plain step lr x muon_lr x dec_prot x 0.2 g / rms_long(g) (per-matrix scalar RMS over ~100
@@ -455,7 +396,6 @@ class Config:
     sleep_ref_frac=0.0              #   >0: the relative budget's reference = the first sleep_ref_frac x steps_per_task dream measurements (default: 20).
     sleep_kmax=1                    #   >1: ADAPTIVE DREAM RATE - dream only every sleep_kmax steps (weight x k) while every domain's smoothed KL is under its
     pu_k_base=0                     # >0 (with pu_k > pu_k_base): SURPRISE-TRIGGERED GROWTH (neurogenesis): every domain starts with pu_k_base private units;
-    pu_grow_rel=1.25                #   a NEW domain whose best old head scores more than pu_grow_rel x the median of earlier new domains' scores on its first
     kf_sketch_tok=4096              #   rows of each collected batch used for the sketch (strided subsample; 200 collections per visit)
     bank_roll=0.0                   # >0: ROLLING DREAM REFRESH: at every visit end, bank_roll of every OTHER old domain's bank rows (oldest first, cyclic) are
     ema_pull_rel=0.0                #   >0: the pull scaled to the averaging window instead: per step 1 / (ema_pull_rel x horizon), horizon = ema_tail x visit
@@ -464,21 +404,13 @@ class Config:
     cd_reuse_k=0                    # >0: SPACED REPLAY REUSE (same domain), see cd_reuse_mode
     cd_reuse_lag=15
     cd_reuse_mode='uniform'         #   'uniform' | 'mix' (half by fragility, half uniform) | 'upw' (fragile pieces x cd_reuse_upw) | 'loop' (maintenance loop)
-    cd_reuse_upw=2.0
-    cd_loop_easy=0.005              # 'loop': degradation (share of positions where the teacher's top byte now differs) <= easy: interval x2; > fail: second chance,
-    cd_loop_fail=0.05               #   then dropped; else interval halved; dropped when consolidated (KL < kldrop) or after maxuse re-checks
-    cd_loop_maxuse=4
-    cd_loop_kldrop=0.02
     cd_gate_mode='surprise'         # with cd_gate_keep: 'surprise' (most surprising pieces) | 'kpp' (DIVERSITY: k-means++ / BADGE-style sampling on each
                                     #   piece's teaching-gradient embedding sum(p_student - p_target), origin as first centre so tiny-signal pieces are rarely
                                     #   chosen) | 'rand' (random control)
-    cd_prot_rows=8                  # 'prot' gate: dream-bank rows per old domain for the old domains' head-input covariance A_old (per visit)
-    cd_prot_lam=0.1                 # 'prot' gate: damping lam = cd_prot_lam x mean diag(A_old)
     dream_sim=''                    # SIMILARITY-WEIGHTED DREAMS (SWIL, McClelland et al. 2020): within each old domain, the dream row is picked among
                                     #   dream_sim_k candidates by a RANK-1 (LoRA-like) gradient signature at the head input, (mean z, mean dz) per row, against
                                     #   the current learning's signature: 'harm' = predicted loss increase under the current step; 'abs' = |similarity|
     dream_sim_k=4
-    dream_sim_floor=0.25            #   share of dream rows still drawn at random (frequency)
     cd_store_cap=0                  # >0: BOUNDED LONG-TERM STORE (hippocampus): windows admitted by REDUCIBLE SIGNAL (+ random share), kept ACROSS visits,
                                     #   re-checked on a spaced schedule (any domain, its own head), retired once consolidated, capped (evict the most consolidated)
     cd_store_adm=0.25               #   share of each call's rows admitted by the highest positive reducible signal
@@ -535,6 +467,8 @@ class Config:
     inf_distill_steps=40            #   distillation: steps per sleep
     inf_distill_rows=16             #   distillation: questions per step
     inf_distill_lr=0.01             #   distillation: learning rate as a multiple of lr (first dose; then a third, a ninth if over the brake; GPU 10 Nov: x0.03 cost +0.098 BPC)
+    inf_distill_merge=0             #   9 Dec kra94 (needs inf_distill): FAST COPY + WEIGHT MERGE - train once at the full dose, then move the trunk a share a
+                                    #     (1, 1/2 ... 1/16) of the way to the copy; the largest share within the brake is kept ([DISTILLATION, WEIGHT MERGE])
     inf_distill_anchor=1.0          #   distillation: weight of the anchor KL on stored sentences
     inf_distill_arows=16            #   distillation: anchor rows per step
     inf_distill_wake=0.25           # 10 Nov INTERLEAVED DISTILLATION (on by default from 11 Nov; 0 = off): weight of a few question rows about stored facts added to every real-text
@@ -557,6 +491,8 @@ class Config:
     inf_distill_conc22=1            #   11 Nov READOUT: conclusions taught vs never taught x closed-form edits in place vs subtracted (+ never taught with both premises taught)
     inf_distill_ever=256            #   11 Nov READOUT: recall over a stable sample of every fact EVER taught (and control ever held), by still/left the pool and age
     inf_distill_wake_ondream=0      #   11 Nov: 1 = question rows only on steps that also train on dream rows, weight x the dream interval (same dose)
+    inf_distill_wake_akl_fix=0      #   9 Dec kra95 FIXED ANCHOR: the soft anchor's targets per slot frozen at the first sleep that caches the slot (not refreshed
+                                    #     each sleep): drift measured against a fixed early model, after O'Neill 2026 (KL to the original model)
     inf_distill_wake_akl=0.0        #   11 Nov: >0 = SOFT ANCHOR: + this x KL(the model at the last sleep || now) on stored real sentences of old slots
     inf_distill_repair=0            #   11 Nov: >0 = REPAIR REPLAY at each sleep: this many steps of that KL on the old slots (previous sleep's predictions)
     inf_distill_repair_lr=0.1       #     its Adam lr = cfg.lr x this
@@ -584,7 +520,7 @@ class Config:
     inf_rchain=0                    #   22 Nov (MODEL CHANGE when 1) REAL-TEXT CHAINS (inference/realchain.py): containment chains from the distant records; premises of all
                                     #     chains taught as question rows in inf_rchain_frames wordings, train chains in the arrow form 'A in B > C.'; readout on chains
                                     #     whose bridge was never in a taught chain [REAL-TEXT CHAINS, THE TRUNK'S OWN]
-    inf_rchain_loc=1                #     bridge and end must be places (automatic type LOC): 'in' also catches dates ('Paris in 1771')
+    inf_rchain_loc=1                #     bridge and end must be places (automatic type LOC): 'in' also catches dates ('Paris in 1771'); 2 (8 Dec kra90c) = LABEL-FREE: no gold types, the end must itself be read as contained in something
     inf_rchain_arrowprem=0          #     22 Nov: each real-text premise also taught this many times as 'B > C.'
     inf_rchain_crel=''              #     22 Nov: the composite's own relation ('is within'); empty = 'in', the same prompt as first premises worded 'in' (kra32: test heads never chain)
     inf_rchain_oracle=''            #     only records whose pair carries one of these gold relations (e.g. 'P131,P17,P30,P361'; an oracle reader); empty = the reader as is
@@ -642,8 +578,114 @@ class Config:
     inf_fm_answer_read=0            #   4 Dec kra74 SYSTEM ANSWER readout: the read sentence's object where a read sentence exists, else the gated trunk answer
     inf_fm_consol=0                 #   5 Dec kra75: ledger of facts answered right from the read sentence, asked again at later visits (trunk / store / recorded / unknown)
     inf_fm_consol_n=64
+    inf_distill_probe_recog=0       #   10 Dec kra97 (readout): with inf_distill_probe_n > 32, k > 0 = RECOGNITION ANSWERING - the answer among k names read in the relation,
+                                    #     raw and PMI against no subject, margin-gated on a calibration half ([CONSOLIDATION, RECOGNITION])
+    inf_distill_wake_rp=0.0         #   10 Dec kra99 RETRIEVAL PRACTICE (MODEL CHANGE when > 0): question rows of taught facts the trunk recognises (first among 10) but cannot
+                                    #     write out, in a taught wording, drawn x this often next visit (same row budget) ([RETRIEVAL PRACTICE])
+    inf_distill_probe_cands=0       #   10 Dec kra99 (readout): recognition from candidates found WITHOUT labels (known names in stored sentences naming the subject + the
+                                    #     trunk's greedy completion): coverage, first, gate ([CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES])
+    inf_lmem=0                      #   11 Dec kra100 (readout, with inf_distill_probe_n > 32): LATENT MEMORY OVER THE MODEL'S OWN STORE (latmem.py) - stored sentences keyed by
+                                    #     a learned code; lookup, memory answers, abstention on fresh names, COMBINED BELIEF at 1/2/5% false, keys across visits, RESOURCES
+    inf_lmem_n=8000                 #     stored sentences in the latent memory (the probe facts' sources always in)
+    inf_lmem_steps=1500             #     encoder training steps at each sleep
+    inf_rhead=0                     #   11 Dec kra101 (readout, with inf_distill_probe_n > 32): k > 0 = RETRIEVAL HEAD - a head on the trunk's statement states trained on taught
+                                    #     facts (bare wording), tested among k names in the test wording on probe and control facts vs the raw trunk ([RETRIEVAL HEAD])
+    inf_rhead_train=600             #     taught facts the head trains on at each sleep
+    inf_rhead_steps=800             #     head training steps
+    inf_cverify=0                   #   11 Dec kra102 (readout, with inf_distill_probe_n > 32): k > 0 = COMPLETE, THEN VERIFY - the trunk's top inf_cverify_top of k names, each
+                                    #     statement looked up in the stored sentences by a hold-both code; support AUC (wrong / fresh / unstored), belief at 1/2/5% false
+    inf_cverify_top=3               #     trunk candidates verified per question
+    inf_cverify_steps=1500          #     code training steps at each sleep
+    inf_cverify_top2=0              #     11 Dec kra103: > 0 = the readout also reported with this many trunk candidates verified (e.g. 10; one lookup pass)
+    inf_cverify_n=200               #     11 Dec kra103: taught probe facts asked (control facts 3/4 of this, fresh names half)
+    inf_cverify_jepa=0              #     11 Dec kra103: 1 = the same readout ALSO with the memory code trained as a proper JEPA (context encoder + predictor ->
+                                    #       EMA target encoder under stop-gradient, latent prediction loss, no negatives, SIGReg) - [... JEPA CODE ...] lines
+    inf_cverify_jepa_sig=0.05       #       SIGReg weight on the context embeddings (LeJEPA's lambda)
+    inf_cverify_jepa_ema=0.996      #       target encoder EMA momentum at the start (rises to 1 by the last step)
+    inf_cverify_jepa_sigs=''        #       11 Dec kra103b: a comma list of SIGReg weights, one JEPA arm each (e.g. '0.5,2,8'); '' = inf_cverify_jepa_sig only
+    inf_cverify_jepa_regs=''        #       11 Dec kra103c: anti-collapse term per JEPA arm instead of SIGReg - comma list of kind:weight, kinds vicreg (variance
+                                    #         hinge + decorrelation, Bardes et al. 2022), svreg (variance floor on random projections), none; e.g. 'vicreg:1,vicreg:4,svreg:1'
+    inf_cverify_jepa_loss='cos'     #       11 Dec kra103d: 'ln' = I-JEPA's loss (layer-normed target, smooth L1, prediction not normalised) with lookup centred
+                                    #         on the store's mean key; 'cos' = distance of normalised vectors (kra103/103c: collapsed to one shared direction)
+    inf_cverify_dump=''             #       11 Dec kra103e: a path prefix - the readout's states, pairs and questions saved each visit (<prefix>_v<N>.pt)
+    inf_cverify_dump_bytes=0        #       12 Dec kra111: 1 = also save per-byte last-block states and surprisal of the store and the statements (hierarchy tests)
+    inf_cverify_white=0             #       11 Dec kra103f: 1 = both memory codes trained on the trunk's states WHITENED on the store's mean and covariance
+                                    #         (offline s6 v3: contrastive 1% cap .24 -> .40; JEPA stops collapsing - .33-.35 with no negatives)
+    inf_cverify_trace=0             #       12 Dec kra104b: 1 = COMPACT EVIDENCE TRACES readout (half the taught facts' sources evicted; byte / int8 latent traces)
+    inf_cverify_open=0              #       12 Dec kra104a: k > 0 = the check with the trunk's OWN candidates (top k first bytes, greedy) instead of a list
+    inf_cverify_open_n=150          #         questions per group for the open-candidate readout
+    inf_cverify_chain=0             #       12 Dec kra105: n > 0 = TWO-STEP answers, each step verified (n chains with both premises stored, n/2 with one removed, fresh)
+    inf_ws_bs=64                    # 12 Dec kra106 SPEED: rows per forward pass in the state / candidate-scoring / generation helpers (512 on an 80 GB GPU; results unchanged)
+    inf_distill_no_superseded=0     #   12 Dec kra119 MODEL CHANGE: a recorded fact superseded by a newer record (same subject and relation, reading order) is no longer taught
+    inf_distill_mct=0               #   12 Dec kra119 MODEL CHANGE: the newer fact taught with the trunk's own stale recall in front (memory-conditioned training)
+    inf_weights_readout=0           #   12 Dec kra119: readout - FROM THE WEIGHTS (store and memory off): the composites the system wrote, and facts that moved (new vs old)
+    inf_rule_steps_write_verify=0   #   12 Dec kra119 MODEL CHANGE: a new step write needs both premises supported by this sleep's memory code and not superseded
+    inf_rule_steps_retract_contra=0 #   12 Dec kra117 MODEL CHANGE: an earlier step-by-step write is retracted only when its re-derivation gives a DIFFERENT gated answer (not when it abstains)
+    inf_cverify_mdl=0               #   12 Dec kra117: readout - the store's DESCRIPTION LENGTH given the trunk and the memory check with redundant (predicted) sentences pruned
+    inf_cverify_rag=0               #   12 Dec kra118: readout - k stored sentences nearest each question; the trunk reads candidate answers from them in context; verified
+    inf_lean2=0                     #   12 Dec kra115 SPEED (readouts only): 1 = one name-memory readout per state (the configured value mode; no gate variant),
+                                    #     one complete-then-verify candidate count (the larger)
+    inf_cverify_extra_every=1       #   12 Dec kra115: the evidence readouts (updates, traces, two steps, own candidates) every N visits; trunk picks every visit
+    inf_cverify_vouch=0             # 12 Dec kra107: 1 = THE TRUNK PICKS, MEMORY VOUCHES readout (the trunk's first answer, answered only where its statement is supported)
+    inf_cverify_update=0            # 12 Dec kra109: n > 0 = FACTS THAT CHANGE readout (n taught facts get a newer rival sentence; trunk / support / recency rule)
+    inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
+    inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
+                                    #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)
+    inf_fm_consol_pool=0            #   9 Dec kra93 BIGGER CONSOLIDATION TEST: per visit up to this many more planted facts read-not-recorded enter the ledger
+                                    #     when the store holds their sentence with the right object (taught, a fifth held back as control); 0 = the 64-fact probe only
+                                    #     (kra93 s6: only ~200 such facts exist, +15 entered - too few; use inf_distill_probe_n)
     inf_fm_ledger_gate=0            #   5 Dec kra78: the gate admits the TRUNK's answer for a taught ledger fact whose sentence the store has evicted
     inf_fm_ledger_conf=0.0          #   6 Dec kra81: the ledger gate admits the trunk's answer only if its confidence (first answer byte) is at least this
+    inf_kmc_rulej_e2=0              #   6 Dec kra82: readout - latent search by energy over route J's operators (min over the K most likely bridges), energy abstention
+    inf_kmc_rulej_belief=0          #   7 Dec kra88: readout - belief in the latent traces (direct energy = what was read, derived = the rule; on record / probably / no answer)
+    inf_belief_traces=0             #   8 Dec kra89 (MODEL CHANGE when 1): route J / step / JEPA writes consolidated as BELIEF TRACES in the composite relation's own
+                                    #     operator - a hinge pulls each written composite's direct energy down only to inf_belief_tau (never to a read fact's level);
+                                    #     retracted writes are negatives (energy pushed above inf_belief_neg); replayed every sleep from the write ledger
+    inf_belief_tau=0.3              #   8 Dec kra89: the energy a belief trace is pulled down to (read facts: about 0 under the 'cos' objective)
+    inf_belief_neg=0.6              #   8 Dec kra89: the energy a retracted write is pushed above
+    inf_belief_notrunk=0            #   8 Dec kra89 (MODEL CHANGE when 1): written composites are NOT taught to the trunk (all kept with the held-back control); the trunk learns only what was read
+    inf_belief_answer=0             #   8 Dec kra89: readout - the SYSTEM ANSWER PATH: on record only from the store's provenance index (the key was read), else
+                                    #     the latent energy decides (stored belief / on-the-fly derivation, each with its own label-free cut), else no answer
+    inf_belief_gate=0               #   12 Dec kra108: 1 = MEMORY GATE on the system answer path - a PROBABLY answer is kept only when both premises of its chain are supported by memory;
+                                    #     2 (kra113) = the cut also above 95% of NULL chains (subjects with no record or belief), plus a CUTS trade-off line
+                                    #     3 (kra116) = and a chain over a SUPERSEDED premise (the reader recorded a newer answer for the same subject and relation) is not used
+    inf_belief_gate_nq=0.95         #   12 Dec kra117: the null-chain quantile of the gate's cut (kra115 G4 v3 CUTS: 95% NEVER-READ .07 at -.12 right; 90% .10 at -.04)
+    inf_belief_fly_q=0.75           #   8 Dec kra89: on-the-fly cut = this quantile of the derived energies of the system's own unrecorded answers
+    inf_belief_fly_prec=0.0         #   8 Dec kra89b: when > 0 the on-the-fly cut is calibrated on the system's OWN RECORDS instead: the largest derived energy at which
+                                    #     the derivation, run on recorded composite keys (bridges only, the record never used), reproduces the record with this precision
+    inf_belief_rec_read=0           #   8 Dec kra89b: the provenance index also covers composites READ in the text of visited domains when the reader did not record them
+    inf_belief_read_ex=0            #   8 Dec kra89c: belief traces also refit composites the reader recorded none of, on the composites READ in the text of visited domains
+    inf_belief_null_q=0.0           #   8 Dec kra89d: when > 0 the stored-belief cut is capped at this quantile of the operator's best direct energy on subjects with no record or belief
+    inf_belief_null_neg=0           #   8 Dec kra89e: when 1 the belief traces also push the best direct energy of subjects held nothing for (no record, no belief) above inf_belief_neg
+    inf_lc=0                        #   8 Dec kra90 (readout): LEARNED LATENT COMPOSITION vs ENFORCED RULES vs both on the trunk's codes of the distant records (latcomp.py)
+    inf_lc_belief=0.0               #   9 Dec kra90b (readout, needs inf_lc): BELIEF GATE - answer only when the learned composition's margin clears a threshold set
+                                    #     on a calibration half of the test documents to keep answers right >= this share; reported on the other half
+    inf_lc_few=0                    #   9 Dec kra90b (readout; also on whenever inf_lc_belief > 0): FEW-PAIR NAMING - relations named by 1/3/10/30 told pairs, or a diverse label budget picked without labels
+    inf_lc_agree=0                  #   10 Dec kra96 (readout, with inf_lc_belief): AGREEMENT GATE - B LEARNED's answer only where the rule path (A ENFORCED) fires and picks
+                                    #     the same candidate, then the margin threshold; plus B's right share where A agrees vs disagrees
+    inf_lc_inst=0.0                 #   10 Dec kra98 (readout, with inf_lc): HOLD BOTH - the learned code also recognises its exact context from a damaged copy (20% of
+                                    #     characters dropped) against the batch and its renamed twin, this weight (offline split-code sweep: +.12-.16 specifics, composition kept)
+    inf_lc_mem=0                    #   10 Dec kra98 (readout, with inf_lc): LATENT MEMORY - the codes as keys of a memory of what was read: exact @1, read vs never-read,
+                                    #     false recognition by memory size, vs the raw trunk state; across visits as stored / rotated / re-encoded ([LATENT MEMORY])
+    inf_lc_hidden=256               #   kra90b: hidden size of the learned composition (compression test's small network: 16)
+    inf_lc_dim=32                   #   kra90b: code size of the learned composition (small network: 8)
+    inf_lc_every=2                  #     every N visits
+    inf_lc_docs=2000                #     distant documents used (20% test, 34% of the rest told)
+    inf_lc_steps=3000               #     composition training steps
+    inf_lc_q=1500                   #     queries at most
+    inf_kmi_bytenames=0             #   8 Dec kra90c (MODEL CHANGE when 1, with byte names): the key memory's subject and statement spans come from the byte-name reader, not the capital-letter regex _KMI_RUN
+    diag_level=1                    #   8 Dec kra91: 0 = DIAGNOSTIC readouts off (only the core readouts the comparisons use); every diagnostic readout restores all random states, so 0 and 1 train identically
+    inf_kmc_rulej_e2_k=8            #     bridges searched
+    inf_kmc_rulej_e2_write=0        #   7 Dec kra84: MODEL CHANGE - ENERGY WRITES: where route J's greedy composite fails the margin gate, the latent search by energy
+                                    #     proposes (B, C) on its lowest-energy path; written only when its energy is below the inf_kmc_rulej_e2_write_q quantile of the
+                                    #     energies of NEVER-READ subjects (abstains otherwise), B holds a recorded r2 fact and no edit blocks it (needs inf_kmc_rulej_e2)
+    inf_kmc_rulej_e2_write_q=0.05   #     the never-read energy quantile used as the cut
+    inf_bench_swap=0                #   6 Dec kra82: readout - NAMES ARE REPLACEABLE: candidate stretches of the benchmark documents swapped for others; the trunk's surprise after
+    inf_bench_swap_n=300            #     candidate mentions scored (gold names only score)
+    inf_bench_swap_k=8              #     replacements per mention (the best fit and the median)
+    inf_bench_swap_slot=0           #   7 Dec kra83: 1 = SLOT-MATCHED replacements (other candidates read after the same preceding word; random ones only to fill up;
+                                    #     offline 0.66 against 0.60 random) + the change in the trunk's last-block STATE beside the change in bits, and the
+                                    #     COMBINED score z(state change) - z(bits change): names change the state more but the predictions less
     inf_fm_evict_sim=0              #   6 Dec kra81: readout - every ledger fact asked as if its read sentence were evicted (the gate at several confidence thresholds)
     inf_mem_guard_gb=0.0            #   6 Dec kra80: the memory guard's limit in GB, the same on every card (0 = inf_mem_guard's share of the device, as before); never above 85% of the device
     audit_interf=0                  #   6 Dec kra80: INTERFERENCE AUDIT (platypus.audit) every N-th step: each loss term's gradient alone, cosines between terms (no training effect)
@@ -919,13 +961,19 @@ class Config:
     inf_rule_world_movek=0          #   24 Nov kra52: a moved leaf's new premise planted as often as an ordinary premise (else once)  (2 = kra53: in every premise wording and the arrow frame, exactly as an ordinary premise)
     inf_rule_steps_write=0          #   23 Nov kra47 MODEL CHANGE: gated step-by-step answers written where route J abstained, re-derived each sleep
     inf_kmc_rulej_retract_contra=0  #   23 Nov kra47 MODEL CHANGE: step-by-step writes retracted when route J (gate + seeds) contradicts them
+    inf_kmc_rulej_stepwins=0        #   7 Dec kra88 (MODEL CHANGE when 1): a route J write is retracted where the trunk's GATED step by step answers otherwise
+    inf_kmc_rulej_retract_both=0    #   7 Dec kra86 (MODEL CHANGE when 1): a step write is retracted on route J's contradiction only if the step-by-step route no longer derives it either
     inf_kmc_rulej_search=0          #   23 Nov kra44 READOUT: LATENT PROGRAM SEARCH over route J's operators from each composite's recorded examples
     inf_kmc_rulej_adopt=0           #   2 Dec kra69: 1 = rules found by route J's latent program search (composite relations of the rule world) are ADOPTED as rules for writes and step-by-step answers; 2 = every relation with 5+ recorded facts searched (no oracle list)
     inf_kmc_rulej_adopt_min=0.8     #   2 Dec kra69: the adopted program must be right on at least this share of the composite's recorded examples (local checks: lower, to exercise the path)
     inf_rti_tentative=0             #   19 Nov kra12 MODEL CHANGE: real-text inferences written TENTATIVE; taught and in the memory only once a later relational record confirms them
+    inf_rti_fadefix=1               #   9 Dec kra93 FIX: a pair confirmed this pass is no longer also counted tentative or faded (the fade 'elif' bound to the re-word 'if'); 0 = old path
     inf_rti_fade=4                  #   19 Nov kra12: visits after which an unconfirmed tentative inference fades (removed; never taught against)
     inf_rti_conf_min=1              #   19 Nov kra12: relational records of the pair since the write needed to confirm
     inf_rti_conf_rated=0            #   20 Nov kra17 (MODEL CHANGE when 1): only a record the seeded reader puts in its top half confirms a tentative inference
+    inf_rti_reader=0                #   7 Dec kra86 BUG FIX (MODEL CHANGE when 1): train the seeded reader whenever rated confirmation or the reader graph needs it (was: only under inf_premises_wording)
+    inf_rti_hedge=0                 #   7 Dec kra87 (MODEL CHANGE when 1): real-text inferences taught AS INFERENCES ('A probably r C'), never as read facts; readout [HEDGED INFERENCES]
+    inf_rti_hedge_ul=0              #   7 Dec kra87 (MODEL CHANGE when 1): + unlikelihood rows for each taught hedged inference under the plain wording
     inf_rti_conf_q=0.5              #   21 Nov kra21: the reader-score quantile a confirming record must reach (0.5 = top half, kra17; 0.75 = top quarter: offline right 0.708 -> 0.765, right kept 0.33 -> 0.23 of the right writes)
     inf_rti_reconf=0                #   21 Nov kra21 RE-CONFIRMATION (MODEL CHANGE when > 0): a confirmed inference with no relational record of its pair in the documents read since its
                                     #     confirmation, this many visits on, is RETRACTED (no longer taught; unlikelihood rows with inf_rret). Offline tools/retract_min.py: removes 0.35-0.38 of the wrong, 0.19 of the right
@@ -936,7 +984,6 @@ class Config:
     inf_premises_mi=0               #   19 Nov kra13: multi-instance rounds for the wording reader (a positive pair keeps its best-scored mention)
     inf_premises_seed=0             #   20 Nov kra14: SEEDED READER - n labelled records (own-document labels) of documents read replace the label-free teacher
     inf_premises_seed_ctx=0         #   20 Nov kra14: the seeded reader also sees 3 words of context each side of the pair
-    inf_distill_gated_conf=0        #   19 Nov kra13 readout: made-up composite answers AFTER the memory's exact-name gate
     inf_premises_e2e=0              #   19 Nov kra11 readout: END-TO-END real text - the reader's kept slice (wording, usefulness, parser) composed A-C through shared names, scored on gold
     inf_premises_parse=0            #   19 Nov kra10 readout: the same reader on spaCy dependency paths (N pseudo-labelled records a class; 0 off; needs en_core_web_sm)
     inf_kmc_rulecomp_decode_e=30    #   route E readout (with route D): composites decoded with the integrated memory's learned values
@@ -974,6 +1021,12 @@ class Config:
     inf_kmi_gatew=0.5               #     the gate: share of the read weight that must lie on written slots
     inf_kmi_train=1                 #     0 = CONTROL: every memory computation as usual but its values never move (the bits question: kmi / kmg vs kmem)
     inf_rcode_hold=0.1             #     share of distant documents held out (their pairs are the candidates; no record states a candidate)
+    inf_mdl_keep=0                  #   9 Dec kra92 MODEL CHANGE when on (inference.mdlkeep; needs inf_rret and inf_rti_tentative): a tentative inference is kept (taught) only if the trunk
+                                    #     plus the link codes the text read since its write in more than the storage cost fewer bits, fades if it costs more; replaces the relational-record confirmation
+    inf_mdl_n=6000                  #     record spans measured per judgement (sampled)
+    inf_mdl_cost=0.0                #     bits to store a link; 0 = 2 log2 (names in the store)
+    inf_mdl_null=0                  #   9 Dec kra93: the compression keep rule also needs the saving to beat a frequency-matched null link (each partner swapped
+                                    #     for a name of the same store frequency); offline within the written set AUC 0.575 -> 0.674
     inf_rret=0                      #   14 Nov RETRACTION (MODEL CHANGE when on; cg27a_rret): at the next premises readout each written inference is judged by what the store
                                     #     read since (records stating the pair with 3 or fewer words between the names, and the pair's document PMI; rank sum); the least
                                     #     confirmed inf_rret_q are flagged, and flagged TAUGHT ones are retracted (no longer taught; unlikelihood rows) unless held as control
@@ -1064,9 +1117,6 @@ class Config:
     sem_share=0.0                   # >0: SEMANTIC ROWS (shared memory): every episode admitted to the long-term store also leaves a TRACE-FREE copy in its
                                     #   domain's semantic bank (real verified bytes + the trace-reading teacher's evidence-blended targets, top-k); in dream
                                     #   batches each old-domain row is a semantic row with this probability (real-text protection, ~1000x smaller than a trace)
-    sem_tgt='teacher'               #   'student': at the visit's end its semantic rows are RE-SCORED by the current model (fresh targets, as dream banks)
-    sem_cap=1000                    #   semantic rows kept per domain (oldest replaced first)
-    sem_minver=0.9                  #   only windows whose verified share is at least this become semantic rows
     nrem_res=0                      # >0: NREM v1 - a RESERVOIR of the visit's verified windows (bytes + the frozen teacher's evidence-blended targets, top-k,
                                     #   + log q(y)); in the sleep phase (sleep_phase, sleep_nrem) they are re-taught offline, no traces needed (frozen teacher)
     nrem_tgt='teacher'              #   'teacher': KL to the stored teacher targets | 'bytes': cross-entropy on the stored verified bytes only (no teacher information in sleep)
@@ -1076,7 +1126,6 @@ class Config:
     nrem_own_sel='signal'           #   current-visit windows: 'signal' (highest remaining) | 'rand' (uniform; use with nrem_retire<0)
                                     #   visit's teaching weight is unchanged (normalised by its own windows)
                                     #   teaching weights) instead of recalled ones - plain replay vs recall
-    nrem_real_cap=512               #   pass-1 rows kept per domain for nrem_real
     sleep_ctrl_bytes=False          #   with sleep_ctrl: the extra AWAKE steps teach the fresh checked replays by next-byte cross-entropy only (no teacher
                                     #   targets, no upkeep loss) - 'sleep rebuilt from traces'
     cd_bytes_all=False              # pass-2 replay steps teach the checked replays by next-byte cross-entropy on the verified bytes INSTEAD of the KL to
@@ -1093,11 +1142,6 @@ class Config:
     cd_evid_w=0.0                   # EVIDENCE TARGETS (pass-2 closed loop): at positions where the teacher's top byte differs from the VERIFIED replayed byte,
                                     #   the target becomes (1 - w) x teacher + w x that byte (the model's own verified reconstruction, no real text). Fact test:
                                     #   with teacher-only targets a corrected fact never overwrote an entrenched one (self-distillation confirmation bias)
-    fact_spec=()                    # UPDATE-OR-PROTECT TEST: synthetic facts ' Name:1234;' injected into training text, entries [domain, pass, version, every_bytes]
-                                    #   (version 0 = the original values, 1 = the changed values); evaluated through every fact domain's slot at each visit end
-    fact_n=8                        #   number of facts (names and 4-digit values drawn from fact_seed)
-    fact_seed=5
-    dream_lesion_pass=1             #   (the hippocampal-lesion analogue of Tse et al. 2007: does the domain's knowledge survive without its replay?)
     dream_prio=0.0                  # cg16: PRIORITISED DREAM ROWS within each old domain's bank: this share of rows is drawn in proportion to the row's KL
                                     #   the last time it was used (rows never used: the domain's mean; no extra forward), the rest uniformly. Local dream_test:
                                     #   forgetting -8% (4 rows/step), -2% (every 2nd step), -3% (16 rows), no cost to learning

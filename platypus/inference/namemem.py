@@ -352,7 +352,7 @@ def nm_sleep(model, cfg, S_, S_slot):
     try:
         _NM['gpu'] = []; _nm_gpu('start')
         if _NM['ready']:                                                       # STALE: last sleep's memory after this visit's training = what the
-            for md9 in (('logit',) if _NM['M'].get('V') is None else ('hidden', 'logit')):   #   model's own store-on evaluations used (drift test, 10 Nov)
+            for md9 in (('logit',) if _NM['M'].get('V') is None else (((str(getattr(cfg, 'inf_nm_value', 'hidden')),) if int(getattr(cfg, 'inf_lean2', 0)) else ('hidden', 'logit')))):   #   model's own store-on evaluations used (drift test, 10 Nov); kra115 lean: the configured mode only
                 try: nm_readout(model, cfg, S_, S_slot, f"visit {int(model.__dict__.get('_visit', 0)) + 1} | STALE (built last sleep, before this rebuild) | value {md9}", mode=md9)
                 except Exception as e9: print(f"  [NAME MEMORY READOUT] stale unavailable ({type(e9).__name__}: {e9})"[:200], flush=True)
             _NM['force'] = False
@@ -413,11 +413,12 @@ def nm_sleep(model, cfg, S_, S_slot):
     _NM['mode'] = str(getattr(cfg, 'inf_nm_value', 'hidden')); vt9 = f"visit {int(model.__dict__.get('_visit', 0)) + 1}"
     try:
         _nm_gpu('gate')
-        for md9 in (('logit',) if (_NM.get('M') or {}).get('V') is None else ('hidden', 'logit')): nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH (just rebuilt) | value {md9}", mode=md9)
+        for md9 in (('logit',) if (_NM.get('M') or {}).get('V') is None else ((str(getattr(cfg, 'inf_nm_value', 'hidden')),) if int(getattr(cfg, 'inf_lean2', 0)) else ('hidden', 'logit'))): nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH (just rebuilt) | value {md9}", mode=md9)
         _nm_gpu('fresh readouts')
-        _NM['own_name'] = True                                                 # READOUT: the gate variant 'the CHOSEN fact's own name must match' (not active in the model)
-        try: nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH | GATE VARIANT: the chosen fact's own name must match (readout only)", mode=_NM['mode'])
-        finally: _NM['own_name'] = False
+        if not int(getattr(cfg, 'inf_lean2', 0)):                              # kra115 lean: the gate variant readout skipped
+            _NM['own_name'] = True                                             # READOUT: the gate variant 'the CHOSEN fact's own name must match' (not active in the model)
+            try: nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH | GATE VARIANT: the chosen fact's own name must match (readout only)", mode=_NM['mode'])
+            finally: _NM['own_name'] = False
     except Exception as e:
         _fail('inference.namemem:readout'); print(f"  [NAME MEMORY READOUT] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     vv9 = int(model.__dict__.get('_visit', 0)) + 1
@@ -537,6 +538,25 @@ def _nm_readout(model, cfg, S_, S_slot, tag, n):
         if ws & sb and not ws & ans: ms.append((s, int(S_slot(x['d']))))
     def cost(L):
         b0 = b1 = nb = nf = 0.0
+        if int(getattr(cfg, 'inf_lean2', 0)) >= 2 and L:                        # 12 Dec kra118 SPEED: the texts of one slot in batches of 64 (one trunk pass per text
+            by9 = {}                                                           #   and memory state before: the probe's top one-sequence call site); bits per text from
+            for txt, sl in L: by9.setdefault(int(sl), []).append(txt)          #   its own row (right padding cannot reach earlier bytes); fires summed over the batch
+            for sl, T9 in by9.items():
+                for i9 in range(0, len(T9), 64):
+                    ch9 = T9[i9:i9 + 64]
+                    for on in (False, True):
+                        X, _ = _ws_batch(model, ch9); _NM['force'] = on; _NM['stats'] = [0, 0]
+                        try:
+                            with torch.no_grad(): lg = _ws_run(model, X, sl)
+                        finally: _NM['force'] = None
+                        for r9, txt in enumerate(ch9):
+                            T = min(len(txt) - 1, lg.shape[1], X.shape[1] - 1)
+                            if T <= 0: continue
+                            x9 = float(F.cross_entropy(lg[r9, :T].float(), X[r9, 1:T + 1], reduction='sum')) / np.log(2)
+                            if on: b1 += x9
+                            else: b0 += x9; nb += T
+                        if on: nf += _NM['stats'][0]
+            return f"fires {1000 * nf / max(1, nb):.1f} per 1000 bytes, BPC {(b1 - b0) / max(1, nb):+.4f} ({len(L)} texts, batched)"
         for txt, sl in L:
             x0, T, _ = bits(txt, sl, False); x1, _, f1 = bits(txt, sl, True); b0 += x0; b1 += x1; nb += T; nf += f1
         return f"fires {1000 * nf / max(1, nb):.1f} per 1000 bytes, BPC {(b1 - b0) / max(1, nb):+.4f} ({len(L)} texts)"

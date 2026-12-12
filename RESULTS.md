@@ -4,7 +4,7 @@ Results go here as they come, with the conditions that limit them; negatives sta
 without an explicit seed are seed 0; local recall differences under about 0.15 are seed noise). GPU = Colab, 130 probes, pass 1 (10 visits).
 "Shadow" = a readout that fits a variant on one sleep's conclusions alone, applies it to the pre-edit weights, measures and removes it.
 
-**Latest:** "4-5 December: the familiarity gate's cost recovered from the read sentence" (0.91 right, 0 wrong at GPU visit 5; no false memories; the trunk learns read facts over visits). Before it: "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself". **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
+**Latest:** "11-12 December: the trunk proposes and memory vouches; a memory gate whose cut does not drift; facts that change by the same-subject check" (at the end of this file; GPU RTX PRO 6000, seed 5). Before it: "4-5 December: the familiarity gate's cost recovered from the read sentence" (0.91 right, 0 wrong at GPU visit 5; no false memories; the trunk learns read facts over visits). Before it: "30 November - 3 December: byte names in the memory path, memory selection, and rules the model learns itself". **Latest summary:** "Summary, 23-25 November" at the end of this file (earlier: "Summary, 20-22 November", "Summary, 18-19 November"). The log below is in date order.
 
 ## Words used carefully
 
@@ -6819,6 +6819,8 @@ Recall (the system answering from the fast store or the name memory) and consoli
 
 **kra81 local check (seed 5, 3 visits, against kra80; run after the GPU release).** Every model-changing readout and the BPC as kra80 (held-out 2.955 / 2.671 / 2.611; route J 18 new at 0.95; consolidation 0.24 / 0.33; system answer 0 wrong); real-text recall 0.17 against 0.19 (one question of 64). LEDGER GATE, SIMULATED EVICTION (15 taught facts at visit 3): with no threshold (the kra78-kra80 gate) right 0.33, WRONG 0.67; at confidence 0.3 right 0.33, wrong 0.07; at 0.5 (kra81) right 0.27, WRONG 0.00; at 0.7 right 0.07, wrong 0.00 - the unthresholded gate would have stated wrong answers once sentences were evicted; the threshold keeps 4 in 5 right answers and none wrong. Rule-world facts parsed on space-free text 164/177 (0.93), 127/200, 125/200 (kra80 local 50 / 27 / 21), names whole 0.96 / 0.81 / 0.79; the remaining errors cut a common first syllable off a name ('Qui drave').
 
+**kra82 local check (seed 5, 3 visits, against kra81) and the GPU alignment ablation (kra81 with the three alignment losses off, visits 1-4).** kra82 changes nothing in the model: BPC, route J, consolidation and gates identical to kra81. LATENT SEARCH BY ENERGY over route J's operators (min over the 8 most likely bridges): right 0.09 / 0.08 at visits 2-3, the same as route J's greedy single bridge (local route J is weak); its ENERGY separates right answers from never-read subjects with AUC 0.98 / 0.97 (abstention from the energy itself). NAMES ARE REPLACEABLE (the author's principle), measured by the trunk on the Re-DocRED benchmark documents read: best-fit swap AUC 0.59 / 0.42 / 0.58, median 0.59 / 0.46 / 0.61, rarity 0.47 / 0.44 / 0.51 (about 25 gold names a visit; the 'most replaceable non-names' include Delhi, Giuseppe Diotti, Beijing, YouTube - real names missing from the gold list, so the labels understate it). Offline (litests/swap_names2.py, DocRED distant, 15,841 mentions): best fit 0.595, median 0.608, rarity 0.616 - the distant labels are incomplete and random replacements mismatch the slot ('Oakwood Cemetery' replaced by a person); v3 matches replacements to the slot. GPU alignment ablation: the trunk's own chains, never planted, C right 0.06 / 0.22 / 0.30 at visits 2-4 without alignment against 0.00 / 0.19 / 0.40 with it (6 correct of 20 against 6 of 15 at visit 4); pure families 0.12 / 0.14 / 0.12 against 0.00 / 0.07 / 0.31; everything else as kra81 - no clear difference: the trunk composes with or without the alignment losses.
+
 **Word boundaries with no separator byte (offline; raw text with every space removed; a byte GRU trained on it).** Boundary F1 against the removed spaces and punctuation: peaks of the prediction's ENTROPY (Harris) 0.66 Wikipedia, 0.72 Gutenberg, 0.66 legal text (words exact 0.30-0.37); surprisal peaks 0.59-0.65; a level-1 JEPA's latent prediction-error peaks 0.59-0.63; compression-only byte-pair merges 0.47; merging peak pieces by compression adds nothing (4 merges, all across words). Prediction alone finds most word boundaries without a separator. A SELF-TAUGHT BOUNDARY PROBE (label-free: the most confident entropy peaks taught as boundaries and the most certain positions as non-boundaries; an MLP on the language model's states [h(t-1), h(t)]) reaches F1 0.833 / 0.838 / 0.832 on Gutenberg (seeds 0-2; words exact 0.63) and 0.768 / 0.744 / 0.748 on Wikipedia (0.43-0.48), 0.71-0.75 on legal text - 0.08-0.12 above the peaks on every seed; a second self-training round adds nothing, and a language model trained three times longer sharpens the peaks by under 0.01.
 
 **Python source: are ubiquity and burstiness generic? (offline, 1,500 standard-library files; Python's tokenizer only scores).** With the byte reader's learned units the test fails: on code it learned `"` `(` `)` `.` `1` `:` `_` as separators but not the space (edge rate 0.43: indentation), so units are fragments and no rule forms (burstiness AUC for identifiers 0.56). With Python's own tokens as units, the Zipf head is 12 types, 91% operators and 4% keywords (structure), and burstiness separates identifiers (AUC 0.73; 94% of identifier tokens bursty). **The statistics are generic; the learned segmentation assumes prose.**
@@ -7243,3 +7245,277 @@ Every figure is in the entries above, with its conditions; GPU runs are pass 1, 
 **Negatives.** The accelerated-learning toy (inference on vs off, 4-32 readings) showed no acceleration: imprecise writes displace true facts. Learning speed as a truth signal stays at chance. A local runner bug ran every local check before 25 Nov on seed 1 regardless of LR_SEED.
 
 **Next.** kra58 visits 4-10 (edits, route J to visit 10); kra59 local check; kra60 (the reader's old premise marked replaced, the JEPA gate late in a run); a validation build on two seeds with the test aids off.
+
+## kra83 on the GPU: reconstruction and the parallel JEPA memory removed (7 December 2026, seed 5, four visits)
+
+Against kra81 (same seed; kra81_noalign for BPC after PubMed). Recall and consolidation are kept apart: recall = the trunk answering, store and memory off; consolidation = facts first answered from a read sentence, asked again later.
+
+| Readout (visit 4) | kra81 | kra83 |
+|---|---|---|
+| BPC after all four visits: Gutenberg / Wikipedia / ArXiv / PubMed | 1.996 / 2.074 / 2.064 / 1.714 | **1.752 / 1.943 / 1.952 / 1.593** |
+| Forgetting of old domains (visit 3, then 4) | Gutenberg -0.06, Wikipedia +0.01 | +0.02 / +0.02 at visit 3, then flat or better after PubMed |
+| Sleep, visit 4 | 3,051 s | **1,071 s** |
+| Trunk's own chain, store off: planted / never planted / pure families (C right) | 0.65 / 0.40 / 0.31 | **0.97 / 0.69 / 0.81** |
+| Step by step (route J plans, the trunk answers each hop): planted / never written / pure (C right) | 0.70 / 0.22 / 0.14 | **0.96 / 0.96 / 0.93** |
+| Step by step, gated: right when answered | 0.97-1.00 | **1.00** everywhere |
+| Route J writes (precision) | 234 (0.95) | 234 (0.95) |
+| Energy search: right / AUC against never-read / 75% kept: right, never-read answered | n/a | 0.90 / **0.99** / 0.99, 0.03 |
+| Consolidation, earlier facts trunk alone; system wrong | 0.83; 0.00 | 0.83; 0.00 |
+| Simulated eviction, gate 0.5: never-taught fact | WRONG 1.00 | **unknown 1.00** |
+| Confidence AUC known vs never-read | 0.94 | 0.95 |
+| Real-text recall from the weights (chance 0.10) | 0.09 | 0.09 |
+| Names are replaceable, AUC is a gold name: bits / state / combined / rarity | n/a | 0.569 / 0.667 / **0.700** / 0.541 (visit 3: 0.651 / 0.623 / **0.740** / 0.514) |
+
+Notes. The state signal's direction settled with training (visit 1 reversed, 0.37; visits 3-4 0.62-0.67): names change the trunk's state more and its predictions less, as offline. Graduation: more knowledge is held in the private parts (mean rise +0.14 against +0.12), Gutenberg +0.24. Real-text recall remains at chance: the next target (kra85). Overnight local ablations behind the removals: without reconstruction held-out BPC 2.936/2.636/2.593 against 2.955/2.671/2.611; without the parallel JEPA memory every headline readout identical, half the visit-3 sleep.
+
+## kra85 on the GPU: real-text inferences taught at visits 5-6 (7 December 2026, seed 5, six visits)
+
+kra85 = kra83 with energy writes off (kra84 visit 3: 73 energy writes at precision 0.24 took route J from 0.95 to 0.86), run to visit 6, the first run to teach confirmed real-text inferences. Recall = the trunk answering, store and memory off, test wording never taught. Consolidation = written inferences reaching the trunk.
+
+| Readout | Visit 4 (before teaching) | Visit 5 | Visit 6 |
+|---|---|---|---|
+| Confirmed real-text inferences (right) | 247 (0.83) | - | +257 (0.74); all 409 (0.78) |
+| Rank recall among 10 (chance 0.10): TAUGHT right | 0.31 | **0.96** | 0.91 |
+| TAUGHT WRONG (false memories if recalled) | 0.23 | **1.00** | 0.52 (new ones untaught yet; those taught at visit 5: 0.93) |
+| HELD BACK right / wrong | 0.32 / 0.25 | 0.32 / 0.25 | 0.31-0.33 / 0.15-0.22 |
+| Prior control, trained right: own subject - swapped subject | - | +0.75 | - |
+| Step by step, gated: answered (right) | 0.00 (gate t 0.00) | 0.00 | 0.00 |
+| Step-by-step writes kept | 54 (right 1.00) | **0 (53 retracted, right 1.00)** | 0 |
+| Route J held back, right when answered | 0.00 | 0.00 | 0.20 |
+| BPC, six domains | stable (FreeLaw 1.550, GitHub 2.241 at visit 6) | | |
+
+- **Consolidation works and it is memorisation.** Taught right inferences go from 0.31 to 0.96 and survive a visit (0.91); held-back ones stay at 0.31-0.35, so teaching does not generalise to untaught inferences. The swap control (+0.75) shows the recall is knowledge of the subject, not a preference for familiar answer names.
+- **Protection breaks.** The trunk recalls every taught inference, so precision is the false-memory rate: wrong taught inferences recalled 1.00 (visit 5) and 0.93 a visit later.
+- **Bug (kra74 lean preset):** rated confirmation never ran on the GPU since kra74. The seeded reader that scores confirming records was trained only under the inf_premises_wording readout, switched off as readout-only; every run printed "rated confirmation unavailable ... any relational record confirms". Precision 0.83 is what unrated confirmation with two documents gives (kra21-22 with the reader: 0.82-0.83).
+- **Bug (self-calibrated step gate):** 6 step writes retracted on route J's contradiction were right 0.83 (kra83: 5 at 0.80); the gate rose above their confidence to t 0.00, answered nothing from visit 4, and at visit 5 all 53 step writes (right 1.00) were retracted - forgetting of right knowledge. Route J's held-back answers are right 0.00 at visit 4 while the trunk's step by step (ungated) is 0.96: route J is stale after the visit-4 moves.
+- Earlier evidence that limits the fixes: re-confirmation (kra21 GPU) retracted 0.82 right against 0.84 kept - not selective; label-free confirmation has stayed at 0.82-0.83 since kra21.
+
+### kra86 prepared (7 Dec 12:00; branch kra86, d0de560 + test fix 558928d)
+- inf_rti_reader 1 (BUG FIX, MODEL CHANGE): the seeded reader trains whenever rated confirmation or the reader graph needs it; the readout's evaluation stays off.
+- inf_rti_conf_q 0.9: a confirming record in the reader's top tenth (offline 0.766 -> 0.827).
+- inf_kmc_rulej_retract_both 1 (MODEL CHANGE): a step write contradicted by route J is retracted only if the trunk's step by step no longer derives it either.
+- Readout [RULE WORLD, ROUTES DISAGREE]: who is right when route J and the step by step disagree; the answer with the step by step first.
+- Unit: 10 passed (the reader trains on the local distant set: 20,000 seed records, scores for all 128,725 store records, 14 s). Local seed 5 against kra83: every readout identical (BPC v3 2.594 vs 2.593); nothing is confirmed locally by visit 3 and the step gate answers nothing locally, so the fixes are measured on the GPU only.
+- Expected: confirmed precision about 0.85-0.88 with fewer confirmed; step writes kept and the gate answering after visit 4. 0.95 is not expected from filtering: the next route is hedged teaching (inferences taught as inferred; offline toy queued).
+
+### Ablations, local seed 5 (7 Dec, against kra80): closed-form edits and replay are locally untestable
+- PLATYPUS_CF=0: every readout identical; edits never apply at local scale ("need 8 conclusions"). On the GPU they apply each sleep.
+- PLATYPUS_DREAMS=noreplay (inf_cons mem): identical except real-text recall replayed 0.19 -> 0.17; JEPA dreams do not train locally (15 linked pairs, need 32).
+- Energy selection toy, seed 3 (replicates seed 2): never-read grandchildren, latent search 0.74 against LM 0.22; after a parent changed 0.92 against 0.43; three steps 1.00 against the prior control 0.17.
+
+
+## kra86 on the GPU to visit 4, and kra87 prepared (7 December 2026)
+
+kra86 (seed 5, log to visit 4) against kra85:
+- The reader for confirmation trains on the GPU (60 s at visit 2, 136 s at visit 4); rated confirmation is active again.
+- Confirmed by visit 4: 153 at right 0.88 (kra85: 247 at 0.83). About 18 wrong confirmations against 42, but also 135 right against 205.
+- The step-by-step gate stays open at visit 4 (kra85: shut, nothing answered). Planted answered 0.73, right 1.00; held back 0.16 (3 of 19), right 1.00; pure families 0.21 (5 of 24), right 1.00. Combined answer on held back: right 1.00 against 0.00 in kra85 (stale route J).
+- Route J still retracted 4 step-by-step writes at visit 4, all right; the gate calibrates on them at visit 5. To watch.
+- False-memory probe and gated answers unchanged within noise.
+
+Hedged teaching, offline toy (GRU byte LM, seed 0, rank first among 10, chance 0.10; columns: asked plainly / 'It is on record that' (never trained) / 'probably'):
+
+| condition | read | inferred right | inferred WRONG | held out |
+|---|---|---|---|---|
+| P plain teaching | 0.31/0.35/0.32 | 0.36/0.31/0.36 | 0.35/0.30/0.30 | 0.07/0.07/0.14 |
+| H hedged | 0.23/0.26/0.24 | 0.29/0.28/0.28 | 0.20/0.17/0.20 | 0.11/0.12/0.10 |
+| U hedged + unlikelihood, 1 read wording | 0.15/0.34/0.22 | 0.06/0.23/0.41 | 0.00/0.25/0.30 | 0.06/0.13/0.09 |
+| V hedged + unlikelihood, 4 read wordings | 0.14/0.23/0.28 | 0.01/0.09/0.31 | 0.05/0.05/0.30 | 0.09/0.11/0.10 |
+
+Hedging alone does not separate read from inferred: the byte LM ignores 'probably'. Unlikelihood in one wording suppresses only that wording. In four wordings the suppression carries to the unseen 'on record' wording (wrong 0.05, held out 0.11), and the inference stays usable when asked as one (0.30). Read facts lose some recall (on record 0.26 to 0.23); a control with four wordings and no unlikelihood is queued to separate the cost.
+
+kra87 = kra86 + inf_rti_hedge 1 + inf_rti_hedge_ul 1. The real build already teaches in several wordings (none the test wording), so the GPU 'on record' readout is the same test as the toy's. Readouts: [HEDGED INFERENCES] (asked as read vs as an inference, taught vs held back, right vs wrong) and [PROVENANCE CONTRAST].
+
+### kra86 on the GPU, visit 5
+
+- Taught real-text inferences, recall from the trunk (test wording, rank among 10): right 0.97 (90), WRONG 1.00 (13); held back right 0.36 (44), wrong 0.17 (6). Rated confirmation halved the wrong inferences taught (13 against kra85's 26) but each one is still learned as a false memory; kra87's hedged teaching targets this.
+- The step-by-step gate shut at visit 5, one visit later than kra85: self-calibrated on 4 contradicted writes (all right at visit 4), it answered 0.03 of planted and 0.00 of held back. Combined answer on held back: 0.16 answered, right 0.00 (route J). Where the two routes disagree, the step by step is right 4 of 4 and route J 0 of 4.
+- kra87 therefore also turns the self-calibration off (inf_rule_steps_selfcal 0); the gate keeps its calibration on planted composites (kra86 visit 4: held back answered right 1.00).
+
+## Hedge toys, controls, and belief in the latent traces (7 December 2026, offline)
+
+Hedged teaching, two more conditions (rank first among 10; 'on record' wording never trained):
+
+| condition | seed | read | inferred WRONG | held out | inferred, asked 'probably' |
+|---|---|---|---|---|---|
+| W: 4 wordings, hedged, no unlikelihood (control) | 0 | 0.32 | 0.20 | 0.08 | 0.28-0.30 |
+| V: + unlikelihood in 4 wordings (kra87) | 1 | 0.23 | 0.15 | 0.08 | 0.33-0.35 |
+| X: V + read facts pushed up in the same wordings | 0 | 0.89 | 0.10 | 0.13 | 0.17-0.24 |
+| X | 1 | 0.81 | 0.00 | 0.08 | 0.12-0.22 |
+
+V's cost on read facts is the unlikelihood itself (W keeps 0.32). The balanced form X removes 'on record' false memories on both seeds and protects read facts (partly extra training on them), at the cost of less use of inferences when asked as inferences.
+
+Belief in the latent traces (litests/belief_toy.py): a trace (code of A, relation operator, code of C) with energy E = ||f_r(e_A) - e_C||^2 as the belief; ON RECORD below the read facts' 95th percentile, PROBABLY below the taught inferences' 95th percentile, else no answer (truth-blind). False memory = a wrong taught answer said ON RECORD. Seeds 0 / 1:
+
+| inferences taught | false memories (bad chain / bad premise) | held out (never seen) | retracted |
+|---|---|---|---|
+| B as read facts (energy to 0) | 0.96-1.00 / 1.00 | first 0.30-0.37, no answer | no answer |
+| E as beliefs (energy down to 0.5 only) | 0.00 / 0.00 | first 0.33-0.36, no answer | no answer |
+| ES beliefs + the rule's structure | 0.00 / 0.00 | first 0.99, PROBABLY 0.80-0.84 (right 1.00), never ON RECORD | TRUE answer first 0.93-1.00 |
+
+With structure, bad-chain wrong inferences sit at 2.5x the energy of right ones (no answer 0.28-0.30); bad-premise ones are not caught. A provenance head added nothing over energy. Caveats: a clean functional world with jointly learned codes and read facts fitted almost exactly.
+
+kra88 drops words for belief: no hedged teaching, and real-text inferences are no longer taught to the trunk (all held back, inf_rti_ctl 1.0), so the trunk learns only what it read; belief is to live in the latent traces. kra88 = kra86 + the step gate without self-calibration + the GPU readout of this (inf_kmc_rulej_belief 1, readout only): route J's DIRECT energy (the composite relation's own operator, fitted on what was read) for ON RECORD and DERIVED energy (the rule through latent bridges) for PROBABLY, on read, written right / wrong, held-back, retracted and never-read composites.
+
+## Belief in the latent: harder offline tests (7 December 2026, evening)
+
+**Structure and drift** (litests/belief_toy2.py; codes fixed, operators fitted only on what was read, as route J): with name codes built partly from
+their parents' codes (structure 0, 0.5, 0.8) the direct (composite) operator still separates read from derived composites perfectly (AUC 1.00); drift of the
+codes between fitting and asking is what breaks it (drift 0.5: answers collapse, true first ~0.1, separation 0.96-0.99; drift 1.0: separation 0.81-0.86).
+Misread premises are never caught (AUC 0.45-0.61).
+
+**Consolidating belief over 10 sleeps** (litests/belief_life.py; codes drift 0.05 a sleep, the store keeps 3 sleeps, mgr one-hops 10% misread; 'on record'
+calibrated on read facts still in the store). Seeds 0 / 1:
+
+| | not consolidated | consolidated as beliefs | consolidated as facts |
+|---|---|---|---|
+| inferences still answered right after 10 sleeps | 0.48 / 0.37 | 0.70 / 0.67 | 1.00 / 0.99 |
+| wrong inferences said ON RECORD (false memory) | 0.00 / 0.00 | 0.00 / 0.00 | 0.89 / 0.79 |
+| right inferences said ON RECORD (never read) | 0.00 / 0.00 | 0.00 / 0.01 | 0.80 / 0.87 |
+| never-written questions said PROBABLY (right) | 0.93 / 0.90 (0.20 / 0.18) | 0.70 / 0.77 (0.26 / 0.26) | 0.10 / 0.04 (0.84 / 0.83) |
+
+Calibrating 'on record' on every fact ever read failed (forgotten facts inflated the threshold to ~1.0 and everything was 'on record'): the threshold must
+come from what the system can still vouch for. 'Probably' is too permissive for answers derived on the fly; it needs its own calibration.
+
+**Typed composition on real relations** (litests/real_compose.py; DocRED distant, 50,000 Wikipedia documents, Wikidata relations; rules mined from read
+facts; route J-style operators). With codes from the name x document incidence alone, composition fails (derived 0.38-0.83, below the frequency prior on
+two of three rules). With codes learned jointly with the operators on read facts, held-out two-hop facts come first among 10:
+
+| rule | n | derived (latent) | direct | prior | symbolic |
+|---|---|---|---|---|---|
+| capital of o located in => country | 114 | 0.99 | 0.98 | 0.77 | 0.99 |
+| has part o citizenship => country of origin | 68 | 0.97 | 0.87 | 0.84 | 0.94 |
+| member of o country of origin => citizenship | 68 | 1.00 | 0.94 | 0.90 | 1.00 |
+| head of government o work location => capital | 21 | 1.00 | 0.95 | 0.57 | 1.00 |
+| chairperson o citizenship => country | 46 | 1.00 | 0.83 | 0.59 | 1.00 |
+
+With good codes the direct operator generalises, so never-read facts are said ON RECORD 0.15-0.77 (right 0.82-1.00): energy alone does not give provenance.
+
+**Design for kra89** (after kra88's readout): the trunk learns only what was read; 'on record' is decided by the store (a matching record), energy carries
+belief only; route J's and the step-by-step writes and real-text inferences are consolidated as belief traces in the latent operators, not as trunk rows;
+'probably' calibrated separately for stored beliefs and on-the-fly derivations; belief traces replayed and codes anchored against drift.
+
+### kra87 on the GPU, visit 5 (different Pile text from kra86 after data timeouts; the real-text store is identical)
+
+- Hedged teaching with the push-down works at scale: taught WRONG inferences asked as read ('It is on record that A r') come first 0.15 (2 of 13) against
+  1.00 in kra86; held back 0.07 (right) / 0.33 (wrong, n 6). Asked as inferences they stay usable (right 0.97, wrong 1.00).
+- CAVEAT: held-back inferences (never taught, never pushed down) also fall when asked as read: 0.07 against 0.36 in kra86 (asked as inferences: 0.36).
+  Every real-text inference has the one generic relation 'is connected to', so the push-down most likely suppresses that question frame for every pair,
+  not the taught facts one by one. It protects, but it is not per-fact provenance; that needs typed inferences in relations that also have read facts.
+- No read-fact cost (the toy predicted one): interleaved taught facts 0.86 vs 0.91, read answers from the trunk alone 0.83 vs 0.83, known facts 0.84 vs 0.86.
+- The gate without self-calibration stays open: visit 5 planted answered 0.75, held back 0.41, pure families 0.33, all right (kra86: shut).
+- Route J's stale held-back answers remain: combined held back right 0.64 (route J 0.15 answered, all wrong; the step by step first 1.00).
+- kra88 adds inf_kmc_rulej_stepwins 1: a route J write is retracted where the trunk's gated step by step answers otherwise. kra88 keeps belief out of the
+  wording (the author's direction): real-text inferences are not taught; kra87's figures are the bar the latent route has to meet.
+
+### kra88 on the GPU, visits 3-5 (same Pile text as kra87)
+
+- Real-text inferences not taught: held-back recall 0.25-0.28, so kra87's frame suppression came from the push-down rows.
+- The step gate stays open; combined held-back right 1.00 at visit 5. Step-wins never fired (no disagreement left to resolve).
+- Belief in the traces: derived energy separates right answers from never-read families, AUC 0.98; keeping the 75% lowest gives 0.99 right
+  with never-read answered 0.03-0.04. Derived energy separates written right from wrong at AUC 0.80 / 0.72. Direct energy cannot tell read
+  from derived (AUC 0.56), as the offline typed-composition test predicted: 'on record' has to come from the store.
+- BPC visits 4 / 5: 1.623 / 1.542 (kra87: 1.625 / 1.545). Local safety run (seed 5, 3 visits): identical to kra86 (final BPC 2.593 vs 2.594).
+
+### Ablations and the JEPA trunk, second seeds (8 December 2026, local)
+
+- No borrow, seed 6 (against kra86 seed 6): confidence AUC 0.88 vs 0.87 - seed 5's drop (0.88 -> 0.77) does not replicate; BPC +0.013 and
+  consolidation -0.03, both inside seed noise. Borrow is harmless but not load-bearing.
+- Next-unit latent prediction on a small byte GRU (litests/jepa_trunk.py, word-free units cut at bigram surprise), seed 1: held-out BPC 2.257 vs
+  2.277 (seed 0: 2.276 vs 2.284) - the small BPC gain replicates; the memorisation gain does not (taught wording 0.59 vs 0.69; seed 0 0.75 vs 0.70);
+  two-hop composites stay at chance on both seeds. Cost 1.3x per step.
+
+### kra89 prepared (8 Dec; branch kra89)
+
+Belief carried in the latent traces, not the trunk and not the wording:
+- inf_belief_notrunk 1 (MODEL CHANGE): route J / step / JEPA writes and the real-text self-written chains are not taught to the trunk.
+- inf_belief_traces 1 (MODEL CHANGE): the composite relations' own operators are refitted each sleep on what was read plus the write ledger as
+  beliefs (hinge: energy pulled down only to tau 0.3) and retracted writes as negatives (pushed above 0.6).
+- inf_belief_answer 1 (readout [SYSTEM ANSWER PATH]): ON RECORD only from the store's provenance index; else PROBABLY when the answer lies in a
+  latent belief band - stored traces by direct energy (95% of the ledger's own beliefs) or on-the-fly derivations by derived energy (75% of the
+  system's own unrecorded answers); else no answer. All cuts label-free.
+- The kra88 belief readout now covers never-read families (their answers are not recorded names; the energies of the model's own answer are used).
+- Code anchoring (inf_kmc_rulej_zema 0.8) was already on since kra54.
+
+
+## 11-12 December: the trunk proposes and memory vouches; a memory gate whose cut does not drift; facts that change by the same-subject check (kra103 to kra118)
+
+GPU: Colab RTX PRO 6000 (96 GB), pass 1, seed 5, one run per build, six visits unless noted. Local: five-domain harness, seed 6, three visits.
+"Visit" numbers are as printed in the logs (visit 1 = the first domain). kra89-kra102 (8-11 December) are not yet written up.
+
+### Builds
+
+| Build | What changed | Type |
+|---|---|---|
+| kra103 | complete-then-verify memory check on whitened trunk states; JEPA memory code (I-JEPA loss, whitened inputs) | readouts |
+| kra106 | speed: 20 diagnostic readouts off, larger and length-sorted batches; readouts for evidence traces, own candidates, two steps, trunk picks, updates | readouts (one error, below) |
+| kra108 | memory gate on the system answer path (premises of a PROBABLY chain verified by memory; cut 5% of recorded chains); route J's latent program search restored | answer path |
+| kra112 / kra113 | updates by mutual best match; trunk passes by caller; gate cut also above 95% of NULL chains (subjects with no record or belief) | readouts, answer path |
+| kra115 | kra113 + speed (one name-memory readout per state, one candidate count, evidence readouts every 2nd visit, shadow-edit readout off) + repeated-pass count | readouts |
+| kra116 | superseded premises in the gate (from the reader's records in reading order); updates by the same-subject check | answer path, readout |
+| kra117 | kra116 + step writes retracted only on contradiction (MODEL CHANGE) + memory description length + null cut at 90% (and from visit 2) | model, readouts |
+| kra118 | kra117 + memory proposes the candidates for open questions; byte-by-byte greedy part of one readout dropped; misfire costs batched; trunk passes by call site | readouts, speed |
+
+### The trunk proposes, memory vouches (right answers at about 1% false, all question groups, evaluation half)
+
+| Build, visit | Memory picks among the trunk's top 10 | Trunk's first, memory decides whether to answer (combined) | Trunk's first right on taught facts |
+|---|---|---|---|
+| kra106 GPU, v3 | 0.37 (0.6% false) | 0.59 (2.4%); at 5% false 0.62 vs 0.39 | 0.995 |
+| kra108 GPU, v4 | 0.37 | 0.63 (0.9%) | 0.997 |
+| kra108 GPU, v6 | - | 0.66 (0.5%) | - |
+| kra107 local, v3 | 0.35 | 0.13 | 0.38 |
+
+### Memory gate on the system answer path (PROBABLY before -> after the gate)
+
+| Build, visit | Cut | NEVER-READ families | WRITTEN, WRONG | WRITTEN right: right answers given | HELD BACK: right given |
+|---|---|---|---|---|---|
+| kra108 v3 | 5% recorded (0.569) | 0.28 -> 0.14 | 1 case | 0.93 -> 0.92 | - |
+| kra108 v4 | 5% recorded (0.474) | 0.17 -> 0.12 | 1.00 -> 0.92 (n 12) | 0.97 -> 0.94 | 0.82 -> 0.82 |
+| kra108 v5 | 5% recorded (0.451) | 0.20 -> 0.18 | 1.00 -> 0.95 (n 21) | 0.95 -> 0.94 | 0.80 -> 0.80 |
+| kra108 v6 | 5% recorded (0.567) | 0.17 -> 0.10 | 1.00 -> 0.73 (n 11) | 0.82 -> 0.79 | - |
+| kra115 v3 | 95% null (0.708) | 0.32 -> 0.07 | 1 case | 0.93 -> 0.81 | 0.89 -> 0.79 |
+| kra115 v4 | 95% null (0.716) | 0.18 -> 0.06 | 1.00 -> 0.44 (n 9) | 0.97 -> 0.82 | 0.78 -> 0.78 |
+| kra117 v3 | 90% null (0.738) | 0.30 -> 0.05 | 0.50 -> 0.50 (n 2) | 0.93 -> 0.82 | 0.86 -> 0.75 |
+| kra117 v4 | 90% null (0.668) | 0.14 -> 0.07 | 0.90 -> 0.30 (n 10) | 0.96 -> 0.83 | 0.78 -> 0.78 |
+| kra117 v5 | 90% null (0.640) | 0.20 -> 0.06 | 1.00 -> 0.57 (n 21) | 0.95 -> 0.86 | 0.80 -> 0.80 |
+| kra117 v6 | 90% null | 0.12 -> 0.05 | 1.00 -> 0.75 (n 12) | 0.82 -> 0.76 | 0.71 -> 0.71 |
+| kra117 local v3 | 95% null | 0.04 -> 0.00 | 0.75 -> 0.00 (n 24) | 0.90 -> 0.55 | 0.13 -> 0.09 |
+
+- The cut set from recorded chains alone falls as the store grows; the null cut holds. The kra115 CUTS line (v3: NEVER-READ 0.10 at WRITTEN right 0.89 for 90% null, 0.07 at 0.81 for 95%) chose 90% for kra117.
+- Superseded premises (kra116/117): 23 subject-relation pairs with two recorded answers by visit 4; blocked 0.10 of wrong written beliefs at visits 4-5, none of them right. Most wrong beliefs do not come through a superseded premise.
+
+### Facts that change (100 taught facts given a newer rival sentence; the old sentence stays)
+
+| Build, visit | Rule | Updated: new / old | Unchanged: right (trunk alone) | False conflict on unchanged |
+|---|---|---|---|---|
+| kra106 v3 | recency, threshold | 0.42 / 0.33 | 0.60 (pick by support 0.67) | 1.00 |
+| kra108 v6 | recency, threshold | 0.78 / 0.16 | - | 0.87 |
+| kra115 v2 | mutual best match | 0.26 / 0.65 | 0.86 (0.94) | 1.00 |
+| kra115 v4 | mutual best match | 0.41 / 0.57 | 0.86 (1.00) | 1.00 |
+| kra112 local v3 | mutual best match | 0.67 / 0.01 | 0.18 (0.44) | 1.00 |
+| kra117 v2 | same subject | 0.33 / 0.65 | 0.98 (0.94) | 0.003 |
+| kra117 v4 | same subject | 0.45 / 0.55 | 0.99 (1.00) | 0.013 |
+| kra117 v6 | same subject | 0.72 / 0.28 | 0.99 (0.99) | 0.017 |
+
+The trunk's first answer on updated facts is the old one every time (new 0.00).
+
+### Inferences, forgetting, evidence
+
+- Route J's latent program search off in kra106 (a lean-preset error): no rules learned, 0 inferences written by visit 3 (kra103: 55). Restored in kra108: rules found at visit 2-3, 61 step writes at visit 3, 80 by visit 6, all right.
+- Retraction on contradiction only (kra117): 80 inferences kept through abstaining re-derivations, 0 retracted; 75 at visit 6, all right (kra108 retracted 9 right ones at visit 6). Trunk's own chain (store and memory off) on held-back families never written: 0.48 at visit 6 (kra115: 0.35); planted 0.78.
+- Held-out BPC at the end vs right after the domain's own visit (kra117): Gutenberg 1.882 -> 1.898, Wikipedia 1.973 -> 1.962, ArXiv 1.907 -> 1.899, PubMed 1.628 -> 1.657, FreeLaw 1.539 -> 1.564. kra108: +0.004 / -0.006 / -0.005 / +0.030 / +0.027. Routing 6/6.
+- Two steps verified (kra106 v3): both premises stored, verified answer 0.98 (trunk's own chain 0.95); second premise's source removed, verified 0.05 (trunk 0.97); all chains 0.51 right at about 2% false.
+- Evidence traces (kra106 v3): taught facts whose source sentence was evicted, verified first 1.00 with a 27-28 byte trace kept vs 0.15 with nothing kept.
+- Open questions without a list: the trunk's own ten candidates hold the answer for 0.31-0.49 of taught facts (right at 1% false 0.11-0.12). Memory proposes (kra118 v2): 0.37 (verified first 0.32; right at 1% 0.10; with the trunk's own 0.43 / 0.12). The memory code is queried with the question alone and was trained on full statements.
+- Memory description length (kra117): 40,000 sentences, raw 4.14 MB -> 0.83 MB given the trunk (0.20; 0.18 at visit 6); 14-21% under 1 bit a byte. Pruning those under 0.5 bits a byte (13% of sentences, 1% of the bits): right at 1% false 0.36 -> 0.25.
+
+### Speed
+
+| Build | Visit 3 starts | Visit 5 starts | Six visits | Timed functions, visit 3 |
+|---|---|---|---|---|
+| kra103 | 58.4 min | - | about 2 h 45 min (estimate) | 1,675 s |
+| kra108 | 43.3 min | 68.3 min | about 1 h 58 min | 1,405 s |
+| kra117 | 42.8 min | 65.9 min | about 1 h 52 min | 1,291 s |
+
+kra117 whole run: 100.9 timed minutes; trunk passes 30.3 min (201,779 calls). Repeated identical passes 0.1-14% (no cache). Largest call site at kra118 visit 2: greedy decoding in the open-question readouts, 33,280 passes, 216 s.
+

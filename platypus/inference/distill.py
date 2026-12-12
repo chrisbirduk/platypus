@@ -382,6 +382,7 @@ def _dw_false_probe(model, cfg, S_slot, ents, held, vis, S_=None):
                     for i_ in range(len(q_['names']) - 1):
                         A9, B9, r9, d9 = q_['names'][i_], q_['names'][i_ + 1], q_['rels'][i_], q_['doms'][i_]
                         if d9 in vd_ and r9 not in bysub.get(A9, {}): cand_.append((A9, r9, B9, d9))
+                model.__dict__['_fm_cand'] = list(cand_)                         # kra93: the whole read-not-recorded pool (the bigger consolidation ledger)
                 for i_ in rs.permutation(len(cand_))[:nq]:
                     A9, r9, B9, d9 = cand_[int(i_)]; a, c = ask(A9, r9, d9); D_.append((a == B9, c, A9, r9, a, B9, d9))
             except Exception as e9:
@@ -627,7 +628,7 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
                 ok9 = bool(a) and not a.lower().startswith(_DT_REFUSE) and float(_c) >= lconf          # kra81: and the trunk is confident enough
                 lg9 = (rec is None and e is None and lgate and not _fm_teach_ctl(A, r, B) and ok9)   # kra78 LEDGER GATE: a TAUGHT
                 sim.append(dict(ctl=_fm_teach_ctl(A, r, B), a=a, B=B, c=float(_c)))
-                rows.append(dict(age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
+                rows.append(dict(pool=((A, r, B, d) in (model.__dict__.get('_fm_cons_pool') or ())), age=vis - L[(A, r, B, d)], ctl=_fm_teach_ctl(A, r, B), trunk=(a == B), store=(e is not None and same(e, B)), rec=(rec is not None),   #   ledger fact
                                  sys=sysr, unk=(rec is None and e is None), wrong=(not sysr and (rec is not None or e is not None)),   #   whose sentence is gone and the
                                  sys2=(sysr or (lg9 and a == B)), wrong2=((not sysr and (rec is not None or e is not None)) or (lg9 and a != B)),   #   name memory never recorded:
                                  unk2=(rec is None and e is None and not lg9)))                #   the TRUNK answers (it was verified from a read sentence and taught)
@@ -636,9 +637,20 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
         if len(x) > 6:
             e = ev(x[2], x[3])
             if e is not None and same(e, x[5]) and (x[2], x[3], x[5], x[6]) not in L: L[(x[2], x[3], x[5], x[6])] = vis; new += 1
+    pool = int(getattr(cfg, 'inf_fm_consol_pool', 0)); pnew = 0; pseen = 0
+    if pool > 0:                                                              # 9 Dec kra93 BIGGER CONSOLIDATION TEST: more planted facts read-not-recorded
+        cand = model.__dict__.get('_fm_cand') or []                           #   enter the ledger (same criterion: the store holds their sentence with the
+        rs9 = np.random.RandomState(int(cfg.seed) + 9393 + vis)              #   right object); own random stream, the other readouts' draws are unchanged
+        for i9 in rs9.permutation(len(cand)):
+            if pnew >= pool: break
+            A9, r9, B9, d9 = cand[int(i9)]
+            if (A9, r9, B9, d9) in L: continue
+            pseen += 1; e = ev(A9, r9)
+            if e is not None and same(e, B9): L[(A9, r9, B9, d9)] = vis; pnew += 1; model.__dict__.setdefault('_fm_cons_pool', set()).add((A9, r9, B9, d9))
     ctl = mean([bool(x[0]) for x in D_ or ()])
     f = lambda R, k: f"{mean([x[k] for x in R]):.2f}"
-    msg = (f"  [CONSOLIDATION OF READ ANSWERS | visit {vis + 1}] ledger {len(L)} facts first answered RIGHT from a read sentence ({new} new this visit) || "
+    msg = (f"  [CONSOLIDATION OF READ ANSWERS | visit {vis + 1}] ledger {len(L)} facts first answered RIGHT from a read sentence ({new} new this visit"
+           + (f"; +{pnew} from the bigger pool, {pseen} of {len(model.__dict__.get('_fm_cand') or [])} read-not-recorded checked" if pool > 0 else "") + ") || "
            f"asked again from EARLIER visits ({len(rows)}): TRUNK ALONE right {f(rows, 'trunk')} | still answered from a live read sentence {f(rows, 'store')} | "
            f"now recorded by the name memory {f(rows, 'rec')} | SYSTEM right {f(rows, 'sys')}, wrong {f(rows, 'wrong')}, UNKNOWN (sentence gone, never recorded) "
            f"{f(rows, 'unk')} || control: the trunk on this visit's read-not-recorded facts right {ctl:.2f}")
@@ -647,6 +659,11 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
     if int(getattr(cfg, 'inf_fm_teach_read', 0)):                             # kra76: taught against the never-taught control fifth
         T9 = [x for x in rows if not x['ctl']]; C9 = [x for x in rows if x['ctl']]
         msg += f" || TAUGHT ({len(T9)}): trunk alone {f(T9, 'trunk')} | CONTROL, never taught ({len(C9)}): trunk alone {f(C9, 'trunk')}"
+        if pool > 0:                                                          # kra93: the binomial standard error, so a change can be read against it
+            se9 = lambda R: (lambda p_: f"{(p_ * (1 - p_) / len(R)) ** 0.5:.3f}")(mean([x['trunk'] for x in R])) if R else "nan"
+            msg += f" (standard error: taught {se9(T9)}, control {se9(C9)}; trunk alone all {f(rows, 'trunk')} +- {se9(rows)})"
+            P9 = [x for x in T9 if not x['pool']]; Q9 = [x for x in T9 if x['pool']]
+            msg += f" | TAUGHT by origin: the 64-fact probe ({len(P9)}) trunk alone {f(P9, 'trunk')} | the bigger pool ({len(Q9)}) {f(Q9, 'trunk')}"
     for ag in sorted(set(x['age'] for x in rows)):
         R = [x for x in rows if x['age'] == ag]
         msg += f" | {ag} visit{'s' if ag > 1 else ''} later ({len(R)}): trunk {f(R, 'trunk')}, store {f(R, 'store')}, recorded {f(R, 'rec')}, unknown {f(R, 'unk')}"
@@ -705,6 +722,204 @@ def _dt_items(ents, rs, n):
     return out
 
 
+def _dw_probe_rank(model, S_slot, probe, hprobe, pool, vis, k=10):
+    """9 Dec kra95 (readout): the trunk alone ranks each fact's answer among k candidates (its own + k-1 answers of other facts, the same
+    relation where possible) by the summed log-probability of the answer bytes after 'It is on record that A r '; a fact can be IN the
+    weights (ranked first) while open recall misses it (O'Neill 2026: forgotten facts keep most of their log-probability gain)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    byr = collections.defaultdict(set); alla = sorted({e['ans'] for e in pool if e['key'][0] == 'fact'})
+    for e in pool:
+        if e['key'][0] == 'fact': byr[e['r']].add(e['ans'])
+    def one(es, salt):
+        rr = np.random.RandomState(9797 + vis + salt); first = []; rank = []
+        for e in es:
+            if e['key'][0] != 'fact': continue
+            oth = sorted(byr[e['r']] - {e['ans']}); oth = oth if len(oth) >= k - 1 else sorted(set(alla) - {e['ans']})
+            if len(oth) < k - 1: continue
+            cands = [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), k - 1, replace=False)]
+            pb = f"It is on record that {e['A']} {e['r']} ".encode('latin-1', 'replace'); sc = []
+            X, _ = _ws_batch(model, [pb + (c + '.').encode('latin-1', 'replace') for c in cands])
+            with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, int(S_slot(e['d']))).float(), -1)
+            for j, c in enumerate(cands):
+                n = len((c + '.').encode('latin-1', 'replace')); p0 = len(pb) - 1
+                if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): sc.append(-1e9); continue
+                sc.append(float(lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum()))
+            o = int((np.array(sc[1:]) > sc[0]).sum()); first.append(o == 0); rank.append(o + 1)
+        return first, rank
+    t1, tr = one(probe, 0); c1, cr = one(hprobe, 1)
+    m = lambda x: float(np.mean(x)) if x else float('nan'); se = lambda x: (m(x) * (1 - m(x)) / max(1, len(x))) ** 0.5 if x else float('nan')
+    print(f"  [CONSOLIDATION, RANK | visit {vis + 1}] (readout, inf_distill_probe_rank) the trunk alone ranks the answer among {k} (chance {1 / k:.2f}): TAUGHT first "
+          f"{m(t1):.3f} +- {se(t1):.3f}, mean rank {m(tr):.2f} (n {len(t1)}) || CONTROL, never taught first {m(c1):.3f} +- {se(c1):.3f}, mean rank {m(cr):.2f} (n {len(c1)})", flush=True)
+
+
+
+def _dw_probe_recog(model, S_slot, probe, hprobe, pool, vis, k=20, cap=250, prec=0.8):
+    """10 Dec kra97 (readout): RECOGNITION ANSWERING. The rank readout showed the trunk holds 2-3x more than open recall writes out, but
+    never-taught answers are also ranked first 0.21-0.28 of the time among 10 (a preference for some names, not knowledge). Here each fact's
+    answer competes with k-1 other names read in the same relation, scored by the trunk (a) RAW: summed log-probability after
+    'It is on record that A r ', and (b) PMI: the same minus the score after 'It is on record that someone r ' (removes the preference for
+    a name regardless of the subject). An answer is given only when the top candidate's margin clears a threshold set on a calibration half of
+    the taught facts (>= prec right; gold used there only); reported on the other half, and on the never-taught control (answers there are
+    guesses: false beliefs if believed)."""
+    import zlib
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    byr = collections.defaultdict(set); alla = sorted({e['ans'] for e in pool if e['key'][0] == 'fact'})
+    for e in pool:
+        if e['key'][0] == 'fact': byr[e['r']].add(e['ans'])
+    enc = lambda t: t.encode('latin-1', 'replace'); NC = {}
+    def lps(pcs, sl):
+        X, _ = _ws_batch(model, [enc(pb) + enc(c + '.') for pb, c in pcs])
+        with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+        out = []
+        for j, (pb, c) in enumerate(pcs):
+            n = len(enc(c + '.')); p0 = len(enc(pb)) - 1
+            if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): out.append(-1e9); continue
+            out.append(float(lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum()))
+        return out
+    def one(es, salt):
+        rr = np.random.RandomState(8383 + vis + salt); rows = []
+        for e in [x for x in es if x['key'][0] == 'fact'][:cap]:
+            oth = sorted(byr[e['r']] - {e['ans']}); oth = oth if len(oth) >= k - 1 else sorted(set(alla) - {e['ans']})
+            if len(oth) < k - 1: continue
+            cands = [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), k - 1, replace=False)]; sl = int(S_slot(e['d']))
+            raw = lps([(f"It is on record that {e['A']} {e['r']} ", c) for c in cands], sl)
+            need = [c for c in cands if (e['r'], c, sl) not in NC]
+            if need:
+                for c, v in zip(need, lps([(f"It is on record that someone {e['r']} ", c) for c in need], sl)): NC[(e['r'], c, sl)] = v
+            pmi = [a - NC[(e['r'], c, sl)] for a, c in zip(raw, cands)]
+            rows.append((np.array(raw), np.array(pmi), zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0))
+        return rows
+    T = one(probe, 0); C = one(hprobe, 1)
+    if not T: print(f"  [CONSOLIDATION, RECOGNITION | visit {vis + 1}] no taught facts with {k} candidates: skipped", flush=True); return
+    def stat(rows, j):
+        ok = np.array([int(np.argmax(r[j])) == 0 for r in rows], bool)
+        mg = np.array([np.sort(r[j])[::-1][0] - np.sort(r[j])[::-1][1] for r in rows], float); return ok, mg
+    m = lambda x: float(np.mean(x)) if len(x) else float('nan'); se = lambda x: (m(x) * (1 - m(x)) / max(1, len(x))) ** 0.5 if len(x) else float('nan')
+    parts = []
+    for j, nm in ((0, 'RAW'), (1, 'PMI (minus the same with no subject)')):
+        okT, mgT = stat(T, j); okC, mgC = stat(C, j) if C else (np.zeros(0, bool), np.zeros(0))
+        cal = np.array([r[2] for r in T], bool); t = None
+        if cal.sum() >= 20 and (~cal).sum() >= 20:
+            o = np.argsort(-mgT[cal]); okc = okT[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1)
+            good = [i for i in range(9, len(okc)) if prc[i] >= prec]
+            if good: t = float(mgT[cal][o][max(good)])
+        ev = ~cal; aT = ev & (mgT >= t) if t is not None else np.zeros_like(ev); aC = (mgC >= t) if t is not None else np.zeros(len(okC), bool)
+        nT = int(ev.sum()); g = (f"threshold {t:.2f}: taught answered {aT.sum() / max(1, nT):.2f} ({int(aT.sum())} of {nT}), right {m(okT[aT]):.2f}, WRONG "
+                                f"{((~okT) & aT).sum() / max(1, nT):.3f} of all | control answered {m(aC):.2f}, right {m(okC[aC]):.2f}") if t is not None else "no threshold reaches it"
+        parts.append(f"{nm}: first TAUGHT {m(okT):.3f} +- {se(okT):.3f} (n {len(okT)}), CONTROL {m(okC):.3f} +- {se(okC):.3f} (n {len(okC)}) | GATE >= {prec:.2f} on "
+                     f"calibration, evaluation half: {g}")
+    print(f"  [CONSOLIDATION, RECOGNITION | visit {vis + 1}] kra97 (readout, inf_distill_probe_recog) the trunk alone picks the answer among {k} names read in the "
+          f"same relation (chance {1 / k:.3f}) || " + " || ".join(parts), flush=True)
+
+
+def _dw_lp_batch(model, pcs, sl):
+    """summed log-probability of each candidate's bytes after its prefix, and whether greedy decoding reproduces it (teacher-forced argmax)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    X, _ = _ws_batch(model, [pb + ab for pb, ab in pcs])
+    with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+    out = []
+    for j, (pb, ab) in enumerate(pcs):
+        n = len(ab); p0 = len(pb) - 1
+        if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): out.append((-1e9, False)); continue
+        seg = lp[j, p0:p0 + n]; tg = X[j, p0 + 1:p0 + n + 1]
+        out.append((float(seg.gather(-1, tg[:, None]).sum()), bool((seg.argmax(-1)[:-1] == tg[:-1]).all())))
+    return out
+
+
+def _dw_rp_weights(model, cfg, S_slot, bysl, w, ents, vis, k=10, cap=600):
+    """10 Dec kra99 RETRIEVAL PRACTICE (MODEL CHANGE when inf_distill_wake_rp > 0): the trunk ranks most taught answers first among
+    candidates but cannot write them out (recognition 0.33-0.42 vs open recall 0.10-0.12, kra97, 2 seeds). At each sleep, up to `cap` taught
+    facts are checked in a TAUGHT wording: RECALLED (greedy reproduces the answer), RECOGNISED NOT RECALLED (ranked first among k names of the
+    same relation, not reproduced), or NEITHER. The next visit's question rows of the recognised-not-recalled facts are drawn x rp more often
+    (same row budget): practice where the answer is stored but not retrievable (after the testing effect)."""
+    rp = float(getattr(cfg, 'inf_distill_wake_rp', 0.0))
+    if rp <= 0 or not bysl: return
+    byr = collections.defaultdict(set)
+    for e in ents:
+        if e['key'][0] == 'fact': byr[e['r']].add(e['ans'])
+    first = {}
+    for sl, pool in bysl.items():
+        for rw in pool:
+            if rw[3] not in first: first[rw[3]] = (rw[0], sl)
+    facts = [e for e in ents if e['key'][0] == 'fact' and repr(e['key']) in first]
+    rr = np.random.RandomState(int(cfg.seed) + 4242 + vis); facts = [facts[int(i)] for i in rr.permutation(len(facts))[:cap]]
+    st = collections.Counter(); RNR = set()
+    for e in facts:
+        oth = sorted(byr[e['r']] - {e['ans']})
+        if len(oth) < k - 1: st['too few candidates'] += 1; continue
+        cands = [e['ans']] + [oth[int(i)] for i in rr.choice(len(oth), k - 1, replace=False)]; pb, sl = first[repr(e['key'])]
+        sc = _dw_lp_batch(model, [(pb, (c + '.').encode('latin-1', 'replace')) for c in cands], sl)
+        if sc[0][1]: st['recalled'] += 1
+        elif all(sc[0][0] > v for v, _ in sc[1:]): st['recognised, not recalled'] += 1; RNR.add(repr(e['key']))
+        else: st['neither'] += 1
+    nr = 0; tot = 0
+    for sl, pool in bysl.items():
+        a_ = np.array(w[sl], float) if sl in w else np.full(len(pool), 1.0 / len(pool))
+        m_ = np.array([rp if rw[3] in RNR else 1.0 for rw in pool]); nr += int((m_ > 1).sum()); tot += len(pool)
+        a_ = a_ * m_; w[sl] = a_ / a_.sum()
+    n = sum(st.values())
+    print(f"  [RETRIEVAL PRACTICE | visit {vis + 1}] kra99 (inf_distill_wake_rp {rp:g}) {n} taught facts checked in a taught wording: "
+          + ", ".join(f"{kk} {v / max(1, n):.2f}" for kk, v in st.most_common()) + f" | next visit: {nr} of {tot} question rows (recognised, not recalled) drawn x{rp:g}", flush=True)
+
+
+def _dw_probe_cands(model, S_, S_slot, probe, hprobe, pool, vis, cap=200, prec=0.8, maxs=20):
+    """10 Dec kra99 (readout): RECOGNITION FROM CANDIDATES FOUND WITHOUT LABELS. The kra97 readout's candidates always held the answer (other
+    answers of the relation). Here each question's candidates are only what the system can find itself: (a) known names (subjects and
+    answers in the fact memory) that occur in stored real sentences naming the subject (up to `maxs` sentences), and (b) the trunk's own
+    greedy completion. Reported: COVERAGE (the answer among the candidates), mean candidates, first among them (trunk, raw score after
+    'It is on record that A r '), right given covered, and a margin gate set on half the taught facts; taught vs never-taught control."""
+    import zlib
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    enc = lambda t: t.encode('latin-1', 'replace')
+    inv = sorted({x for e in pool if e['key'][0] == 'fact' for x in (e['A'], e['ans']) if isinstance(x, str) and len(x) >= 3})
+    it9 = S_.get('it', []); sent = []
+    for x in it9:
+        if x.get('k') != 'real': continue
+        b9 = x['s']; b9 = bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray)) else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9))
+        sent.append(b9)
+    invb = [(n, enc(n)) for n in inv]
+    def one(es, salt):
+        rows = []
+        for e in [x for x in es if x['key'][0] == 'fact'][:cap]:
+            Ab = enc(e['A']); ss = [b for b in sent if Ab in b][:maxs]; cs = set()
+            for b in ss:
+                for n, nb in invb:
+                    if n != e['A'] and nb in b: cs.add(n)
+            sl = int(S_slot(e['d'])); pb = enc(f"It is on record that {e['A']} {e['r']} ")
+            X, _ = _ws_batch(model, [pb + b' ' * 26])
+            with torch.no_grad():
+                g = bytearray()
+                for _ in range(24):                                              # greedy completion (stops at a full stop); one padding byte so the
+                    Xg, _ = _ws_batch(model, [pb + bytes(g) + b' ']); lg = _ws_run(model, Xg, sl)[0]   #   last real byte's prediction is in the logits
+                    q_ = len(pb) + len(g) - 1
+                    if q_ >= lg.shape[0] or len(pb) + len(g) + 2 >= X.shape[1]: break
+                    b_ = int(lg[q_].argmax())
+                    if b_ in (46, 10): break
+                    g.append(b_)
+            gs = bytes(g).decode('latin-1').strip(); gok = gs == e['ans']       # 11 Dec: the greedy completion is RECALL, reported apart - as a candidate it is the
+            cs = sorted(cs); cov = e['ans'] in cs                                #   maximum-likelihood string by construction and won every comparison
+            if len(cs) < 2: rows.append((cov, len(cs), cov, 0.0, zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0, gok)); continue
+            sc = [v for v, _ in _dw_lp_batch(model, [(pb, enc(c + '.')) for c in cs], sl)]; o = np.argsort(sc)[::-1]
+            rows.append((cov, len(cs), cs[int(o[0])] == e['ans'], float(sc[o[0]] - sc[o[1]]), zlib.crc32(enc(e['A'] + '|' + e['r'])) % 2 == 0, gok))
+        return rows
+    T = one(probe, 0); C = one(hprobe, 1)
+    if not T: return
+    m = lambda x: float(np.mean(x)) if len(x) else float('nan')
+    okT = np.array([r[2] for r in T], bool); mgT = np.array([r[3] for r in T]); cal = np.array([r[4] for r in T], bool); t = None
+    if cal.sum() >= 20 and (~cal).sum() >= 20:
+        o = np.argsort(-mgT[cal]); okc = okT[cal][o]; prc = np.cumsum(okc) / np.arange(1, len(okc) + 1)
+        good = [i for i in range(9, len(okc)) if prc[i] >= prec]
+        if good: t = float(mgT[cal][o][max(good)])
+    ev = ~cal; aT = ev & (mgT >= t) if t is not None else np.zeros_like(ev)
+    okC = np.array([r[2] for r in C], bool); mgC = np.array([r[3] for r in C]); aC = (mgC >= t) if (t is not None and len(C)) else np.zeros(len(C), bool)
+    f = lambda R: (f"coverage {m([r[0] for r in R]):.3f}, candidates {m([r[1] for r in R]):.1f}, first {m([r[2] for r in R]):.3f}, "
+                   f"first when covered {m([r[2] for r in R if r[0]]):.3f}, chance when covered {m([1 / max(1, r[1]) for r in R if r[0]]):.3f}, "
+                   f"greedy recall {m([r[5] for r in R]):.3f} (n {len(R)})")
+    g = (f"threshold {t:.2f}: taught answered {aT.sum() / max(1, ev.sum()):.2f}, right {m(okT[aT]):.2f}, WRONG {((~okT) & aT).sum() / max(1, ev.sum()):.3f} of all | "
+         f"control answered {m(aC):.2f}, right {m(okC[aC]):.2f}") if t is not None else "no threshold reaches it"
+    print(f"  [CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES | visit {vis + 1}] kra99 (readout, inf_distill_probe_cands) candidates = known names in stored "
+          f"sentences naming the subject (the trunk's greedy completion reported apart as recall) || TAUGHT {f(T)} || CONTROL, never taught {f(C)} || GATE >= {prec:.2f}: {g}", flush=True)
+
 def _dt_recall(model, S_slot, ents):
     """open-ended recall from the trunk (memory and store off) in the test wordings: conclusions the standard held-out wordings, facts a
     new frame and a paraphrased relation"""
@@ -758,9 +973,10 @@ def distill_sleep(model, cfg, S_, S_slot, vals, t, ts, olds_):
             with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
             anc[sl] = (X, M, lp)
         slots = list(bysl); tried = []; kept = False; ls = []
-        for div in (1.0, 3.0, 9.0):                                            # DOSE RETRIES (as the closed-form edit): a dose that trips the brake is undone
-            with torch.no_grad():                                              #   and a third of it tried, then a ninth; the first dose that passes is kept
-                for p, s0 in zip(params, snap): p.copy_(s0)
+        mrg = int(getattr(cfg, 'inf_distill_merge', 0)); mtr = []               # 9 Dec kra94 FAST COPY + WEIGHT MERGE (after GAL, arXiv 2612.10480: global weights
+        for div in ((1.0,) if mrg else (1.0, 3.0, 9.0)):                       #   blended into the locally adapted model): the copy is trained ONCE at the full
+            with torch.no_grad():                                              #   dose, then the trunk moves only a share a of the way to it (a = 1, 1/2, 1/4,
+                for p, s0 in zip(params, snap): p.copy_(s0)                    #   1/8, 1/16): the largest share within the brake is kept. DOSE RETRIES otherwise
             op = torch.optim.Adam(params, lr=lr / div); rsd = np.random.RandomState(int(cfg.seed) + 9192 + vis); ls = []
             for st in range(steps):
                 sl = slots[rsd.randint(len(slots))]; items = _dt_items(bysl[sl], rsd, nrow)
@@ -781,6 +997,20 @@ def distill_sleep(model, cfg, S_, S_slot, vals, t, ts, olds_):
                 op.zero_grad(); loss.backward(); op.step(); ls.append(float(loss.detach()))
                 for p in model.parameters():
                     if p.grad is not None: p.grad = None
+            if mrg:                                                            # kra94: the merge (the fast copy's weights, kept aside)
+                fast = [p.detach().clone() for p in params]
+                for a9 in (1.0, 0.5, 0.25, 0.125, 0.0625):
+                    with torch.no_grad():
+                        for p, s0, f0 in zip(params, snap, fast): p.copy_(s0 + a9 * (f0 - s0))
+                    b1, o1 = _ws_bpc(model, cfg, vals, t, ts, olds_)
+                    rt = _dt_recall(model, S_slot, probe); ht = _dt_recall(model, S_slot, hprobe) if hprobe else None
+                    ok = (b1 - b0) <= brake and (not (o1 == o1) or (o1 - o0) <= brake)
+                    mtr.append((a9, b1, o1, ok, rt, ht))
+                    if ok: kept = True; break
+                tried.append((div, b1, o1, ok, rt, ht, ls[0], ls[-1]))
+                del fast
+                if kept: break
+                continue
             b1, o1 = _ws_bpc(model, cfg, vals, t, ts, olds_)
             rt = _dt_recall(model, S_slot, probe); ht = _dt_recall(model, S_slot, hprobe) if hprobe else None   # what this dose taught (before any rollback)
             ok = (b1 - b0) <= brake and (not (o1 == o1) or (o1 - o0) <= brake)
@@ -796,6 +1026,11 @@ def distill_sleep(model, cfg, S_, S_slot, vals, t, ts, olds_):
         print(f"  [DISTILLATION | visit {vis + 1}] {steps} steps x {nrow} questions ({len(ents)} facts and conclusions, {len(_DT_FORMS)} self-written wordings, "
               f"trunk blocks only, anchors x{lam:g}, brake {brake:g}) || {tr} || {'KEPT' if kept else 'ALL DOSES ROLLED BACK'} | from the trunk, test wordings, "
               f"{len(probe)} taught facts: before {f(r0)} -> now {f(r1)} || CONTROL, {len(hprobe)} never-taught facts: before {f(h0)} -> now {f(h1)} | {time.time() - t0:.0f}s", flush=True)
+        if mrg:
+            print(f"  [DISTILLATION, WEIGHT MERGE | visit {vis + 1}] (inf_distill_merge) one fast copy at the full dose, the trunk moved a share a of the way to it; "
+                  f"before: BPC visited {b0:.4f}, old {o0:.4f}, taught {f(r0)} || " + " ; ".join(f"a {a9:g}: BPC visited {b1:.4f}, old {o1:.4f}, "
+                  f"{'KEPT' if ok else 'over the brake'}, taught {f(rt)}, control {f(ht)}" for a9, b1, o1, ok, rt, ht in mtr)
+                  + f" || {'KEPT a ' + format(mtr[-1][0], 'g') if kept else 'ALL SHARES ROLLED BACK'}", flush=True)
     except Exception as e:
         _fail('inference.distill'); print(f"  [DISTILLATION] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
         with torch.no_grad():
@@ -1865,6 +2100,7 @@ def _dw_relmod_write(model, cfg, S_, S_slot, ents, held, ctl, vis):
         wc9 = float(getattr(cfg, 'inf_distill_relmod_write_ctl', 0.0))        # 12 Nov POWERED STEP 4: a separate, larger held-back share for written facts
         gk9 = (repr((r, C)) if int(getattr(cfg, 'inf_distill_relmod_ctl_tail', 0)) else repr(e['key'])) + '|w'   # 18 Nov: held back BY ANSWER (all of a
         held9 = (zlib.crc32(gk9.encode()) % 1000 < wc9 * 1000) if wc9 > 0 else ctl(e)                         #   family's grandchildren together)
+        if int(getattr(cfg, 'inf_belief_notrunk', 0)): held9 = True           # 8 Dec kra89: the trunk learns only what was read; written composites live as belief traces
         (H_ if held9 else T_).append(e)
     kn = [(k, truth(k[1], k[0])) for k in WR]; kn = [(k, t) for k, t in kn if t is not None]
     prec = sum(1 for k, t in kn if k[2] == t) / len(kn) if kn else float('nan')
@@ -1999,6 +2235,17 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
         pl = run([x for x in W['planted'] if x[2] in ('grand', 'skip')])                     #   back as its control), so they are excluded: NEVER WRITTEN = clean
         hp = [x for x in W['held'] if x[3] in pure and x[3] not in wr9]; hn = [x for x in W['held'] if x[3] not in pure and x[3] not in wr9]
         rp, rn = run(hp), run(hn)
+        MV9 = W.get('moves') or {}; SSW9 = model.__dict__.get('_ss_written') or {}   # 12 Dec kra119 FROM THE WEIGHTS: the composites the SYSTEM WROTE (route J and step
+        hw = [x for x in W['held'] if x[3] not in MV9 and (x[3] in wr9 or (rw[x[2]], x[3]) in SSW9)]   #   writes, taught in chain form) - do they take hold in the
+        rw9 = run(hw) if int(getattr(cfg, 'inf_weights_readout', 0)) else []   #   weights? - and the leaves whose parent MOVED (read later): which parent and root
+        mvr = []                                                               #   does the trunk give now, store and memory off?
+        if int(getattr(cfg, 'inf_weights_readout', 0)):
+            for A, mv in list(MV9.items())[:80]:
+                if seen and int(mv['d2']) not in seen: continue
+                sl9 = int(S_slot(mv['d2'])); g1 = _dw_greedy(model, f"{A} {rw[mv['r1']]} ".encode('latin-1', 'replace'), sl9, 30).split('.')[0].strip()
+                r2k = 'grand' if mv['kind'] == 'parent' else 'skip'; g2 = _dw_greedy(model, f"{A} {rw[r2k]} ".encode('latin-1', 'replace'), sl9, 40)
+                pt = [x.strip(' .') for x in g2.split('.')[0].split('>')]; c9 = pt[-1] if pt else ''
+                mvr.append((g1 == mv['new'], g1 == mv['old'], c9 == mv['C_new'], c9 == mv['C_old']))
     finally: model.train(was)
     f = lambda L: (f"{len(L)}: chain format {np.mean([x[0] for x in L]):.2f}, bridge right {np.mean([x[1] for x in L]):.2f}, C right {np.mean([x[2] for x in L]):.2f} "
                    f"(C first, direct {np.mean([x[3] for x in L]):.2f}; subject copied {np.mean([x[4] for x in L]):.2f}, another subject written with ITS true bridge "
@@ -2008,6 +2255,11 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
     print(f"  [RULE WORLD, THE TRUNK'S OWN CHAIN | visit {vis + 1}] greedy answer to 'A <composite relation> ' (store and memory off), parsed 'B > C': PLANTED (taught by reading) "
           f"{f(pl)} || HELD BACK, NEVER PLANTED, NEVER WRITTEN BY ROUTE J {f(rn)} || PURE FAMILIES, NEVER WRITTEN {f(rp)}", flush=True)
     if rp: print("      PURE FAMILIES, e.g. " + " | ".join(x[6] for x in rp[:4]), flush=True)
+    if int(getattr(cfg, 'inf_weights_readout', 0)):
+        m9 = lambda v: f"{np.mean(v):.2f}" if v else 'n/a'
+        print(f"  [FROM THE WEIGHTS | visit {vis + 1}] kra119 (readout, store and memory off) COMPOSITES THE SYSTEM WROTE (taught in chain form): {f(rw9)} || "
+              f"FACTS THAT MOVED (the new parent read in a later domain; the old fact never withdrawn) n {len(mvr)}: one hop - NEW parent {m9([x[0] for x in mvr])}, OLD "
+              f"{m9([x[1] for x in mvr])} | composite - NEW root {m9([x[2] for x in mvr])}, OLD root {m9([x[3] for x in mvr])}", flush=True)
     if int(getattr(cfg, 'inf_edit_consol', 0)):                               # 29 Nov kra65 READOUT: EDIT CONSOLIDATION - the TRUNK ALONE (store and memory off) on the
         try:                                                                   #   composite of each TRUE edit (old fact read first, the new one since), greedy 'A <composite
             import zlib                                                        #   relation> ' parsed 'B > C': NEW vs STALE, by whether the override's NEW conclusion is
@@ -2064,6 +2316,7 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
             if int(getattr(cfg, 'inf_rule_steps_selfcal', 0)) and BADC:        #   step write later RETRACTED ON CONTRADICTION (kra47 visit 5: new step writes
                 th = max(th, max(BADC) + 1e-3); TH9 = {k_: max(v_, th) for k_, v_ in TH9.items()}   #   0.40 right; the 3 contradicted ones were all wrong)
             gt = lambda o: o[1] is not None and o[3] >= TH9.get(o[0][2], th)
+            model.__dict__['_ss_gated'] = {(rw[o[0][2]], o[0][3]): o[2] for o in sh + su if gt(o) and o[2]}   # 7 Dec kra88: the GATED step-by-step answers (route J's stale writes, inf_kmc_rulej_stepwins)
             def fs(L):
                 if not L: return "0"
                 pl_ = [o for o in L if o[1] is not None]; g_ = [o for o in pl_ if gt(o)]
@@ -2087,6 +2340,16 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                             f"{np.mean(an) if an else float('nan'):.2f} (route J {np.mean(jn) if jn else float('nan'):.2f}, step by step {np.mean(sn) if sn else float('nan'):.2f})")
                 print(f"  [RULE WORLD, COMBINED ANSWER | visit {vis + 1}] route J's gated composite (this or the last sleep's), else the step-by-step gated answer: HELD BACK {cmb(sh)} || "
                       f"PURE FAMILIES {cmb(su)}", flush=True)
+                def cmb86(L):                                                  # 7 Dec kra86 READOUT: route J and the trunk's step by step DISAGREE (kra83/85 GPU visit 4:
+                    sf, dj, ds, nd = [], [], [], 0                              #   route J's held-back answers right 0.00, the step by step's 0.96): who is right, and the
+                    for (x, b, c_, conf, Bt) in L:                              #   answer with the trunk's step by step FIRST (ungated where route J also answers)
+                        rj = RJ9.get((x[3], rw[x[2]])); rjc = rj[0] if rj and rj[1] else None; sc = c_ if b is not None and c_ else None
+                        if rjc is not None and sc is not None and rjc != sc: nd += 1; dj.append(rjc == x[4]); ds.append(sc == x[4])
+                        if sc is not None and (rjc is not None or gt((x, b, c_, conf, Bt))): sf.append(sc == x[4])
+                        elif rjc is not None: sf.append(rjc == x[4])
+                    p8 = lambda v: f"{np.mean(v):.2f}" if v else 'n/a'
+                    return f"{len(L)}: they disagree on {nd} (right: route J {p8(dj)}, step by step {p8(ds)}) | STEP FIRST answered {len(sf) / max(1, len(L)):.2f}, right {p8(sf)}"
+                print(f"  [RULE WORLD, ROUTES DISAGREE | visit {vis + 1}] kra86 readout: HELD BACK {cmb86(sh)} || PURE FAMILIES {cmb86(su)}", flush=True)
             if int(getattr(cfg, 'inf_rule_steps_write', 0)):                  # 23 Nov kra47 MODEL CHANGE: STEP-BY-STEP WRITES - where route J abstained (never written),
                 RW = model.__dict__.setdefault('_ra_written', {}); BR = model.__dict__.setdefault('_ra_bridge', {})   #   a GATED step-by-step answer is written as a
                 WRm = model.__dict__.setdefault('_rm_written', {}); SSW = model.__dict__.setdefault('_ss_written', {})   #   composite (taught like route J's writes); every
@@ -2097,18 +2360,30 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                     for o in steps(old):
                         x = o[0]; k = (rw[x[2]], x[3]); C0 = SSW[k][0]
                         if gt(o) and o[2] == C0: kp.append(C0 == x[4]); continue
+                        if int(getattr(cfg, 'inf_rule_steps_retract_contra', 0)) and not (gt(o) and o[2] and o[2] != C0):   # 12 Dec kra117 MODEL CHANGE: a step write is
+                            kp.append(C0 == x[4]); ab9 = model.__dict__.setdefault('_ss_abst', [0]); ab9[0] += 1; continue  #   retracted only when the re-derivation
+                                                                       #   CONTRADICTS it (a different gated answer), not when it abstains (GPU kra108 v6: 9 step writes,
+                                                                       #   all right, retracted after the gate abstained twice)
                         if int(getattr(cfg, 'inf_rule_steps_write_hyst', 0)):    # 24 Nov kra54 HYSTERESIS: a step write is dropped only after failing re-derivation at two
                             PS9 = model.__dict__.setdefault('_ss_pend', {})      #   successive sleeps (kra52 visit 10: the self-calibrated gate rose and all 96 step
                             if PS9.get(k) != vis - 1: PS9[k] = vis; kp.append(C0 == x[4]); hs9 = model.__dict__.setdefault('_ss_held', [0]); hs9[0] += 1; continue   #   writes, 0.97 right, were retracted at once)
                             PS9.pop(k, None)
                         RW.pop((k[0], k[1], C0), None); WRm.pop((k[0], k[1], C0), None); BR.pop((k[0], k[1], C0), None); SSW.pop(k, None); rt.append(C0 == x[4])
+                VW9 = _dw_write_verifier(model, cfg, vis, sp, sh + su, LR, rw, gt, S_slot) if int(getattr(cfg, 'inf_rule_steps_write_verify', 0)) else None   # kra119
+                vb9 = []
                 for o in sh + su:
                     x = o[0]; k = (rw[x[2]], x[3])
                     if not gt(o) or k in SSW or not o[2] or o[2] in (x[3], o[1]): continue
+                    if VW9 is not None and not VW9(o): vb9.append(o[2] == x[4]); continue
                     RW[(k[0], k[1], o[2])] = vis; BR[(k[0], k[1], o[2])] = o[1]; SSW[k] = (o[2], vis, float(o[3])); nw += 1; okn.append(o[2] == x[4])
+                if VW9 is not None:
+                    print(f"  [RULE WORLD, VERIFIED WRITES | visit {vis + 1}] kra119 MODEL CHANGE: a new step write needs both premises supported by the memory of what was read "
+                          f"and not superseded ({VW9.desc}) || BLOCKED {len(vb9)} (of them right {np.mean(vb9) if vb9 else float('nan'):.2f}) | written {nw} (right "
+                          f"{np.mean(okn) if okn else float('nan'):.2f})", flush=True)
                 pr9 = lambda L: f"{np.mean(L):.2f}" if L else 'n/a'
                 print(f"  [RULE WORLD, STEP-BY-STEP WRITES | visit {vis + 1}] MODEL CHANGE: gated step-by-step answers written where route J abstained: NEW {nw} (right {pr9(okn)}) | "
-                      f"earlier step writes re-derived: KEPT {len(kp)} (right {pr9(kp)}), RETRACTED {len(rt)} (were right {pr9(rt)}) | {len(SSW)} step writes now" + (f" | held by hysteresis {model.__dict__.get('_ss_held', [0])[0]} in all" if int(getattr(cfg, 'inf_rule_steps_write_hyst', 0)) else ""), flush=True)
+                      f"earlier step writes re-derived: KEPT {len(kp)} (right {pr9(kp)}), RETRACTED {len(rt)} (were right {pr9(rt)}) | {len(SSW)} step writes now" + (f" | kept through an abstaining re-derivation (kra117) {model.__dict__.get('_ss_abst', [0])[0]} in all" if int(getattr(cfg, 'inf_rule_steps_retract_contra', 0)) else '')
+                      + (f" | held by hysteresis {model.__dict__.get('_ss_held', [0])[0]} in all" if int(getattr(cfg, 'inf_rule_steps_write_hyst', 0)) else ""), flush=True)
         except Exception as e9: print(f"  [RULE WORLD, STEP BY STEP | visit {vis + 1}] unavailable ({type(e9).__name__}: {str(e9)[:120]})", flush=True)
         finally: model.train(was)
     if int(getattr(cfg, 'inf_jmem', 0)):                                       # 24 Nov kra50: the keyed-memory JEPA beside the trunk (readout only)
@@ -2245,6 +2520,35 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                   f"(weight {float(cfg.inf_distill_wake):g}), answer loss {np.mean(ls[:20]) if ls else float('nan'):.3f} (first 20) -> {np.mean(ls[-20:]) if ls else float('nan'):.3f} (last 20) | "
                   f"from the trunk, test wordings, after the visit: {len(D['probe'])} taught facts {f(r)} || CONTROL, {len(D['hprobe'])} never-taught {f(h)}"
                   + (f" | soft anchor KL during the visit {np.mean(ak[:20]):.4f} (first 20) -> {np.mean(ak[-20:]):.4f} (last 20)" if ak else ""), flush=True)
+            if len(D['probe']) > 32:                                             # kra93: standard errors, and the first 32 alone (comparable with runs without it)
+                se9 = lambda x: " | ".join(f"{k} {v[0]:.3f} +- {(v[0] * (1 - v[0]) / max(1, v[1])) ** 0.5:.3f} ({v[1]} questions; a fact has 1-2 wordings)" for k, v in x.items() if v[1]) if x else "none"
+                r32 = _dt_recall(model, S_slot, D['probe'][:32]); h32 = _dt_recall(model, S_slot, D['hprobe'][:32]) if D.get('hprobe') else None
+                print(f"  [CONSOLIDATION, BIGGER SAMPLE | visit {vis + 1}] (readout, inf_distill_probe_n) the trunk alone, test wordings, after the visit: TAUGHT {se9(r)} || "
+                      f"CONTROL, never taught {se9(h)} || the first 32 alone (as without the option): taught {f(r32)}, control {f(h32)}", flush=True)
+                if int(getattr(cfg, 'inf_distill_probe_rank', 0)):
+                    try: _dw_probe_rank(model, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis)
+                    except Exception as e9: _fail('inference.distill:probe_rank'); print(f"  [CONSOLIDATION, RANK] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_distill_probe_recog', 0)):          # 10 Dec kra97: recognition answering (PMI against no subject, gated)
+                    try: _dw_probe_recog(model, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis, k=int(getattr(cfg, 'inf_distill_probe_recog', 0)))
+                    except Exception as e9: _fail('inference.distill:probe_recog'); print(f"  [CONSOLIDATION, RECOGNITION] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_distill_probe_cands', 0)):          # 10 Dec kra99: recognition from candidates found without labels
+                    try: _dw_probe_cands(model, S_, S_slot, D['probe'], D.get('hprobe') or [], ents + held, vis)
+                    except Exception as e9: _fail('inference.distill:probe_cands'); print(f"  [CONSOLIDATION, RECOGNITION FROM FOUND CANDIDATES] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_lmem', 0)):                          # 11 Dec kra100: latent memory over the model's own store + combined belief
+                    try:
+                        from platypus.inference.latmem import latmem_readout
+                        latmem_readout(model, cfg, S_, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
+                    except Exception as e9: _fail('inference.distill:lmem'); print(f"  [LATENT MEMORY, OWN STORE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_rhead', 0)):                         # 11 Dec kra101: retrieval head on the trunk's statement states
+                    try:
+                        from platypus.inference.latmem import rhead_readout
+                        rhead_readout(model, cfg, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
+                    except Exception as e9: _fail('inference.distill:rhead'); print(f"  [RETRIEVAL HEAD] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+                if int(getattr(cfg, 'inf_cverify', 0)):                      # 11 Dec kra102: complete, then verify against the stored sentences
+                    try:
+                        from platypus.inference.latmem import cverify_readout
+                        cverify_readout(model, cfg, S_, S_slot, D['probe'], D.get('hprobe') or [], ents, vis)
+                    except Exception as e9: _fail('inference.distill:cverify'); print(f"  [COMPLETE THEN VERIFY] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         st = (D or {}).get('st') or dict(proj=0, conf=0, cut=[])
         if D is not None and int(getattr(cfg, 'inf_distill_wake_proj', 0)) and st['proj']:
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] ANCHOR PROJECTION last visit: {st['proj']} steps, question gradient in conflict with the anchor gradient "
@@ -2276,6 +2580,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             except Exception as e9: _fail('inference.distill:bench_recall'); print(f"  [REAL-TEXT RECALL] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
             try: _dw_bench_diag(model, cfg, S_slot, vis)
             except Exception as e9: _fail('inference.distill:bench_diag'); print(f"  [REAL-TEXT RECALL, DIAGNOSTICS] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+            if int(getattr(cfg, 'inf_bench_swap', 0)):                          # 6 Dec kra82: NAMES ARE REPLACEABLE, measured by the trunk (readout)
+                from platypus.inference.swap import bench_swap
+                bench_swap(model, cfg, S_slot, vis)
         cgn9 = int(getattr(cfg, 'inf_compress_gain', 0))
         if cgn9 > 0 and (vis + 1) % cgn9 == 0 and str(getattr(cfg, 'inf_bench', '') or ''):   # 12 Nov COMPRESSION GAIN readout (inference.compress)
             from platypus.inference.compress import compress_gain
@@ -2450,8 +2757,24 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"('A is managed by'): taught, relation HAS merged phrasings {fr9(ra9[0])}, has none {fr9(ra9[1])} || never taught: has {fr9(ra9[2])}, none {fr9(ra9[3])}", flush=True)
             except Exception as e9:
                 _fail('inference.distill:multiphrase'); print(f"  [DISTILLATION, MULTI-PHRASING] readout unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+        SUP9, MCT9, nsk9, nmc9 = set(), {}, 0, 0                               # 12 Dec kra119 FACTS THAT CHANGE, TAUGHT AS CORRECTIONS (MODEL CHANGE): from the READER'S
+        if int(getattr(cfg, 'inf_distill_no_superseded', 0)) or int(getattr(cfg, 'inf_distill_mct', 0)):   #   own records in reading order, a fact 'A r B' is SUPERSEDED
+            ord9 = {}                                                          #   when 'A r B2' was recorded after it: it is no longer taught (GPU kra108-117:
+            for i9, e9 in enumerate(model.__dict__.get('_rec_fs') or []):     #   the trunk gave the OLD answer for every updated fact); the newer fact is taught
+                ord9.setdefault((str(e9.get('A')), str(e9.get('r', '')).strip()), {})[str(e9.get('ans'))] = i9   #   with the trunk's OWN recall of 'A r ' in front of
+            for (A9, r9), d9 in ord9.items():                                  #   it (memory-conditioned training, Wang et al. 2504.12523: the update learned as a
+                if len(d9) < 2: continue                                       #   correction of what the model says now; no loss on the recall - it is prompt)
+                nw9 = max(d9, key=d9.get)
+                for b9 in d9:
+                    if b9 != nw9: SUP9.add((A9, r9, b9))
+                MCT9[(A9, r9, nw9)] = True
         for e in ents:
             k_ = repr(e['key']); sl = int(S_slot(e['d']))
+            if e['key'][0] == 'fact' and (str(e['A']), str(e['r']).strip(), str(e['ans'])) in SUP9 and int(getattr(cfg, 'inf_distill_no_superseded', 0)): nsk9 += 1; continue
+            mc9 = b''
+            if e['key'][0] == 'fact' and int(getattr(cfg, 'inf_distill_mct', 0)) and (str(e['A']), str(e['r']).strip(), str(e['ans'])) in MCT9:
+                g9 = _dw_greedy(model, f"{e['A']} {e['r']} ".encode('latin-1', 'replace'), sl, 30).split('.')[0].strip()
+                if g9 and g9 != e['ans']: mc9 = f"{e['A']} {e['r']} {g9}. ".encode('latin-1', 'replace'); nmc9 += 1
             own9 = f"{e['A']} {e['r']} {e['ans']}.".encode('latin-1', 'replace')   #   (never the row's own fact as its descriptor)
             d1 = [d for d in brd.get(e['ans'], []) if d != own9] if e['key'][0] == 'fact' else None
             d2 = [d for d in brd.get(e['A'], []) if d != own9] if e['key'][0] == 'fact' else None
@@ -2463,12 +2786,18 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                     rm9 = L09 - 1 - len(pb) - len(ab) - 1                          #   trimmed from the left to keep the answer in the window
                     if rm9 >= 8: pb = d2[j9 % len(d2)][-rm9:] + b' ' + pb
                 if d1: ab = ab + b' ' + d1[j9 % len(d1)]                     #   the bridge as ANSWER - the same descriptor pool after it (trained bytes)
+                if mc9:                                                        # kra119 MCT: the trunk's own (stale) recall before the question, trimmed to the window
+                    rm8 = L09 - 1 - len(pb) - len(ab) - 1
+                    if rm8 >= 8: pb = mc9[-rm8:] + pb
                 if sk and known.get(k_):
                     X, _ = _ws_batch(model, [pb + ab])
                     with torch.no_grad(): lg = _ws_run(model, X, sl)[0]
                     p0 = len(pb) - 1; n_ = min(len(ab), lg.shape[0] - p0)
                     if n_ > 0: tl = F.log_softmax(lg[p0:p0 + n_].float(), -1).half(); nt += 1
                 rows.append((pb, ab, sl, k_, tl, ctx_.get(k_)))
+        if SUP9 or MCT9:
+            print(f"  [DISTILLATION, FACTS THAT CHANGE | visit {vis + 1}] kra119 MODEL CHANGE: {len(SUP9)} recorded facts superseded by a newer record ({nsk9} not taught this "
+                  f"sleep) | {len(MCT9)} newer facts, {nmc9} taught after the trunk's own stale recall (memory-conditioned)", flush=True)
         if sp or sk:
             nk = sum(known.values())
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] TAUGHT-WORDING CHECK: the trunk answers {nk} of {len(known)} taught {'facts and conclusions' if (sk or spc) else 'facts (conclusions always rehearsed)'} in a taught wording"
@@ -2492,6 +2821,12 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         rs = np.random.RandomState(int(cfg.seed) + 9393 + vis)
         probe = [ents[int(i)] for i in rs.choice(len(ents), min(32, len(ents)), replace=False)] if ents else []
         hprobe = [held[int(i)] for i in rs.choice(len(held), min(32, len(held)), replace=False)] if held else []
+        pn9 = int(getattr(cfg, 'inf_distill_probe_n', 32))
+        if pn9 > 32:                                                             # 9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): the same first 32 taught and
+            rx9 = np.random.RandomState(int(cfg.seed) + 7171 + vis)              #   32 control facts, plus more from their own random stream (the training
+            for L9, src9 in ((probe, ents), (hprobe, held)):                     #   draws are unchanged); [DISTILLATION, INTERLEAVED] then reports n and
+                have9 = {id(e) for e in L9}; rest9 = [e for e in src9 if id(e) not in have9]   #   a standard error
+                L9.extend(rest9[int(i)] for i in rx9.permutation(len(rest9))[:max(0, pn9 - len(L9))])
         bysl = {}
         for rw in rows: bysl.setdefault(rw[2], []).append(rw)
         w = {}
@@ -2499,6 +2834,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             for sl, pool in bysl.items():
                 a_ = np.array([1.0 / iv.get(rw[3], 1) for rw in pool]); w[sl] = a_ / a_.sum()
         _dw_concboost(cfg, bysl, w, vis)
+        if float(getattr(cfg, 'inf_distill_wake_rp', 0.0)) > 0:               # 10 Dec kra99 RETRIEVAL PRACTICE
+            try: _dw_rp_weights(model, cfg, S_slot, bysl, w, ents, vis)
+            except Exception as e9: _fail('inference.distill:rp'); print(f"  [RETRIEVAL PRACTICE] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         anc = {}                                                               # ANCHOR SENTENCES per slot (stored real text) for the projection
         if int(getattr(cfg, 'inf_distill_wake_proj', 0)):
             it = S_.get('it', []); real = [x for x in it if x.get('k') == 'real' and 30 <= len(x['s']) <= 200]; ra = np.random.RandomState(int(cfg.seed) + 9595 + vis)
@@ -2508,6 +2846,13 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         cache = None
         if float(getattr(cfg, 'inf_distill_wake_akl', 0.0)) > 0 or int(getattr(cfg, 'inf_distill_repair', 0)):
             cache = _dw_cache(model, cfg, S_, S_slot, set([int(s) for s in oslots] + ([int(vslot)] if vslot is not None else [])), vis)
+            if int(getattr(cfg, 'inf_distill_wake_akl_fix', 0)):              # 9 Dec kra95 FIXED ANCHOR (after O'Neill 2026: a KL to the ORIGINAL model, not the
+                FX9 = model.__dict__.setdefault('_akl_fixed', {})              #   model's own latest state, kept facts 36% vs 1%): each slot's anchor targets are
+                for s9, v9 in cache.items():                                   #   frozen at the first sleep that caches it (sentences and log-probabilities)
+                    if s9 not in FX9: FX9[s9] = (v9, vis)
+                cache = {s9: FX9[s9][0] for s9 in cache}
+                print(f"  [SOFT ANCHOR, FIXED TARGETS | visit {vis + 1}] (inf_distill_wake_akl_fix) anchor targets per slot frozen since visit: "
+                      + ", ".join(f"slot {s9} v{FX9[s9][1] + 1}" for s9 in sorted(cache)), flush=True)
         hpool = {}
         if int(getattr(cfg, 'inf_distill_wake_hint', 0)):
             H = (D or {}).get('hst')
@@ -2617,6 +2962,11 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             for e in (model.__dict__.get('_rret_x') or []):
                 sl9 = int(S_slot(e['d']))
                 for fm in FORMS9: rret9.append((fm.format(A=e['A'], r=e['r']).encode('latin-1', 'replace'), (e['ans'] + '.').encode('latin-1', 'replace'), sl9))
+            npu9 = 0
+            for e in (model.__dict__.get('_rti_plainul') or []):            # 7 Dec kra87 PROVENANCE CONTRAST: the taught hedged inference's answer under the PLAIN
+                sl9 = int(S_slot(e['d']))                                      #   wording joins the unlikelihood rows (read-as-fact pushed down)
+                for fm in FORMS9: rret9.append((fm.format(A=e['A'], r=e['r0']).encode('latin-1', 'replace'), (e['ans'] + '.').encode('latin-1', 'replace'), sl9)); npu9 += 1
+            if npu9: print(f"  [PROVENANCE CONTRAST | visit {vis + 1}] next visit: {npu9} plain-wording unlikelihood rows for {len(model.__dict__.get('_rti_plainul') or [])} taught hedged inferences", flush=True)
             print(f"  [RETRACTION | visit {vis + 1}] next visit: {len(model.__dict__.get('_rret_x') or [])} retracted inferences, {len(rret9)} unlikelihood rows, "
                   f"{int(getattr(cfg, 'inf_rret_rows', 8))} a step at weight {float(getattr(cfg, 'inf_rret_w', 0.1)):g}", flush=True)
         rwal9 = {}                                                             # 22 Nov kra30 JEPA STEP-2 ALIGNMENT (inf_rule_world_align): planted chain composites in
@@ -2646,6 +2996,12 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"{int(getattr(cfg, 'inf_rchain_rows', 8))} rows a step", flush=True)
             except Exception as e9:
                 _fail('inference.distill:rchain'); print(f"  [REAL-TEXT CHAINS] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True); rch9 = None
+        if int(getattr(cfg, 'inf_lc', 0)) and (vis + 1) % max(1, int(getattr(cfg, 'inf_lc_every', 2))) == 0:   # 8 Dec kra90 LEARNED LATENT COMPOSITION on
+            try:                                                               #   the trunk's codes of the distant records (readout; latcomp.py)
+                from platypus.inference.latcomp import lc_readout
+                lc_readout(model, cfg, vis)
+            except Exception as e9:
+                _fail('inference.distill:latcomp'); print(f"  [LATENT COMPOSITION] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         if int(getattr(cfg, 'inf_mquake', 0)) > 0:                            # 26 Nov MQuAKE PORT: the trunk's step-by-step multi-hop answers (readout only)
             try:
                 from platypus.inference.mquake import mq_trunk_readout
@@ -3085,3 +3441,39 @@ def _gate_report(model, cfg, vis):
               f"{np.mean([x < 0.999 for x in B['gs']]) if B['gs'] else float('nan'):.2f}, min {min(B['gs']) if B['gs'] else float('nan'):.3f}", flush=True)
         if B['cur']: B['ref'] = float(np.median(B['cur'])) * float(getattr(cfg, 'inf_gate_beta_ref', 1.0))
         B['cur'] = []; B['gs'] = []; B['ema'] = None
+
+
+def _dw_write_verifier(model, cfg, vis, sp, cand, LR, rw, gt, S_slot):
+    """12 Dec kra119 VERIFIED WRITES (MODEL CHANGE, inf_rule_steps_write_verify): a gated step-by-step answer A -r1-> B -r2-> C is written
+    only when BOTH premises 'A r1 B.' and 'B r2 C.' are supported by this sleep's memory code (the complete-then-verify readout runs earlier
+    in the same sleep) and neither is SUPERSEDED in the reader's records (a newer answer for the same subject and relation). Label-free cut:
+    the 5th percentile of the weaker premise's support on the gated chains of the PLANTED composites (composites read in the text). With no
+    memory code this sleep (early visits) every gated write goes through as before. Returns a predicate on step tuples (with .desc)."""
+    from platypus.inference.latmem import cv_support
+    NEW = {}
+    for i_, e_ in enumerate(model.__dict__.get('_rec_fs') or []):
+        NEW.setdefault((str(e_.get('A')), str(e_.get('r', '')).strip()), {})[str(e_.get('ans'))] = i_
+    def supd(A, r, B):
+        d_ = NEW.get((str(A), str(r).strip()))
+        if not d_: return False
+        mine = d_.get(str(B), -1); return any(v_ > mine for b_, v_ in d_.items() if b_ != str(B))
+    def prem(o):
+        p_ = LR.get(rw[o[0][2]])
+        return None if not p_ or not o[1] or not o[2] else (f"{o[0][3]} {p_[0]} {o[1]}.", f"{o[1]} {p_[1]} {o[2]}.", p_)
+    cal = [o for o in sp if gt(o) and prem(o)]; use = [o for o in cand if gt(o) and prem(o)]
+    items = [(t.encode('latin-1', 'replace'), int(S_slot(o[0][0]))) for o in cal + use for t in prem(o)[:2]]
+    sup = cv_support(model, items, vis) if items else None
+    class _V:
+        desc = ''
+        def __call__(s, o): return True
+    V = _V()
+    if sup is None or len(cal) < 10: V.desc = f"no memory code or {len(cal)} read chains this sleep: writes unchanged"; return V
+    S2 = {}
+    for j, o in enumerate(cal + use): S2[id(o)] = min(float(sup[2 * j]), float(sup[2 * j + 1]))
+    cut = float(np.quantile([S2[id(o)] for o in cal], 0.05)); V.desc = f"cut {cut:.3f} = 5% of {len(cal)} chains of composites read"
+    def ok(o):
+        if id(o) not in S2: return True
+        a_, b_, p_ = prem(o)
+        return S2[id(o)] >= cut and not supd(o[0][3], p_[0], o[1]) and not supd(o[1], p_[1], o[2])
+    V.__class__.__call__ = lambda s, o: ok(o)
+    return V

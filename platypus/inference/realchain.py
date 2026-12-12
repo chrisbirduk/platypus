@@ -35,7 +35,7 @@ def rchain_build(cfg, vis):
     HT = collections.defaultdict(collections.Counter); TY0 = _PM.get('TY') or {}; loc0 = int(getattr(cfg, 'inf_rchain_loc', 1))
     for r in R:
         if r[0] >= ndv or not (1 <= r[5] <= 8) or r[1] == r[2]: continue
-        if loc0 and (TY0.get(r[2]) != 'LOC' or TY0.get(r[1]) in ('TIME', 'NUM', 'PER')): continue   # the partner a place, the head not a date, number or person
+        if loc0 == 1 and (TY0.get(r[2]) != 'LOC' or TY0.get(r[1]) in ('TIME', 'NUM', 'PER')): continue   # the partner a place, the head not a date, number or person (DocRED's gold types)
         w = _rnorm(r[3])
         if w in _CW and (not orc or (PRD.get((r[1], r[2])) or set()) & orc): HT[r[1]][(w, r[2])] += 1
     CL = []; TY = _PM.get('TY') or {}; loc = int(getattr(cfg, 'inf_rchain_loc', 1))   # bridge and end must be places (the record names' automatic type):
@@ -44,7 +44,9 @@ def rchain_build(cfg, vis):
         if B_ not in HT: continue
         (w2, C_), _ = HT[B_].most_common(1)[0]
         if C_ in (A_, B_) or len(f"Records show that {A_} {w1} {B_} > {C_}.") > 110: continue
-        if loc and not (TY.get(B_) == 'LOC' and TY.get(C_) == 'LOC'): continue
+        if loc == 1 and not (TY.get(B_) == 'LOC' and TY.get(C_) == 'LOC'): continue
+        if loc == 2 and C_ not in HT: continue                                  # 8 Dec kra90c LABEL-FREE: the end must itself be read as contained in something
+                                                                               #   (places are; dates and numbers rarely are) - no gold entity types
         CL.append((A_, w1, B_, w2, C_))
     tq = float(getattr(cfg, 'inf_rchain_testq', 0.3))
     BT = {c[2] for c in CL if _hash(c[2], 'rcb') < tq * 1000}
@@ -95,7 +97,7 @@ def rchain_rows(cfg, vis, sl):
             P.extend([(f"{h} > ".encode('latin-1', 'replace'), (t + '.').encode('latin-1', 'replace'), sl)] * int(getattr(cfg, 'inf_rchain_arrowprem', 0)))   # 22 Nov arrow premise frame
             for pw in [x for x in _PARAW if x != _crel(cfg).strip()][:int(getattr(cfg, 'inf_rchain_paraw', 0))]:   # 22 Nov kra38 PARAPHRASED CONTAINMENT WORDINGS
                 P.append((f"{h} {pw} ".encode('latin-1', 'replace'), (t + '.').encode('latin-1', 'replace'), sl))   #   (the rule world's premw: 1 wording 0.15-0.19, 4 -> 0.55-0.67)
-    for A_, (B_, C_, v_) in (_RC.get('selfw') or {}).items():                  # 24 Nov kra48 SELF-WRITTEN CHAINS: the trunk's own GATED step-by-step conclusions on
+    for A_, (B_, C_, v_) in ({} if int(getattr(cfg, 'inf_belief_notrunk', 0)) else (_RC.get('selfw') or {})).items():   # 24 Nov kra48 SELF-WRITTEN CHAINS (8 Dec kra89: not taught under inf_belief_notrunk): the trunk's own GATED step-by-step conclusions on
         C.append((f"{A_} {_crel(cfg)} ".encode('latin-1', 'replace'), f"{B_} > {C_}.".encode('latin-1', 'replace'), sl))   #   untaught chains, taught as chains
     for (A_, w1, B_, w2, C_) in trn:                                           # 22 Nov kra32 visits 4-5: with the chain asked as 'A in ' - the SAME prompt as a first premise
         r1 = _crel(cfg)                                                        #   worded 'in' - test heads answer their premise ('A in B.', format 0.20) and never chain;
@@ -262,4 +264,4 @@ def _selfwrite(model, cfg, vis, sl):
     gl = [bool((PRD9.get((c[0], y)) or set()) & GC9) for c, b, y in nw if PRD9.get((c[0], y)) or (c[0], y) in PRD9]
     print(f"  [REAL-TEXT SELF-WRITTEN CHAINS | visit {vis + 1}] MODEL CHANGE: gated step-by-step answers on {len(pool)} untaught chains (no test head or bridge) -> NEW {len(nw)} ({sc(nw)}; "
           f"gold-labelled {len(gl)}: true {np.mean(gl) if gl else float('nan'):.2f}) | earlier ones re-derived: KEPT {len(kp)}, RETRACTED {len(rt)} "
-          f"(were as recorded {np.mean([w[1] == c[4] for c, w in rt]) if rt else float('nan'):.2f}) | {len(SW)} self-written chains taught", flush=True)
+          f"(were as recorded {np.mean([w[1] == c[4] for c, w in rt]) if rt else float('nan'):.2f}) | {len(SW)} self-written chains {'kept as beliefs, NOT taught to the trunk' if int(getattr(cfg, 'inf_belief_notrunk', 0)) else 'taught'}", flush=True)

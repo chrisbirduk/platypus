@@ -1,0 +1,717 @@
+"""kra93: the bigger consolidation ledger (inf_fm_consol_pool) on a synthetic store; the trunk replaced by a lookup"""
+import contextlib, types
+import platypus.inference.distill as D
+
+
+class _M:
+    pass
+
+
+def _setup(monkeypatch, pool):
+    monkeypatch.setattr(D, '_dwg_prefetch', lambda *a, **k: contextlib.nullcontext())
+    m = _M()
+    facts = [(f"Nam{i}", "works with", f"Obj{i}", 1) for i in range(40)]
+    sents = [f"Nam{i} works with Obj{i}." for i in range(30)] + [f"Nam{i} works with Wrong{i}." for i in range(30, 35)]   # 30 right, 5 wrong, 5 unread
+    S_ = {'it': [{'s': s.encode()} for s in sents]}
+    m._fm_cand = facts
+    cfg = types.SimpleNamespace(seed=0, inf_fm_consol_n=1000, inf_fm_consol_pool=pool, inf_fm_teach_read=1, inf_fm_evid_para=0, inf_fm_ledger_gate=0,
+                                inf_fm_ledger_conf=0.0, inf_fm_evict_sim=0)
+    know = {f"Nam{i}": f"Obj{i}" for i in range(0, 40, 2)}          # the trunk knows the even ones
+    ask = lambda A, r, d: (know.get(A, 'nobody'), 0.9)
+    return m, cfg, S_, ask
+
+
+def test_pool_off_keeps_old_ledger(monkeypatch, capsys):
+    m, cfg, S_, ask = _setup(monkeypatch, 0)
+    D._fm_consol_report(m, cfg, S_, {}, [], None, 0, ask)
+    assert len(m._fm_cons) == 0 and 'bigger pool' not in capsys.readouterr().out
+
+
+def test_pool_enters_only_right_read_facts_and_reports(monkeypatch, capsys):
+    m, cfg, S_, ask = _setup(monkeypatch, 100)
+    D._fm_consol_report(m, cfg, S_, {}, [], None, 0, ask)
+    assert set(m._fm_cons) == {(f"Nam{i}", "works with", f"Obj{i}", 1) for i in range(30)}   # right sentence only; wrong and unread stay out
+    capsys.readouterr()
+    D._fm_consol_report(m, cfg, S_, {}, [], None, 1, ask)
+    out = capsys.readouterr().out
+    assert 'asked again from EARLIER visits (30)' in out and 'TRUNK ALONE right 0.50' in out
+    assert 'standard error' in out and 'the bigger pool (' in out
+
+
+def test_pool_cap(monkeypatch):
+    m, cfg, S_, ask = _setup(monkeypatch, 7)
+    D._fm_consol_report(m, cfg, S_, {}, [], None, 0, ask)
+    assert len(m._fm_cons) == 7
+
+
+def test_mdl_null_excess(monkeypatch):
+    """kra93 inf_mdl_null: a link whose partner is a frequent name gains nothing over a null of the same frequency; a specific link does"""
+    import numpy as np
+    import platypus.inference.mdlkeep as M
+    import platypus.inference.premises as P
+    monkeypatch.setattr(M, '_span_lp', lambda model, S_slot, spans: [np.array([np.nan] + [-8.0] * (len(s) - 1)) for s in spans])
+    monkeypatch.setitem(P._PM, 'mdl_lam', None)
+    RD = []
+    for d in range(40): RD.append((d, 'Oslo', 'Norway', 'is in', 'in', 2, False, 'Oslo is in Norway'))
+    for d in range(40, 80):
+        RD.append((d, 'Bergen', 'Norway', 'is in', 'in', 2, False, 'Bergen is in Norway'))
+        RD.append((d, 'Lyon', 'France', 'is in', 'in', 2, False, 'Lyon is in France'))
+    W = {('Bergen', 'Norway'): dict(vis=0, ndv=40, truth=True)}
+    cfg = types.SimpleNamespace(seed=0, inf_mdl_n=6000, inf_mdl_cost=0.0, inf_mdl_null=1)
+    cost, lam, info = M.mdl_update(None, cfg, lambda i: 0, RD, list(W), W, 80, 1)
+    w = W[('Bergen', 'Norway')]
+    assert 'mdl_nul' in w and len(w['mdl_nul']) == 2 and 'Norway' not in w['mdl_nul'][:1]
+    assert w['mdl'] > cost and w['mdl'] - w['mdl0'] > 0        # the true partner beats its frequency null
+    n0 = w['mdl_nul']; M.mdl_update(None, cfg, lambda i: 0, RD, list(W), W, 80, 2)
+    assert w['mdl_nul'] == n0                                   # the null is fixed once per link
+
+
+def test_probe_rank_readout(monkeypatch, capsys):
+    """kra95: the rank readout runs on a fake trunk that prefers the true answer's first byte"""
+    import torch
+    import platypus.inference.closed_form as CF
+    def fb(model, txt):
+        L = max(len(t) for t in txt); X = torch.zeros(len(txt), L, dtype=torch.long)
+        for i, t in enumerate(txt): X[i, :len(t)] = torch.tensor(list(t))
+        return X, None
+    def fr(model, X, sl, grad_=False):
+        lg = torch.zeros(X.shape[0], X.shape[1], 256); lg[:, :, ord('T')] = 5.0; return lg
+    monkeypatch.setattr(CF, '_ws_batch', fb); monkeypatch.setattr(CF, '_ws_run', fr)
+    mk = lambda i, ans: dict(key=('fact', f'N{i}', 'knows', ans), A=f'N{i}', r='knows', ans=ans, d=1)
+    pool = [mk(i, ('Tom' if i < 5 else f'Xa{i}')) for i in range(30)]
+    D._dw_probe_rank(None, lambda d: 0, pool[:5], pool[5:10], pool, 2)
+    out = capsys.readouterr().out
+    assert 'CONSOLIDATION, RANK | visit 3' in out and 'TAUGHT first 1.000' in out, out
+
+
+def test_probe_recog_readout(monkeypatch, capsys):
+    """kra97: a fake trunk that prefers 'T' everywhere (a name preference) and more after a real subject: RAW ranks every Tom first,
+    PMI keeps the taught (subject-specific) preference; the readout prints both and a gate"""
+    import torch
+    import platypus.inference.closed_form as CF
+    def fb(model, txt):
+        L = max(len(t) for t in txt); X = torch.zeros(len(txt), L, dtype=torch.long)
+        for i, t in enumerate(txt): X[i, :len(t)] = torch.tensor(list(t))
+        return X, None
+    def fr(model, X, sl, grad_=False):
+        lg = torch.zeros(X.shape[0], X.shape[1], 256); lg[:, :, ord('T')] = 2.0
+        subj = (X == ord('N')).any(1)                                               # rows with a real subject (N..) prefer 'T' more
+        lg[subj, :, ord('T')] = 6.0; return lg
+    monkeypatch.setattr(CF, '_ws_batch', fb); monkeypatch.setattr(CF, '_ws_run', fr)
+    mk = lambda i, ans: dict(key=('fact', f'N{i}', 'knows', ans), A=f'N{i}', r='knows', ans=ans, d=1)
+    pool = [mk(i, ('Tom' if i < 60 else f'Xa{i}')) for i in range(90)]
+    D._dw_probe_recog(None, lambda d: 0, pool[:60], pool[60:80], pool, 2, k=5)
+    out = capsys.readouterr().out
+    assert 'CONSOLIDATION, RECOGNITION | visit 3' in out and 'RAW: first TAUGHT 1.000' in out and 'PMI' in out and 'GATE' in out, out
+
+
+def _fake_trunk(monkeypatch):
+    import torch
+    import platypus.inference.closed_form as CF
+    def fb(model, txt):
+        L = max(len(t) for t in txt); X = torch.zeros(len(txt), L, dtype=torch.long)
+        for i, t in enumerate(txt): X[i, :len(t)] = torch.tensor(list(t))
+        return X, None
+    def fr(model, X, sl, grad_=False):
+        lg = torch.zeros(X.shape[0], X.shape[1] - 1, 256); lg[:, :, ord('T')] = 5.0; return lg
+    monkeypatch.setattr(CF, '_ws_batch', fb); monkeypatch.setattr(CF, '_ws_run', fr)
+
+
+def test_kra99_retrieval_practice_weights(monkeypatch, capsys):
+    """kra99: facts ranked first but not written out (the fake trunk only knows the first byte 'T') get their rows drawn x rp"""
+    import numpy as np
+    from platypus.config import Config
+    _fake_trunk(monkeypatch)
+    mk = lambda i, ans: dict(key=('fact', f'N{i}', 'knows', ans), A=f'N{i}', r='knows', ans=ans, d=1)
+    ents = [mk(i, ('Tom' if i < 10 else f'Xa{i}')) for i in range(40)]
+    bysl = {0: [(f"N{i} knows ".encode(), (e['ans'] + '.').encode(), 0, repr(e['key']), None, None) for i, e in enumerate(ents)]}
+    c = Config(); c.inf_distill_wake_rp = 3.0; c.seed = 0; w = {}
+    D._dw_rp_weights(None, c, lambda d: 0, bysl, w, ents, 1)
+    out = capsys.readouterr().out
+    assert 'RETRIEVAL PRACTICE | visit 2' in out and 'recognised, not recalled' in out, out
+    a = w[0]; assert abs(a.sum() - 1) < 1e-9 and np.allclose(a[:10] / a[10], 3.0), a
+
+
+def test_kra99_found_candidates_readout(monkeypatch, capsys):
+    """kra99: candidates found in stored sentences naming the subject; coverage and first are reported"""
+    _fake_trunk(monkeypatch)
+    mk = lambda i, ans: dict(key=('fact', f'Nam{i}', 'knows', ans), A=f'Nam{i}', r='knows', ans=ans, d=1)
+    pool = [mk(i, ('Tom' if i < 60 else f'Xav{i}')) for i in range(90)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} met Tom and Xav{60 + i % 30} at the fair".encode()} for i in range(90)]}
+    D._dw_probe_cands(None, S_, lambda d: 0, pool[:60], pool[60:80], pool, 2)
+    out = capsys.readouterr().out
+    assert 'RECOGNITION FROM FOUND CANDIDATES | visit 3' in out and 'TAUGHT coverage 1.000' in out, out
+
+
+def test_kra100_latent_memory_own_store(monkeypatch, capsys):
+    """kra100: the readout runs end to end on a toy store (fake trunk states = a hash of the bytes), over two visits"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)), i == 0) for i, (p, c) in enumerate(pcs)])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_lmem_steps = 30; c.seed = 0
+    m = type('M', (), {})()
+    LM.latmem_readout(m, c, S_, lambda d: 0, ents[:120], ents[200:260], ents, 1)
+    LM.latmem_readout(m, c, S_, lambda d: 0, ents[:120], ents[200:260], ents, 2)
+    out = capsys.readouterr().out
+    for t in ('LATENT MEMORY, OWN STORE | visit 2', 'COMBINED BELIEF | visit 2', 'RESOURCES | visit 3', 'OWN STORE ACROSS VISITS | visit 3', 'FRESH names'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+
+
+def test_kra101_retrieval_head(monkeypatch, capsys):
+    """kra101: the head trains on taught facts and is reported against the raw trunk on probe and control facts"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):                                           # statements whose answer starts with T get a marked feature
+        return torch.stack([torch.cat([torch.tensor([3.0 if b' T' in bytes(b) else 0.0]), torch.randn(15, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991))]) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(0.0, False) for _ in pcs])
+    ents = [dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i}'), A=f'Nam{i}', r='knows', ans=f'Tob{i}', d=1) for i in range(150)] + \
+           [dict(key=('fact', f'Mar{i}', 'knows', f'Xav{i}'), A=f'Mar{i}', r='knows', ans=f'Xav{i}', d=1) for i in range(150)]
+    c = Config(); c.inf_rhead = 10; c.inf_rhead_steps = 150; c.seed = 0
+    LM.rhead_readout(None, c, lambda d: 0, ents[:60], ents[100:140], ents, 1)
+    out = capsys.readouterr().out
+    assert 'RETRIEVAL HEAD | visit 2' in out and 'HEAD ' in out and 'RAW TRUNK' in out and 'skipped' not in out, out
+
+
+def test_kra102_complete_then_verify(monkeypatch, capsys):
+    """kra102: the trunk completes, the store verifies; groups, support AUCs and belief budgets are reported"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+
+def test_kra103e_dump(monkeypatch, capsys, tmp_path):
+    """kra103e: the readout's states and questions are saved for offline comparison"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_dump = str(tmp_path / 'cv')
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    d = torch.load(str(tmp_path / 'cv_v2.pt'), weights_only=False)
+    assert d['Hs'].shape[0] == len(d['stm']) and len(d['rows']) > 40 and 'fresh' in {r['grp'] for r in d['rows']}, d.keys()
+
+def test_kra103_two_candidate_counts(monkeypatch, capsys):
+    """kra103: the same readout reported for top 3 and top 6 in one lookup pass, with a chosen question count"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_top2 = 6; c.inf_cverify_n = 100
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    for M in (3, 6):
+        assert f'top {M} (readout) answering' in out and f'top {M} LEARNED CODE' in out and f"trunk's top {M} of 10" in out, (M, out)
+
+def test_kra103_jepa_code(monkeypatch, capsys):
+    """kra103: the memory code also trained as a JEPA (EMA target, predictor, no negatives) and reported beside the contrastive code"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    assert 'COMPLETE THEN VERIFY, JEPA | visit 2' in out and 'effective rank of the keys' in out, out
+    assert 'kra102 JEPA CODE top 3 (readout) answering' in out and 'kra102 JEPA CODE top 3 LEARNED CODE' in out and 'no negatives' in out, out
+    assert out.count('RAW STATES') == 1, out
+
+
+def test_kra103b_jepa_sigreg_sweep(monkeypatch, capsys):
+    """kra103b: one JEPA arm per SIGReg weight, each labelled and reported, with a collapse flag on the keys' effective rank"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_jepa_sigs = '0.5,2'
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for lam in ('0.5', '2'):
+        assert f'kra103 JEPA CODE sig {lam}:' in out and f'kra102 JEPA CODE sig {lam} top 3 (readout) answering' in out, (lam, out)
+    assert 'unavailable' not in out, out
+
+def test_kra103c_jepa_alternative_regularisers(monkeypatch, capsys):
+    """kra103c: JEPA arms with VICReg, SVReg and no regulariser instead of SIGReg, each labelled and reported"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_jepa_regs = 'vicreg:1,svreg:2,none'
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for tg, nm in (('vicreg 1', 'VICReg variance + covariance 1'), ('svreg 2', 'SVReg variance floor 2'), ('none', 'no regulariser')):
+        assert f'kra103 JEPA CODE {tg}:' in out and nm in out and f'kra102 JEPA CODE {tg} top 3 (readout) answering' in out, (tg, out)
+    assert 'SIGReg' not in out, out
+    assert 'unavailable' not in out, out
+
+def test_kra103d_ijepa_loss(monkeypatch, capsys):
+    """kra103d: I-JEPA loss (layer-normed target, smooth L1) with centred lookup, reported with the keys' mean cosine"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_jepa_regs = 'vicreg:1,svreg:2,none'; c.inf_cverify_jepa_loss = 'ln'
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for tg, nm in (('vicreg 1', 'VICReg variance + covariance 1'), ('svreg 2', 'SVReg variance floor 2'), ('none', 'no regulariser')):
+        assert f'kra103 JEPA CODE {tg}:' in out and nm in out and f'kra102 JEPA CODE {tg} top 3 (readout) answering' in out, (tg, out)
+    assert 'SIGReg' not in out, out
+    assert 'unavailable' not in out, out
+    assert out.count('I-JEPA: layer-normed target') == 3 and 'mean cosine between stored keys' in out, out
+
+def test_kra103f_whitened(monkeypatch, capsys):
+    """kra103f: both codes trained on whitened states; raw-state support unchanged"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_jepa_regs = 'none,vicreg:1'; c.inf_cverify_jepa_loss = 'ln'; c.inf_cverify_jepa_ema = 0.99; c.inf_cverify_white = 1
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'on WHITENED states' in out and 'kra102 JEPA CODE none top 3 (readout) answering' in out and 'kra102 JEPA CODE vicreg 1 top 3 LEARNED CODE' in out, out
+    assert out.count('RAW STATES') == 1 and 'unavailable' not in out, out
+
+def test_kra104_open_and_traces(monkeypatch, capsys):
+    """kra104: the check with the trunk's own candidates (kra104a) and compact evidence traces for evicted sources (kra104b)"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_jepa = 1; c.inf_cverify_white = 1; c.inf_cverify_trace = 1; c.inf_cverify_open = 4
+    monkeypatch.setattr(LM, '_open_cands', lambda model, A, r, sl, m: ([f'Tob{int(A[3:]) % 50}'] if A.startswith('Nam') else []) + ['Tob1', 'Zzq'])
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'TRACES | visit 2] kra104b' in out and 'EVICTED + BYTE TRACE' in out and 'LATENT TRACE int8' in out, out
+    assert 'OPEN | visit 2] kra104a' in out and 'answer among its own candidates' in out and 'unavailable' not in out, out
+
+
+def test_kra105_two_step_verified(monkeypatch, capsys):
+    """kra105: two-step chains from facts read, each step verified; groups and belief caps reported"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    mk2 = lambda j: dict(key=('fact', f'Tob{j}', 'owns', f'Pel{j % 30}'), A=f'Tob{j}', r='owns', ans=f'Pel{j % 30}', d=1)
+    ents = [mk(i) for i in range(300)] + [mk2(j) for j in range(50)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Tob{j} owns Pel{j % 30} down by the river bank".encode(), 'd': 1} for j in range(50)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_chain = 60
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'TWO STEPS | visit 2] kra105' in out and 'BOTH PREMISES STORED' in out and "SECOND PREMISE'S SOURCE REMOVED" in out and 'FRESH SUBJECT' in out, out
+    assert 'unavailable' not in out, out
+
+
+def test_kra106_batching_unchanged(monkeypatch, capsys):
+    """kra106: the batch size of the state and candidate-scoring helpers does not change the readout"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0) + 0.01 * (zlib.crc32(p + c) % 7), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    outs = []
+    for bs in (7, 512):
+        c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_ws_bs = bs
+        LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+        outs.append([l.split('||', 1)[1] if '||' in l else l for l in capsys.readouterr().out.splitlines() if 'COMPLETE THEN VERIFY' in l])
+    assert outs[0] == outs[1] and len(outs[0]) >= 3, outs
+
+def test_kra107_trunk_picks(monkeypatch, capsys):
+    """kra107: the trunk's first answer, memory vouches; reported with support, margin and combined belief"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_vouch = 1
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'TRUNK PICKS | visit 2] kra107' in out and "SUPPORT OF THE TRUNK'S ANSWER" in out and 'unavailable' not in out, out
+
+
+def test_kra109_updates(monkeypatch, capsys):
+    """kra109: facts that change - a newer rival sentence; trunk, support and recency rules reported"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_update = 60
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    assert 'UPDATES | visit 2] kra109' in out and 'RECENCY RULE' in out and 'unavailable' not in out, out
+    assert 'UPDATES, MUTUAL MATCH | visit 2] kra112' in out and 'false conflict' in out.split('MUTUAL MATCH')[1], out
+    ln = [l for l in out.split('\n') if 'UPDATES, SAME SUBJECT | visit 2] kra116' in l]
+    assert ln and 'false conflict' in ln[0], out
+    nu = float(ln[0].split('NOT UPDATED')[1].split('false conflict ')[1][:5]); assert nu <= 0.2, ln[0]   # unchanged facts: one sentence about them
+
+
+def test_kra111_dump_bytes(monkeypatch, capsys, tmp_path):
+    """kra103e: the readout's states and questions are saved for offline comparison"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_dump = str(tmp_path / 'cv'); c.inf_cverify_dump_bytes = 1
+    monkeypatch.setattr(LM, '_ws_bytes_sl', lambda model, bs, sls: [(torch.zeros(max(1, len(b) - 1), 8).half(), torch.zeros(max(1, len(b) - 1))) for b in bs])
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    for t in ('COMPLETE THEN VERIFY | visit 2', 'SUPPORT | visit 2', 'BELIEF | visit 2', 'source removed', 'FRESH names', 'RESOURCES | visit 2'):
+        assert t in out, (t, out)
+    assert 'unavailable' not in out and 'skipped' not in out, out
+    d = torch.load(str(tmp_path / 'cv_v2.pt'), weights_only=False)
+    assert d['Hs'].shape[0] == len(d['stm']) and len(d['rows']) > 40 and 'fresh' in {r['grp'] for r in d['rows']}, d.keys()
+    d2 = torch.load(str(tmp_path / 'cv_v2_bytes.pt'), weights_only=False)
+    assert len(d2['mem_h']) == len(d2['mem']) and len(d2['stm_h']) == len(d2['stm_b']) > 0, d2.keys()
+    assert len(d2['dmg_h']) == len(d2['dmg']) > 0 and len(d2['pp_h']) == len(d2['pn_h']) == len(d2['pk']), d2.keys()   # kra114
+
+
+
+def _kra108_mem(monkeypatch, stored, vis):
+    """a memory where every statement is a one-hot state: support 1.0 when stored, 0.0 otherwise (exact)"""
+    import torch, platypus.inference.latmem as L
+    ix = {}
+    def st(model, items):
+        out = torch.zeros(len(items), 512)
+        for k, (b, s) in enumerate(items): out[k, ix.setdefault(bytes(b), len(ix))] = 1.0
+        return out
+    monkeypatch.setattr(L, '_states', st)
+    m = _M(); I = lambda H: H
+    m.__dict__['_cvmem'] = dict(E=I, WF=I, K=st(m, [(s.encode(), 0) for s in stored]), vis=vis)
+    return m
+
+
+def test_kra108_gate_keeps_supported_chains(monkeypatch, capsys):
+    """a PROBABLY answer survives only when both premises of its chain are in memory; ON RECORD untouched; the cut comes from recorded chains"""
+    import platypus.inference.kmem as K
+    c1, g1 = 'is a child of', 'is a grandchild of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    stored = [f"{a} {c1} {b}." for a, b in par.items() if a not in ('L30', 'L31')]       # L30/L31: never read
+    m = _kra108_mem(monkeypatch, stored, 2)
+    rules = {g1: (c1, c1)}; W = {'planted': [(0, '', 'grand', f"L{i}", par[par[f"L{i}"]]) for i in range(40)]}
+    row = lambda A, br, pick, rec=None: dict(r3=g1, A=A, C=par[par[A]], rec=rec, pick=pick, ed=0.1, eb=0.1, br=br, rbr=(par[A] if rec else None))
+    rd = [row(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]], rec=par[par[f"L{i}"]]) for i in range(20)]
+    wr = [row('L20', par['L20'], par[par['L20']]),                    # right chain in memory: kept
+          row('L22', 'M9', 'R4'),                                    # wrong bridge (L22 is a child of M11): dropped
+          row('L30', par['L30'], par[par['L30']]),                   # premise never read: dropped
+          row('L24', par['L24'], 'R0')]                              # wrong second step: dropped
+    GS = {'READ (planted composites)': (rd, [('R', x['rec']) for x in rd], [True] * 20),
+          'WRITTEN, right': (wr, [('S', x['pick']) for x in wr], [True, False, True, False])}
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'cut 1.000: 5% of 20 recorded chains 1.000' in out, out
+    ln = [l for l in out.split('\n') if 'WRITTEN, right n 4' in l][0]
+    assert 'PROBABLY 1.00 (right 0.50) -> 0.25 (right 1.00)' in ln and 'NO ANSWER 0.75' in ln and 'right answers given 0.50 -> 0.25' in ln, ln
+    ln = [l for l in out.split('\n') if 'READ (planted composites) n 20' in l][0]
+    assert 'PROBABLY 0.00 -> 0.00' in ln and 'NO ANSWER 0.00' in ln and 'right answers given 1.00 -> 1.00' in ln, ln
+
+
+def test_kra108_answer_path_wiring(monkeypatch, capsys):
+    """the gate runs inside the system answer path when switched on, says so when there is no memory code, and is silent when off"""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_kra89 import _world
+    import platypus.inference.kmem as K
+    from platypus.config import Config
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    c = Config(); c.inf_belief_answer = 1
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC)
+    assert 'MEMORY GATE' not in capsys.readouterr().out
+    c.inf_belief_gate = 1
+    K._belief_answer(m, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, S_slot=lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'MEMORY GATE | visit 3] no memory code this sleep' in out and 'unavailable' not in out, out
+    par = W['parent']; m2 = _kra108_mem(monkeypatch, [f"{a} is a child of {b}." for a, b in par.items()], 2)
+    for k in ('_ra_written', '_rj_retr'): m2.__dict__[k] = m.__dict__[k]
+    K._belief_answer(m2, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, S_slot=lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'unavailable' not in out and 'recorded chains' in out, out
+    assert 'MEMORY GATE | visit 3]   READ (planted composites) n 10' in out, out
+
+
+def test_kra112_trunk_passes_by_caller(capsys):
+    """kra112: the function-time report says which wrapped function made the trunk passes, and how many sequences per pass"""
+    import torch
+    import platypus.profiling as P
+    old = (P._FT['on'], P._FT['t'], P._FT['wc'])
+    P._FT['on'] = True; P._FT['t'] = {}; P._FT['wc'] = {}
+    try:
+        run = P._timed(lambda model, X, sl: X, '_ws_run')
+        outer = P._timed(lambda: [run(None, torch.zeros(3, 5), 0) for _ in range(4)], 'probe_loop')
+        outer(); run(None, torch.zeros(1, 5), 0)
+        P._ft_report('t')
+        out = capsys.readouterr().out
+        ln = [l for l in out.split('\n') if 'TRUNK PASSES BY CALLER' in l][0]
+        assert 'probe_loop' in ln and '(4, 3.0)' in ln and '(top)' in ln and '(1, 1.0)' in ln, ln
+        cs = [l for l in out.split('\n') if 'TRUNK PASSES BY CALL SITE' in l]
+        assert cs and 'test_kra93.py:' in cs[0] and '(4, 3.0)' in cs[0], out   # kra118: the Python call site behind the wrapped name
+    finally:
+        P._FT['on'], P._FT['t'], P._FT['wc'] = old
+
+
+def test_kra113_gate_null_cut(monkeypatch, capsys):
+    """kra113: with inf_belief_gate 2 the cut is also set above the support of NULL chains (subjects with nothing recorded), with a CUTS line"""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_kra89 import _world
+    import platypus.inference.kmem as K
+    from platypus.config import Config
+    m, W, ph, rules, OP, Z, NI, DI, DN, DP, tg, tuJ, REC = _world()
+    par = W['parent']; m2 = _kra108_mem(monkeypatch, [f"{a} is a child of {b}." for a, b in par.items()], 2)
+    for k in ('_ra_written', '_rj_retr'): m2.__dict__[k] = m.__dict__[k]
+    c = Config(); c.inf_belief_answer = 1; c.inf_belief_gate = 2
+    K._belief_answer(m2, c, 2, W, ph, {0}, rules, OP, lambda O, v: v @ O, Z, NI, DI, DN, DP, tg, tuJ, REC, S_slot=lambda d: 0)
+    out = capsys.readouterr().out
+    assert 'unavailable' not in out and 'NULL chains' in out, out
+    ln = [l for l in out.split('\n') if 'MEMORY GATE, CUTS | visit 3]' in l]
+    assert ln and 'null 95%' in ln[0] and 'recorded 20%' in ln[0] and 'NEVER-READ PROBABLY' in ln[0], out
+
+
+def test_kra115_repeat_passes(capsys):
+    """kra115: the function times count trunk passes that repeat the same input, slot and weights (a cache's upper bound)"""
+    import torch
+    import platypus.profiling as P, platypus.inference.closed_form as CF
+    class Tiny(torch.nn.Module):
+        def __init__(s): super().__init__(); s.w = torch.nn.Parameter(torch.zeros(1)); s.v = torch.nn.Parameter(torch.zeros(1))
+        def forward(s, X, sl): return torch.zeros(X.shape[0], X.shape[1], 4) + s.w
+    old = (P._FT['on'], P._FT['t'], P._FT['wc'], P._FT['wr'], CF._WSREP['on'])
+    P._FT['on'] = True; P._FT['t'] = {}; P._FT['wc'] = {}; P._FT['wr'] = [0, 0, 0.0]; CF._WSREP['on'] = True; CF._WSREP['seen'] = set()
+    try:
+        m = Tiny(); run = P._timed(CF._ws_run, '_ws_run'); X = torch.ones(1, 6, dtype=torch.long)
+        run(m, X, 0); run(m, X, 0); run(m, X, 1); run(m, X + 1, 0)            # one repeat
+        with torch.no_grad(): m.w.add_(1.0)                                    # an optimiser step changes the weights: not a repeat
+        run(m, X, 0); run(m, X, 0, grad_=True)                                 # grad passes are never counted
+        P._ft_report('t')
+        ln = [l for l in capsys.readouterr().out.split('\n') if 'TRUNK PASSES BY CALLER' in l][0]
+        assert 'REPEAT PASSES' in ln and '1 of 6 calls' in ln, ln   # grad passes count as calls, never as repeats
+    finally:
+        P._FT['on'], P._FT['t'], P._FT['wc'], P._FT['wr'], CF._WSREP['on'] = old; CF._WSREP['seen'] = set()
+
+
+def test_kra115_lean_cverify(monkeypatch, capsys):
+    """kra115: inf_lean2 reports one candidate count; evidence readouts only on visits divisible by inf_cverify_extra_every"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    for vis, want in ((1, True), (2, False)):
+        c = Config(); c.inf_cverify = 10; c.inf_cverify_top2 = 3; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1
+        c.inf_cverify_update = 60; c.inf_cverify_vouch = 1; c.inf_lean2 = 1; c.inf_cverify_extra_every = 2
+        LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, vis)
+        out = capsys.readouterr().out
+        tops = {l.split('kra102 (readout) the trunk')[1][:12] for l in out.split('\n') if 'kra102 (readout) the trunk' in l}
+        assert len(tops) == 1, tops                                            # one candidate count (the larger) only
+        assert ('UPDATES | visit' in out) == want and 'TRUNK PICKS' in out and 'unavailable' not in out, (vis, out)
+
+
+def test_kra116_superseded_premise(monkeypatch, capsys):
+    """kra116: a chain over a premise the reader later recorded a NEWER answer for is not used; other chains unchanged"""
+    import platypus.inference.kmem as K
+    c1, g1 = 'is a child of', 'is a grandchild of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    m = _kra108_mem(monkeypatch, [f"{a} {c1} {b}." for a, b in par.items()], 2)
+    m.__dict__['_rec_fs'] = [dict(d=0, A=a, r=c1, ans=b) for a, b in par.items()] + [dict(d=3, A='L20', r=c1, ans='M19')]   # L20 moved later
+    rules = {g1: (c1, c1)}; W = {'planted': [(0, '', 'grand', f"L{i}", par[par[f"L{i}"]]) for i in range(40)]}
+    row = lambda A, br, pick, rec=None: dict(r3=g1, A=A, C=par[par[A]], rec=rec, pick=pick, ed=0.1, eb=0.1, br=br, rbr=(par[A] if rec else None))
+    rd = [row(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]], rec=par[par[f"L{i}"]]) for i in range(20)]
+    wr = [row('L20', par['L20'], par[par['L20']]), row('L24', par['L24'], par[par['L24']])]
+    GS = {'READ (planted composites)': (rd, [('R', x['rec']) for x in rd], [True] * 20),
+          'WRITTEN, WRONG': (wr, [('S', x['pick']) for x in wr], [False, True])}
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0, sup_chk=True)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'MEMORY GATE | visit 3]   WRITTEN, WRONG n 2' in l][0]
+    assert 'PROBABLY 1.00 -> 0.50' in ln.replace(' (right 0.50)', '').replace(' (right 1.00)', ''), ln
+    assert 'blocked as superseded 0.50' in out and '1 recorded subject-relation pairs have more than one answer' in out, out
+    K._belief_gate(m, 2, W, rules, GS, lambda d: 0, sup_chk=False)
+    ln = [l for l in capsys.readouterr().out.split('\n') if 'WRITTEN, WRONG n 2' in l][0]
+    assert '-> 1.00' in ln, ln
+
+
+def test_kra117_memory_description_length(monkeypatch, capsys):
+    """kra117: the store's description length given the trunk, and the memory check with redundant sentences pruned"""
+    import torch, zlib, numpy as np
+    import platypus.inference.latmem as LM, platypus.inference.compress as CP
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(CP, '_cg_bits', lambda model, sl, seqs, bs=64: np.array([(0.3 if b'Filler' in s else 2.0) * (b - a) for s, a, b in seqs]))
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_mdl = 1
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'MEMORY DESCRIPTION LENGTH | visit 2] kra117' in l]
+    assert ln and 'WHOLE STORE' in ln[0] and 'PRUNED below 1.0 bits/byte' in ln[0] and 'unavailable' not in out, out
+    kept = float(ln[0].split('PRUNED below 1.0 bits/byte: sentences kept ')[1][:4]); assert 0.3 < kept < 0.6, ln[0]   # the fillers are redundant
+
+
+def test_kra118_memory_proposes(monkeypatch, capsys):
+    """kra118: candidates read by the trunk from the nearest stored sentences, verified; coverage beats the trunk's own when it cannot generate"""
+    import torch, zlib
+    import platypus.inference.latmem as LM, platypus.inference.realchain as RC
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    monkeypatch.setattr(LM, '_open_cands', lambda model, A, r, sl, m: ['Nobody'])          # the trunk's own guess is useless
+    def read(model, prompts, sl, n=60, lp=False):                                          # "reads" the name after 'knows' in the context sentence
+        return [p.split(b' knows ')[1].split(b' ')[0].decode() if b' knows ' in p else 'x' for p in prompts]
+    monkeypatch.setattr(RC, '_greedy_batch', read)
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_rag = 5
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'MEMORY PROPOSES | visit 2] kra118' in l]
+    assert ln and 'UNION' in ln[0] and 'unavailable' not in out, out
+
+
+def test_kra119_verified_writes(monkeypatch):
+    """kra119: a step write goes through only when both premises are in memory and not superseded"""
+    c1 = 'is a child of'
+    par = {f"L{i}": f"M{i // 2}" for i in range(40)}; par.update({f"M{i}": f"R{i // 2}" for i in range(20)})
+    m = _kra108_mem(monkeypatch, [f"{a} {c1} {b}." for a, b in par.items() if a != 'L31'], 2)
+    m.__dict__['_rec_fs'] = [dict(d=0, A=a, r=c1, ans=b) for a, b in par.items()] + [dict(d=3, A='L22', r=c1, ans='M19')]
+    rw = {'grand': 'is a grandchild of'}; LR = {'is a grandchild of': (c1, c1)}
+    st = lambda A, b, c: ((0, '', 'grand', A, par[par[A]]), b, c, 0.9, None)
+    sp = [st(f"L{i}", par[f"L{i}"], par[par[f"L{i}"]]) for i in range(20)]
+    good, unread, moved, wrong = st('L24', 'M12', 'R6'), st('L31', 'M15', 'R7'), st('L22', 'M11', 'R5'), st('L24', 'M3', 'R1')
+    V = D._dw_write_verifier(m, None, 2, sp, [good, unread, moved, wrong], LR, rw, lambda o: True, lambda d: 0)
+    assert 'cut 1.000' in V.desc, V.desc
+    assert V(good)                                       # both premises read: written
+    assert not V(unread)                                 # 'L31 is a child of M15' never stored: blocked
+    assert not V(moved)                                  # L22's parent superseded by a later record: blocked
+    assert not V(wrong)                                  # wrong bridge (not read): blocked
