@@ -452,6 +452,7 @@ def test_kra109_updates(monkeypatch, capsys):
     LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
     out = capsys.readouterr().out
     assert 'UPDATES | visit 2] kra109' in out and 'RECENCY RULE' in out and 'unavailable' not in out, out
+    assert 'UPDATES, MUTUAL MATCH | visit 2] kra112' in out and 'false conflict' in out.split('MUTUAL MATCH')[1], out
 
 
 def test_kra111_dump_bytes(monkeypatch, capsys, tmp_path):
@@ -541,3 +542,21 @@ def test_kra108_answer_path_wiring(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert 'unavailable' not in out and 'recorded chains' in out, out
     assert 'MEMORY GATE | visit 3]   READ (planted composites) n 10' in out, out
+
+
+def test_kra112_trunk_passes_by_caller(capsys):
+    """kra112: the function-time report says which wrapped function made the trunk passes, and how many sequences per pass"""
+    import torch
+    import platypus.profiling as P
+    old = (P._FT['on'], P._FT['t'], P._FT['wc'])
+    P._FT['on'] = True; P._FT['t'] = {}; P._FT['wc'] = {}
+    try:
+        run = P._timed(lambda model, X, sl: X, '_ws_run')
+        outer = P._timed(lambda: [run(None, torch.zeros(3, 5), 0) for _ in range(4)], 'probe_loop')
+        outer(); run(None, torch.zeros(1, 5), 0)
+        P._ft_report('t')
+        out = capsys.readouterr().out
+        ln = [l for l in out.split('\n') if 'TRUNK PASSES BY CALLER' in l][0]
+        assert 'probe_loop' in ln and '(4, 3.0)' in ln and '(top)' in ln and '(1, 1.0)' in ln, ln
+    finally:
+        P._FT['on'], P._FT['t'], P._FT['wc'] = old

@@ -26,7 +26,7 @@ def _label_regions():
 
 
 # ---------------- cg26q FUNCTION TIMES (PLATYPUS_FNTIME=1): wall-clock seconds per sleep and readout function, to find what to run less often ----------------
-_FT={'on':False,'t':{},'stk':[],'tot':{}}
+_FT={'on':False,'t':{},'stk':[],'tot':{},'nm':[],'wc':{}}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
 _FT_MODULES=('inference.audit','inference.closed_form','inference.decay','inference.evaluate','inference.infer','inference.jepa','inference.ledger',
              'inference.mixing','inference.need','inference.readouts','inference.rem','inference.selftaught','inference.sentences','inference.sleep',
              'diagnostics','importance','meta','dream_bank','orth')
@@ -34,13 +34,17 @@ def _timed(fn,name):
     import functools, time
     @functools.wraps(fn)
     def g(*a,**k):
-        t0=time.perf_counter(); _FT['stk'].append(0.0)
+        t0=time.perf_counter(); _FT['stk'].append(0.0); _FT['nm'].append(name)
         try: return fn(*a,**k)
         finally:
             if torch.cuda.is_available():
                 try: torch.cuda.synchronize()
                 except Exception: pass
-            dt=time.perf_counter()-t0; ch=_FT['stk'].pop()
+            dt=time.perf_counter()-t0; ch=_FT['stk'].pop(); _FT['nm'].pop()
+            if name=='_ws_run':
+                cl=_FT['nm'][-1] if _FT['nm'] else '(top)'; w=_FT['wc'].setdefault(cl,[0,0.0,0]); w[0]+=1; w[1]+=dt
+                try: w[2]+=int(a[1].shape[0])
+                except Exception: pass
             v=_FT['t'].setdefault(name,[0,0.0,0.0]); v[0]+=1; v[1]+=dt; v[2]+=dt-ch
             if _FT['stk']: _FT['stk'][-1]+=dt
     g._ft_inner=fn
@@ -80,6 +84,11 @@ def _ft_report(tag,top=30):
     it=sorted(T.items(),key=lambda kv:-kv[1][2])[:top]
     print(f"  [FUNCTION TIMES | {tag}] {tot:.1f} s in wrapped functions | exclusive s (calls, inclusive s): "
           +" | ".join(f"{k} {v[2]:.1f} ({v[0]}, {v[1]:.1f})" for k,v in it),flush=True)
+    if _FT['wc']:                                                             # 12 Dec kra112: where the trunk passes come from (GPU kra106: _ws_run 270-380 s a visit,
+        wc=sorted(_FT['wc'].items(),key=lambda kv:-kv[1][1])[:12]            #   42,000 calls of about one sequence each) - the batching targets
+        print(f"  [FUNCTION TIMES, TRUNK PASSES BY CALLER | {tag}] _ws_run s (calls, sequences per call): "
+              +" | ".join(f"{k} {v[1]:.1f} ({v[0]}, {v[2]/max(1,v[0]):.1f})" for k,v in wc),flush=True)
+        _FT['wc']={}
     _FT['t']={}
 def _ft_total(top=25):
     if not _FT['on']: return

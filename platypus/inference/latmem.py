@@ -766,8 +766,19 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
         V, I = [], []
         for i in range(0, len(Q), 2048):
             v, j = (Q[i:i + 2048] @ K2.t()).max(1); V.append(v); I.append(j)
-        V = torch.cat(V).numpy(); A = age[torch.cat(I)].numpy()
+        It = torch.cat(I); V = torch.cat(V).numpy(); A = age[It].numpy()
     S = {(x[0], x[1]): (float(V[k]), float(A[k])) for k, x in enumerate(stm)}
+    def att(ri):                                                               # 12 Dec kra112: MUTUAL BEST MATCH (no threshold) - a candidate is ATTESTED when
+        top = [c for c in rows[ri]['topx'][:M] if (ri, c) in ix]               #   its best-matching stored sentence matches it better than any other of the
+        if not top: return []                                                  #   question's candidates (an unchanged fact: only C; an updated one: C and D)
+        ks = [ix[(ri, c)] for c in top]
+        with torch.no_grad(): Sm = Q[ks] @ K2[It[ks]].t()                     # rows: candidates, columns: each candidate's best sentence
+        best = Sm.argmax(0).tolist()
+        return [c for i_, c in enumerate(top) if best[i_] == i_]
+    def mut(ri, tf):
+        a_ = att(ri)
+        if not a_: return tf, a_                                               # nothing attested: the trunk's first
+        return max(a_, key=lambda c: (S[(ri, c)][1], c == tf, S[(ri, c)][0])), a_   # newest attested; ties: the trunk's first, then support
     keep = [ri for ri in tau_rows if ri not in ups]
     tau = float(np.percentile([S[(ri, rows[ri]['e']['ans'])][0] for ri in keep], 10)) if keep else 0.0
     def rec(ri):
@@ -780,15 +791,21 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
         U['trunk new'].append(tf == D); U['trunk old'].append(tf == C); U['sup new'].append(sp == D); U['sup old'].append(sp == C)
         U['rec new'].append(rc == D); U['rec old'].append(rc == C); U['rec none'].append(rc is None)
         U['conflict'].append(S[(ri, C)][0] >= tau and S[(ri, D)][0] >= tau)
+        mc, a_ = mut(ri, tf); U['mut new'].append(mc == D); U['mut old'].append(mc == C); U['mut conflict'].append(C in a_ and D in a_)
     for ri in keep:
         r = rows[ri]; C = r['e']['ans']; rc = rec(ri); sp = max(r['topx'][:M], key=lambda c: S[(ri, c)][0])
         N['rec right'].append(rc == C); N['sup right'].append(sp == C)
         N['false conflict'].append(sum(S[(ri, c)][0] >= tau for c in r['topx'][:M]) >= 2)
+        tf = r['cs'][int(np.argmax(r['sc']))]; mc, a_ = mut(ri, tf); N['mut right'].append(mc == C); N['trunk right'].append(tf == C); N['mut conflict'].append(len(a_) >= 2)
     print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] kra109 (readout) {len(ups)} taught facts UPDATED (a newer sentence gives the answer as a rival "
           f"the trunk ranks in its top 10; the old sentence stays) || UPDATED: trunk's first new {m_(U['trunk new']):.3f} / OLD {m_(U['trunk old']):.3f} | "
           f"pick by support new {m_(U['sup new']):.3f} / OLD {m_(U['sup old']):.3f} | RECENCY RULE new {m_(U['rec new']):.3f} / OLD {m_(U['rec old']):.3f} / "
           f"no answer {m_(U['rec none']):.3f} | conflict seen {m_(U['conflict']):.3f} || NOT UPDATED (n {len(keep)}): recency rule right {m_(N['rec right']):.3f}, "
           f"pick by support right {m_(N['sup right']):.3f}, false conflict {m_(N['false conflict']):.3f} (threshold {tau:.3f})", flush=True)
+    print(f"  [COMPLETE THEN VERIFY, UPDATES, MUTUAL MATCH | visit {vis + 1}] kra112 (readout, no threshold) a candidate is ATTESTED when its best-matching stored "
+          f"sentence matches it better than any other candidate; answer = the NEWEST attested (the trunk's first when none) || UPDATED (n {len(ups)}): new "
+          f"{m_(U['mut new']):.3f} / OLD {m_(U['mut old']):.3f} | conflict seen {m_(U['mut conflict']):.3f} || NOT UPDATED (n {len(keep)}): right "
+          f"{m_(N['mut right']):.3f} (trunk's first {m_(N['trunk right']):.3f}), false conflict {m_(N['mut conflict']):.3f}", flush=True)
 
 
 def cv_support(model, items, vis=None):
