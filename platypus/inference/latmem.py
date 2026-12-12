@@ -433,6 +433,9 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
+    if int(getattr(cfg, 'inf_cverify_update', 0)):                              # kra109: facts that CHANGE - does memory follow the newer one?
+        try: _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, int(getattr(cfg, 'inf_cverify_update', 0)))
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if int(getattr(cfg, 'inf_cverify_vouch', 0)):                               # kra107: the trunk picks, memory vouches
         try: _cverify_vouch(vis, rows, SUP)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -700,3 +703,55 @@ def _cverify_vouch(vis, rows, SUP):
     byg = " | ".join(f"{g} {m_([bool(x) for x, r in zip(right, rows) if r['grp'] == g]):.3f}" for g in ('taught', 'control, source stored', 'control, source removed') if any(r['grp'] == g for r in rows))
     print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] kra107 (readout) the answer is the TRUNK'S FIRST; memory only decides whether to answer "
           f"(evaluation half n {int(ev.sum())}; trunk's first right by group: {byg}; right if all answered {m_(right[ev]):.3f}) || " + " || ".join(parts), flush=True)
+
+
+def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
+    """12 Dec kra109 FACTS THAT CHANGE (GPU kra97: after an update the identifier memory gave the OLD answer 40% of the time, the new one never).
+    For n taught facts (by hash) a NEWER sentence is added to the store: the fact's source sentence with its answer replaced by D, a wrong
+    candidate the trunk itself ranks in its top 10 (a realistic rival). The store then holds both 'A r C' (older) and 'A r D' (newer).
+    Rules compared, each over the trunk's top 10: the TRUNK's first (it learned C) | PICK BY SUPPORT (the standard readout) | RECENCY: among
+    candidates whose support clears a threshold (the 10th percentile of true statements' support on facts that did not change), the one whose
+    best-matching stored sentence is NEWEST. Reported for the updated facts: the NEW answer picked, the OLD (stale) picked, a CONFLICT seen (both
+    old and new clear the threshold); for facts that did not change: right with the recency rule (it must not hurt them) and false conflicts."""
+    M = 10; ix = {(x[0], x[1]): k for k, x in enumerate(stm)}
+    tau_rows = [ri for ri, r in enumerate(rows) if r['grp'] == 'taught' and r['e']['ans'] and r['e']['ans'] in r['topx'][:M]]
+    up = [ri for ri in tau_rows if zlib.crc32(_enc(rows[ri]['e']['A'] + '|' + rows[ri]['e']['r'] + '|up')) % 3 == 0][:n]
+    ups, newb, news = {}, [], []
+    for ri in up:
+        r = rows[ri]; e = r['e']; rivals = [c for c in r['topx'][1:M] if c != e['ans']]
+        src = next((j for j, b in enumerate(MB) if src_ok(b, e)), None)
+        if not rivals or src is None: continue
+        D = rivals[0]; nb = MB[src].replace(_enc(e['ans']), _enc(D), 1)
+        if nb == MB[src]: continue
+        ups[ri] = D; newb.append(nb); news.append(MS[src])
+    if len(ups) < 20: print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] {len(ups)} updated facts: skipped", flush=True); return
+    Hn = _states(model, list(zip(newb, news)))
+    with torch.no_grad():
+        Kn = E(WF(Hn)); K2 = torch.cat([K, Kn]); age = torch.cat([torch.zeros(len(K)), torch.ones(len(Kn))])
+        Q = torch.cat([E(WF(Hs[i:i + 512])) for i in range(0, len(Hs), 512)])
+        V, I = [], []
+        for i in range(0, len(Q), 2048):
+            v, j = (Q[i:i + 2048] @ K2.t()).max(1); V.append(v); I.append(j)
+        V = torch.cat(V).numpy(); A = age[torch.cat(I)].numpy()
+    S = {(x[0], x[1]): (float(V[k]), float(A[k])) for k, x in enumerate(stm)}
+    keep = [ri for ri in tau_rows if ri not in ups]
+    tau = float(np.percentile([S[(ri, rows[ri]['e']['ans'])][0] for ri in keep], 10)) if keep else 0.0
+    def rec(ri):
+        top = rows[ri]['topx'][:M]; ok = [c for c in top if S[(ri, c)][0] >= tau]
+        if not ok: return None
+        return max(ok, key=lambda c: (S[(ri, c)][1], S[(ri, c)][0]))
+    m_ = lambda xs: float(np.mean(xs)) if xs else float('nan'); U = collections.defaultdict(list); N = collections.defaultdict(list)
+    for ri, D in ups.items():
+        r = rows[ri]; C = r['e']['ans']; tf = r['cs'][int(np.argmax(r['sc']))]; sp = max(r['topx'][:M], key=lambda c: S[(ri, c)][0]); rc = rec(ri)
+        U['trunk new'].append(tf == D); U['trunk old'].append(tf == C); U['sup new'].append(sp == D); U['sup old'].append(sp == C)
+        U['rec new'].append(rc == D); U['rec old'].append(rc == C); U['rec none'].append(rc is None)
+        U['conflict'].append(S[(ri, C)][0] >= tau and S[(ri, D)][0] >= tau)
+    for ri in keep:
+        r = rows[ri]; C = r['e']['ans']; rc = rec(ri); sp = max(r['topx'][:M], key=lambda c: S[(ri, c)][0])
+        N['rec right'].append(rc == C); N['sup right'].append(sp == C)
+        N['false conflict'].append(sum(S[(ri, c)][0] >= tau for c in r['topx'][:M]) >= 2)
+    print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] kra109 (readout) {len(ups)} taught facts UPDATED (a newer sentence gives the answer as a rival "
+          f"the trunk ranks in its top 10; the old sentence stays) || UPDATED: trunk's first new {m_(U['trunk new']):.3f} / OLD {m_(U['trunk old']):.3f} | "
+          f"pick by support new {m_(U['sup new']):.3f} / OLD {m_(U['sup old']):.3f} | RECENCY RULE new {m_(U['rec new']):.3f} / OLD {m_(U['rec old']):.3f} / "
+          f"no answer {m_(U['rec none']):.3f} | conflict seen {m_(U['conflict']):.3f} || NOT UPDATED (n {len(keep)}): recency rule right {m_(N['rec right']):.3f}, "
+          f"pick by support right {m_(N['sup right']):.3f}, false conflict {m_(N['false conflict']):.3f} (threshold {tau:.3f})", flush=True)
