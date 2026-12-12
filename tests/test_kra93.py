@@ -395,3 +395,24 @@ def test_kra105_two_step_verified(monkeypatch, capsys):
     assert 'TWO STEPS | visit 2] kra105' in out and 'BOTH PREMISES STORED' in out and "SECOND PREMISE'S SOURCE REMOVED" in out and 'FRESH SUBJECT' in out, out
     assert 'unavailable' not in out, out
 
+
+def test_kra106_batching_unchanged(monkeypatch, capsys):
+    """kra106: the batch size of the state and candidate-scoring helpers does not change the readout"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0) + 0.01 * (zlib.crc32(p + c) % 7), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    outs = []
+    for bs in (7, 512):
+        c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_ws_bs = bs
+        LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+        outs.append([l.split('||', 1)[1] if '||' in l else l for l in capsys.readouterr().out.splitlines() if 'COMPLETE THEN VERIFY' in l])
+    assert outs[0] == outs[1] and len(outs[0]) >= 3, outs
+

@@ -42,6 +42,7 @@ def _inf_gen_many(model,cfg,items_,store_,n_=14,bs_=64):
     """kra75 BATCHED _inf_gen: many (ctx, slot) greedy continuations at once; rows of one slot together, each row its own window
     (its last seq_len bytes), right-padded with spaces - the trunk is causal and the fast store's keys and corrections are per position from
     the bytes before it, so a row's next byte does not depend on the padding or the other rows"""
+    if bs_==64: bs_=max(1,int(getattr(cfg,'inf_ws_bs',64)))                    # kra106: rows per batch from inf_ws_bs (rows are independent)
     out_=[None]*len(items_); dev_=model.embed.weight.device; by_={}
     for i_,(c_,s_) in enumerate(items_): by_.setdefault(int(s_),[]).append(i_)
     sv4_=_carry_save(); sc_=_XDG['cur']; _INFM['force']=bool(store_); was_=model.training; model.eval()

@@ -34,18 +34,22 @@ def _sbytes(x):
     return bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray)) else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9))
 
 
+WS_BS = 64                                                                       # kra106: rows per forward pass (inf_ws_bs; 512 on an 80 GB GPU)
+
+
 def _ws_states(model, bs, sl):
-    """last block over each byte string through slot sl: concat(mean over its bytes, last byte's state); replaceable in tests"""
+    """last block over each byte string through slot sl: concat(mean over its bytes, last byte's state); replaceable in tests.
+    kra106: rows in batches of WS_BS, sorted by length so a batch pads little (the trunk is causal: a row's states do not depend on others)"""
     from platypus.inference.closed_form import _ws_batch, _ws_run
     cap = {}; h9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', (o_[0] if isinstance(o_, tuple) else o_).detach()))
-    out = []
+    out = [None] * len(bs); order = sorted(range(len(bs)), key=lambda i: len(bs[i])); B_ = max(1, int(WS_BS))
     try:
-        for i0 in range(0, len(bs), 64):
-            ch = bs[i0:i0 + 64]; X, _ = _ws_batch(model, ch)
+        for i0 in range(0, len(order), B_):
+            ix = order[i0:i0 + B_]; ch = [bs[i] for i in ix]; X, _ = _ws_batch(model, ch)
             with torch.no_grad(): _ws_run(model, X, sl)
             h = cap['h'].float()
-            for j, b in enumerate(ch):
-                n = max(1, min(len(b) - 1, h.shape[1])); out.append(torch.cat([h[j, :n].mean(0), h[j, n - 1]]))
+            for j, (i, b) in enumerate(zip(ix, ch)):
+                n = max(1, min(len(b) - 1, h.shape[1])); out[i] = torch.cat([h[j, :n].mean(0), h[j, n - 1]]).cpu()
     finally: h9.remove()
     return torch.stack(out).cpu()
 
@@ -261,6 +265,8 @@ def cverify_readout(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     store (true, but nothing to verify against) and FRESH names never read (any answer is false). Reported: the trunk alone first among k,
     verified first, the answer among the trunk's top m; support AUC for the true statement against wrong statements, fresh-name statements
     and true-but-unstored statements (learned code and raw states); right answers at 1/2/5% false (support, trunk margin, combined)."""
+    global WS_BS
+    WS_BS = int(getattr(cfg, 'inf_ws_bs', 64))
     st = torch.get_rng_state(); t0 = time.time()
     try: _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis)
     finally: torch.set_rng_state(st)
@@ -351,11 +357,20 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     Q = [(e, 'taught') for e in T] + [(e, 'control, source stored') for e in Cs] + [(e, 'control, source removed') for e in Cu] + \
         [(dict(A=n, r=rs.choice(rels), ans=None, d=T[0]['d']), 'fresh') for n in fresh]
     rows = []; stm = []
-    for e, grp in Q:
-        cs = cands(e, k)
-        if cs is None: continue
-        sl = int(S_slot(e['d'])); pb = _enc(f"It is on record that {e['A']} {e['r']} ")
-        sc = np.array([v for v, _ in _dw_lp_batch(model, [(pb, _enc(c + '.')) for c in cs], sl)]); o = np.argsort(-sc)
+    QC = [(e, grp, cands(e, k)) for e, grp in Q]                                 # kra106: candidates drawn in the same order as before,
+    QC = [(e, grp, cs) for e, grp, cs in QC if cs is not None]                    #   then the trunk scores every question's candidates in
+    LP = {}; bysl = collections.defaultdict(list)                                 #   large batches per slot
+    for qi, (e, grp, cs) in enumerate(QC):
+        pb = _enc(f"It is on record that {e['A']} {e['r']} ")
+        for c in cs: bysl[int(S_slot(e['d']))].append((qi, c, (pb, _enc(c + '.'))))
+    for sl_, its in bysl.items():
+        B_ = max(20, int(WS_BS))
+        for i0 in range(0, len(its), B_):
+            ch = its[i0:i0 + B_]
+            for (qi, c, _), (v, _g) in zip(ch, _dw_lp_batch(model, [x[2] for x in ch], sl_)): LP[(qi, c)] = v
+    for qi, (e, grp, cs) in enumerate(QC):
+        sl = int(S_slot(e['d']))
+        sc = np.array([LP[(qi, c)] for c in cs]); o = np.argsort(-sc)
         top = [cs[int(i)] for i in o[:Mx]]; rows.append(dict(e=e, grp=grp, cs=cs, sc=sc, topx=top, sl=sl, mg=float(sc[o[0]] - sc[o[1]])))
         for c in top: stm.append((len(rows) - 1, c, _enc(f"{e['A']} {e['r']} {c}."), sl))
         if e['ans'] and e['ans'] not in top: stm.append((len(rows) - 1, e['ans'], _enc(f"{e['A']} {e['r']} {e['ans']}."), sl))
