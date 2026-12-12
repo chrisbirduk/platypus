@@ -615,6 +615,7 @@ class Config:
     inf_cverify_open_n=150          #         questions per group for the open-candidate readout
     inf_cverify_chain=0             #       12 Dec kra105: n > 0 = TWO-STEP answers, each step verified (n chains with both premises stored, n/2 with one removed, fresh)
     inf_ws_bs=64                    # 12 Dec kra106 SPEED: rows per forward pass in the state / candidate-scoring / generation helpers (512 on an 80 GB GPU; results unchanged)
+    inf_cverify_vouch=0             # 12 Dec kra107: 1 = THE TRUNK PICKS, MEMORY VOUCHES readout (the trunk's first answer, answered only where its statement is supported)
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])
     inf_distill_probe_n=32          #   9 Dec kra93 BIGGER CONSOLIDATION TEST (readout): taught / never-taught facts asked of the trunk alone after each visit
                                     #     ([CONSOLIDATION, BIGGER SAMPLE]; the first 32 are the usual ones, the rest from their own random stream)

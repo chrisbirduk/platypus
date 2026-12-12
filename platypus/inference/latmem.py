@@ -433,6 +433,9 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"right if all answered {m(right[ev]):.3f}, by group {byg}); weights fitted on the calibration half: support {float(w.detach()[0]):.2f}, margin "
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
+    if int(getattr(cfg, 'inf_cverify_vouch', 0)):                               # kra107: the trunk picks, memory vouches
+        try: _cverify_vouch(vis, rows, SUP)
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if int(getattr(cfg, 'inf_cverify_trace', 0)):                               # kra104b: compact evidence traces for evicted sources
         try: _cverify_trace(cfg, vis, rows, stm, Hs, E, K, WF, MB, src_ok)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRACES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -673,3 +676,27 @@ def _cverify_chain(model, cfg, vis, F_, MB, E, K, WF, src_ok, byr, alla, rels, S
     print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] kra105 (readout) A -r1-> ? -r2-> ? from facts read (the answer never stated): each step the "
           f"trunk's top {M} of 20 names, each looked up with the whitened contrastive code, 2 bridges kept; belief = the weaker step's support (chance "
           f"answer 0.050) || {look_} || all chains, by belief: {_belief_lines(bel, rt, cal)} || {time.time() - t0:.0f}s", flush=True)
+
+
+def _cverify_vouch(vis, rows, SUP):
+    """12 Dec kra107 THE TRUNK PICKS, MEMORY VOUCHES (GPU kra103 s5 v2: the trunk's own first answer was right .93 on taught facts, the
+    best-supported of its top 10 only .82 - with 40000 stored sentences memory sometimes prefers a near match). The answer is the trunk's
+    first; whether to answer at all is decided by the support of that statement (whitened contrastive code), alone and combined with the
+    trunk's margin (logistic fitted on the calibration half). Compared with PICK BY SUPPORT (the standard readout) and the trunk's margin
+    alone; right answers at 1/2/5% wrong over all questions, by group the answer right when answered."""
+    m_ = lambda xs: float(np.mean(xs)) if len(xs) else float('nan')
+    tp = [r['cs'][int(np.argmax(r['sc']))] for r in rows]
+    right = np.array([bool(r['e']['ans'] and t == r['e']['ans']) for r, t in zip(rows, tp)]); cal = np.array([r['h'] for r in rows]); ev = ~cal
+    sp = np.array([SUP[ri].get(t, -1.0) for ri, t in enumerate(tp)]); mg = np.clip(np.array([r['mg'] for r in rows]), -10, 10)
+    z = lambda v: (v - v[cal].mean()) / (v[cal].std() + 1e-6); X = np.stack([z(sp), z(mg)], 1)
+    w = torch.zeros(2, requires_grad=True); b0 = torch.zeros(1, requires_grad=True); ob = torch.optim.Adam([w, b0], lr=0.05)
+    Xt = torch.tensor(X[cal], dtype=torch.float32); yt = torch.tensor(right[cal], dtype=torch.float32)
+    for _ in range(300):
+        l = F.binary_cross_entropy_with_logits(Xt @ w + b0, yt); ob.zero_grad(); l.backward(); ob.step()
+    parts = []
+    for nm, sc in (('SUPPORT OF THE TRUNK\'S ANSWER', X[:, 0]), ('TRUNK MARGIN', X[:, 1]), ('COMBINED', X @ w.detach().numpy())):
+        bd = _budget(sc, right, ~right, cal, ev)
+        parts.append(f"{nm}: " + ", ".join(f"at {100 * b:.0f}% false {r_:.3f} right ({f_:.3f} false)" for b, (r_, f_) in zip((0.01, 0.02, 0.05), bd)))
+    byg = " | ".join(f"{g} {m_([bool(x) for x, r in zip(right, rows) if r['grp'] == g]):.3f}" for g in ('taught', 'control, source stored', 'control, source removed') if any(r['grp'] == g for r in rows))
+    print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] kra107 (readout) the answer is the TRUNK'S FIRST; memory only decides whether to answer "
+          f"(evaluation half n {int(ev.sum())}; trunk's first right by group: {byg}; right if all answered {m_(right[ev]):.3f}) || " + " || ".join(parts), flush=True)
