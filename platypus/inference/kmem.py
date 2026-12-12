@@ -2164,8 +2164,8 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
                 tst8 = {x['A'] for g in ('HELD BACK, never written', 'NEVER-READ families') for x in R.get(g, [])}
                 kn8 = set(REC) | {(A, r3) for (r3, A, C) in RW}
                 for r3 in rules:
-                    if r3 not in OP: continue
-                    for A in [a for a in NI if (a, r3) not in kn8 and a not in tst8][:300]:
+                    if not (rules[r3][0] in OP and rules[r3][1] in OP): continue      # kra117 fix: the derivation needs only the rule's two operators
+                    for A in [a for a in NI if (a, r3) not in kn8 and a not in tst8][:300]:   #   (kra115 G4 visit 2: no composite operator yet, so no NULL chains)
                         ed, eb = en(A, r3)
                         if eb is None: continue
                         e = torch.minimum(ed, eb) if ed is not None else eb; i = int(e.argmin()); bb = BR.get((A, r3))
