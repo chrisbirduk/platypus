@@ -813,6 +813,7 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     monkeypatch.setattr(LM, '_states', lambda model, items: F.normalize(torch.stack([vec(b) for b, s in items]), dim=-1))
     monkeypatch.setattr(LM, '_open_cands_many', lambda model, items, m, vis=None: [['Nowhere'] for _ in items])
     def greedy(model, prompts, sl, n=60, lp=False):
+        if lp: return greedy(model, prompts, sl, n), [-0.5] * len(prompts)
         out = []
         for p in prompts:
             p = bytes(p); i = p.rfind(b' It is on record that ')
@@ -821,6 +822,13 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
             out.append(ctx[len(q):].rstrip('.') + '.' if ctx.startswith(q) else 'Nowhere.')
         return out
     monkeypatch.setattr(RC, '_greedy_batch', greedy)
+    import platypus.inference.bytenames as BN
+    class FakeName:                                                            # capitalised runs stand in for the byte reader's names here
+        def finditer(s_, b_):
+            import re as _re
+            for mm in _re.finditer(rb"[A-Z][a-z]+(?: [A-Z][a-z]+)*", bytes(b_)): yield BN._BMatch((mm.group(0),), ((mm.start(), mm.end()),))
+    monkeypatch.setattr(BN, 'ByName', FakeName); monkeypatch.setitem(BN._BY, 'on', True); monkeypatch.setitem(BN._BY, 'C', {'x': 1})
+    c.inf_rt_eval_hops = 2
     m = type('M', (), {})(); m.__dict__['_t2s'] = {0: 0, 1: 1}
     m.__dict__['_cvmem'] = dict(E=lambda H: F.normalize(H, dim=-1), WF=lambda H: H, K=None, vis=2)
     RT.rt_eval_readout(m, c, S_, lambda d: int(d), 2)
@@ -834,6 +842,7 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     assert 'unavailable' not in out and 'in all' in out, out
     rv = [l for l in out.split('\n') if 'RETRIEVAL vs READING | visit 3] kra122' in l]
     assert rv and 'by the name index 1.00' in rv[0] and 'IN THE STORE 0.50' in rv[0], rv   # 20 of 40 stated sources stored; the name index finds each
+    assert 'TWO HOPS IN CONTEXT | visit 3] kra122' in out and 'TWO HOPS IN CONTEXT | visit 3] unavailable' not in out, out
 
 
 def test_kra121_two_step_questions():
