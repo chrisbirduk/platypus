@@ -649,3 +649,25 @@ def test_kra116_superseded_premise(monkeypatch, capsys):
     K._belief_gate(m, 2, W, rules, GS, lambda d: 0, sup_chk=False)
     ln = [l for l in capsys.readouterr().out.split('\n') if 'WRITTEN, WRONG n 2' in l][0]
     assert '-> 1.00' in ln, ln
+
+
+def test_kra117_memory_description_length(monkeypatch, capsys):
+    """kra117: the store's description length given the trunk, and the memory check with redundant sentences pruned"""
+    import torch, zlib, numpy as np
+    import platypus.inference.latmem as LM, platypus.inference.compress as CP
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(CP, '_cg_bits', lambda model, sl, seqs, bs=64: np.array([(0.3 if b'Filler' in s else 2.0) * (b - a) for s, a, b in seqs]))
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    c = Config(); c.inf_cverify = 10; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1; c.inf_cverify_mdl = 1
+    LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, 1)
+    out = capsys.readouterr().out
+    ln = [l for l in out.split('\n') if 'MEMORY DESCRIPTION LENGTH | visit 2] kra117' in l]
+    assert ln and 'WHOLE STORE' in ln[0] and 'PRUNED below 1.0 bits/byte' in ln[0] and 'unavailable' not in out, out
+    kept = float(ln[0].split('PRUNED below 1.0 bits/byte: sentences kept ')[1][:4]); assert 0.3 < kept < 0.6, ln[0]   # the fillers are redundant

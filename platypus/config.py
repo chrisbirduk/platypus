@@ -616,6 +616,8 @@ class Config:
     inf_cverify_open_n=150          #         questions per group for the open-candidate readout
     inf_cverify_chain=0             #       12 Dec kra105: n > 0 = TWO-STEP answers, each step verified (n chains with both premises stored, n/2 with one removed, fresh)
     inf_ws_bs=64                    # 12 Dec kra106 SPEED: rows per forward pass in the state / candidate-scoring / generation helpers (512 on an 80 GB GPU; results unchanged)
+    inf_rule_steps_retract_contra=0 #   12 Dec kra117 MODEL CHANGE: an earlier step-by-step write is retracted only when its re-derivation gives a DIFFERENT gated answer (not when it abstains)
+    inf_cverify_mdl=0               #   12 Dec kra117: readout - the store's DESCRIPTION LENGTH given the trunk and the memory check with redundant (predicted) sentences pruned
     inf_lean2=0                     #   12 Dec kra115 SPEED (readouts only): 1 = one name-memory readout per state (the configured value mode; no gate variant),
                                     #     one complete-then-verify candidate count (the larger)
     inf_cverify_extra_every=1       #   12 Dec kra115: the evidence readouts (updates, traces, two steps, own candidates) every N visits; trunk picks every visit

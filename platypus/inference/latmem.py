@@ -476,6 +476,9 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     if ex8 and int(getattr(cfg, 'inf_cverify_update', 0)):                              # kra109: facts that CHANGE - does memory follow the newer one?
         try: _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, int(getattr(cfg, 'inf_cverify_update', 0)))
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if ex8 and int(getattr(cfg, 'inf_cverify_mdl', 0)):                         # kra117: the memory's DESCRIPTION LENGTH and redundancy pruning
+        try: _cverify_mdl(model, vis, rows, stm, Hs, E, K, WF, MB, MS)
+        except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY DESCRIPTION LENGTH | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if int(getattr(cfg, 'inf_cverify_vouch', 0)):                               # kra107: the trunk picks, memory vouches
         try: _cverify_vouch(vis, rows, SUP)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -841,3 +844,37 @@ def cv_support(model, items, vis=None):
     if not m or (vis is not None and m.get('vis') != vis) or not items: return None
     H = _states(model, items)
     with torch.no_grad(): return torch.cat([(m['E'](m['WF'](H[i:i + 512])) @ m['K'].t()).max(1).values for i in range(0, len(H), 512)]).float().cpu().numpy()
+
+
+def _cverify_mdl(model, vis, rows, stm, Hs, E, K, WF, MB, MS):
+    """12 Dec kra117 COMPRESSION (MDL) OF THE MEMORY (no build so far decided what to keep by bits): the store's DESCRIPTION LENGTH = the bits the
+    trunk (store off) needs for each stored sentence - what the store holds BEYOND the weights - against its raw size (8 bits a byte). A
+    sentence the trunk already predicts (few bits a byte) is REDUNDANT: the weights hold it. Pruning: the stored sentences under a bits-a-byte
+    cut are dropped from the memory code and the memory check is redone (the trunk picks, memory vouches; support only): right answers at 1/5%
+    false with the whole store vs the pruned one, and the share of the store's bits kept. Readout only."""
+    from platypus.inference.compress import _cg_bits
+    by = collections.defaultdict(list)
+    for j, sl in enumerate(MS): by[int(sl)].append(j)
+    bits = np.zeros(len(MB))
+    for sl, ix in by.items():
+        bits[ix] = _cg_bits(model, sl, [(bytes(MB[j]), 1, len(MB[j])) for j in ix], bs=256)
+    ln = np.array([max(1, len(MB[j]) - 1) for j in range(len(MB))]); bpb = bits / ln
+    with torch.no_grad(): Q = torch.cat([E(WF(Hs[i:i + 512])) for i in range(0, len(Hs), 512)])
+    tp = [r['cs'][int(np.argmax(r['sc']))] for r in rows]; right = np.array([bool(r['e']['ans'] and t == r['e']['ans']) for r, t in zip(rows, tp)])
+    cal = np.array([r['h'] for r in rows]); ev = ~cal; kq = {(x[0], x[1]): k for k, x in enumerate(stm)}
+    qi = [kq.get((ri, t), -1) for ri, t in enumerate(tp)]
+    def check(keep):
+        Kk = K[torch.as_tensor(np.where(keep)[0])]
+        with torch.no_grad(): sup = torch.cat([(Q[i:i + 2048] @ Kk.t()).max(1).values for i in range(0, len(Q), 2048)]).numpy()
+        sp = np.array([sup[k] if k >= 0 else -1.0 for k in qi]); z = (sp - sp[cal].mean()) / (sp[cal].std() + 1e-6)
+        return _budget(z, right, ~right, cal, ev)
+    tot = float(bits.sum()); parts = []
+    for cut in (None, 0.5, 1.0, 1.5):
+        keep = np.ones(len(MB), bool) if cut is None else bpb >= cut
+        if keep.sum() < 10: continue
+        bd = check(keep); nm = 'WHOLE STORE' if cut is None else f'PRUNED below {cut} bits/byte'
+        parts.append(f"{nm}: sentences kept {keep.mean():.2f}, bits kept {bits[keep].sum() / max(tot, 1e-9):.2f}, right at 1% false {bd[0][0]:.3f} ({bd[0][1]:.3f} false), "
+                     f"at 5% {bd[2][0]:.3f} ({bd[2][1]:.3f} false)")
+    print(f"  [COMPLETE THEN VERIFY, MEMORY DESCRIPTION LENGTH | visit {vis + 1}] kra117 (readout) {len(MB)} stored sentences: raw {8 * ln.sum() / 8e3:.1f} kB, "
+          f"description length given the trunk {tot / 8e3:.1f} kB ({tot / (8 * ln.sum()):.2f} of raw; median {np.median(bpb):.2f} bits/byte; already predicted "
+          f"by the weights (< 1 bit/byte) {np.mean(bpb < 1.0):.2f} of sentences) || " + " || ".join(parts), flush=True)
