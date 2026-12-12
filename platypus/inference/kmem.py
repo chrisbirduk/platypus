@@ -2289,6 +2289,8 @@ def _belief_wrong_src(model, vis, W, rules, GS, gate, tau, src):
         return r
     kind = {ph.get('grand'): 'parent', ph.get('skip'): 'mgr'}; relk = {canon(rw[k]): k for k in ('parent', 'mgr') if rw.get(k)}
     REC = {(str(e.get('A')), canon(e.get('r', '')), str(e.get('ans'))) for e in (model.__dict__.get('_rec_fs') or [])}
+    RR = collections.defaultdict(set)                                          # kra122: the relations the reader recorded between two names
+    for (a_, r_, b_) in REC: RR[(a_, b_)].add(r_)
     def cur(k, A):
         mv = MV.get(A)
         return mv['new'] if (mv and mv.get('kind') == k and mv.get('d2') in seen) else W.get(k, {}).get(A)
@@ -2296,7 +2298,11 @@ def _belief_wrong_src(model, vis, W, rules, GS, gate, tau, src):
         k = kind.get(x['r3'])
         if k is None or x['r3'] not in rules or not x['br']: return 'other'
         r1, r2 = rules[x['r3']]; A, B = x['A'], x['br']
-        if relk.get(canon(r1)) != k or relk.get(canon(r2)) != k: return 'rule'
+        tB = cur(k, A); tC = W.get(k, {}).get(tB) if tB else None               # kra122: the rule is RIGHT when the reader's own records on the TRUE chain
+        R1, R2 = RR.get((str(A), str(tB)), set()), RR.get((str(tB), str(tC)), set())   #   use its relations (so a '>' alias from chain-form reading counts);
+        if R1 and R2:                                                          #   by the relation strings only when the true chain is not on record
+            if canon(r1) not in R1 or canon(r2) not in R2: return 'rule'
+        elif relk.get(canon(r1)) != k or relk.get(canon(r2)) != k: return 'rule'
         mv = MV.get(A)
         if mv and mv.get('kind') == k and mv.get('d2') in seen and B == mv.get('old'): return 'stale'
         p1 = B == cur(k, A); p2 = a == W.get(k, {}).get(B)

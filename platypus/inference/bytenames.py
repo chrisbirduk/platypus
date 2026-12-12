@@ -404,10 +404,22 @@ class ByName:
     def fullmatch(s, b_): return _BMatch((bytes(b_),), ((0, len(b_)),)) if by_isname(b_) else None
 
 
+def by_chainread(b_):
+    """12 Dec kra122 (inf_bytes_chainread): a CHAIN-FORM statement 'A r B > C' is read as 'A r C' - the byte-name span that ends right before
+    the ' > ' marker is dropped with the marker (the word reader's kra23 rule did this with a word pattern; GPU kra121 v5-v6: the byte reader
+    recorded 'A r B > C' as (A, r, B), and the relational module then merged 'is a grandchild of' INTO 'is a child of')"""
+    if b' > ' not in b_: return b_
+    for a, e in sorted(by_entities(b_), reverse=True):
+        if b_[e:e + 3] == b' > ': b_ = b_[:a] + b_[e + 3:]
+    return b_
+
+
 class ByTrip:
     """drop-in for the fact pattern: per clause, the two rarest names are the arguments, the bytes between them (1-40) the relation"""
     def finditer(s, b_):
-        b_ = bytes(b_); es = by_entities(b_); df = _BY.get('df') or {}
+        b_ = bytes(b_)
+        if _BY.get('chainread'): b_ = by_chainread(b_)
+        es = by_entities(b_); df = _BY.get('df') or {}
         if _BY.get('raw', True) and _BY.get('SEP') is not None:
             br = ''.join(re.escape(c) for c in sorted(set(_BY['SEP']) | set(_BY.get('EB') or ())) if c != _BY.get('INNER'))
             cls_ = re.finditer(('[^' + br + ']+').encode('latin-1'), b_) if br else iter([re.match(rb'(?s).*', b_)])
@@ -454,3 +466,4 @@ def by_install(S_=None, cfg=None):
         _km9._KMI_RUN = ByName(); _set_global('_KMI_RUN', _km9._KMI_RUN); _BY['kmi'] = True   # (set on kmem itself: _set_global reaches only registered modules)
     if S_ is not None: _BY['df'] = S_.setdefault('df', {}); _BY['sticky'] = S_.get('sticky')
     if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40))
+    if cfg is not None: _BY['chainread'] = int(getattr(cfg, 'inf_bytes_chainread', 0))

@@ -894,3 +894,13 @@ def test_kra122_cloze_pairs():
     MB = [f"Sentence number {i} mentions Qoravel near the old mill road.".encode() for i in range(50)] + [b'short']
     P = _cloze_pairs(MB, 30, 0)
     assert len(P) == 30 and all(8 <= c <= len(MB[j]) - 1 and j < 50 for j, c in P)
+
+
+def test_kra122_chain_form_byte_reading(monkeypatch):
+    """kra122: the byte reader reads 'A r B > C' as 'A r C' (the bridge's name span and the marker dropped; no word pattern)"""
+    import platypus.inference.bytenames as BN
+    def ents(b):
+        return [(m.start(), m.end()) for m in __import__('re').finditer(rb'(?:Lido|Mavo|Rufa)', b)]
+    monkeypatch.setattr(BN, 'by_entities', ents)
+    assert BN.by_chainread(b'Lido is a grandchild of Mavo > Rufa.') == b'Lido is a grandchild of Rufa.'
+    assert BN.by_chainread(b'Lido is a child of Mavo.') == b'Lido is a child of Mavo.'

@@ -359,8 +359,22 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
         for e, n in nm.items(): inv[n].add(e)
         dset = {(str(h), str(t)) for h, t, p in bench_directed()}
         lab = collections.Counter('right' if t is True else 'wrong' if t is False else 'unlabelled' for *_, t in WR)
+        def chainok(A, C):                                                     # kra122: label-free CHAIN CHECK - some sentence holds A and a name B, and some
+            Ab, Cb = _enc(A), _enc(C); s1 = occ(Ab, 8)                         #   other sentence holds B and C (the name index; no rule, no labels)
+            if BYN is None: return None
+            for j in s1:
+                if Cb in bytes(MB[j]): return True                             #   (or A and C stated together)
+                try: bs = [m.group(0) for m in BYN.finditer(bytes(MB[j])) if Ab not in m.group(0) and m.group(0) not in Ab and len(m.group(0)) >= 3][:6]
+                except Exception: bs = []
+                for bb in bs:
+                    if any(Cb in bytes(MB[j2]) for j2 in occ(bb, 6) if j2 != j): return True
+            return False
+        CK = [(chainok(A, C), t) for A, C, _, t in WR[:400]]
+        ck = lambda v: [t for c, t in CK if c is v and t is not None]
+        ckl = (f" || CHAIN CHECK (label-free: a stored sentence pair A-B, B-C found by the name index): {len(ck(True))} pass, right by their own labels "
+               f"{mean([t is True for t in ck(True)]):.2f} | {len(ck(False))} fail, right {mean([t is True for t in ck(False)]):.2f}") if any(c is not None for c, _ in CK) else ''
         bg = [any((a, c) in dset for a in inv.get(A, ()) for c in inv.get(C, ())) for A, C, _, _ in WR if inv.get(A) and inv.get(C)]
         print(f"  [REAL-TEXT SYSTEM EVALUATION, WRITTEN INFERENCES | visit {vis + 1}] {len(WR)} real-text inferences written by the system (premises store) || "
               f"by their own labels: right {lab['right']}, WRONG {lab['wrong']}, unlabelled {lab['unlabelled']} || both names benchmark entities: {len(bg)}, "
-              f"of them a DIRECTED gold relation A -> C {mean(bg):.2f}" + (f" || e.g. {[f'{A} | {w} | {C}' for A, C, w, _ in WR[:3]]}" if WR else ''), flush=True)
+              f"of them a DIRECTED gold relation A -> C {mean(bg):.2f}" + ckl + (f" || e.g. {[f'{A} | {w} | {C}' for A, C, w, _ in WR[:3]]}" if WR else ''), flush=True)
     print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] {time.time() - t0:.0f}s in all", flush=True)
