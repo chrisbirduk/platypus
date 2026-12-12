@@ -624,12 +624,12 @@ def _cverify_chain(model, cfg, vis, F_, MB, E, K, WF, src_ok, byr, alla, rels, S
     for e1 in F_:
         if not isinstance(e1.get('ans'), str): continue
         for e2 in bys.get(e1['ans'], []):
-            if e2['r'] != e1['r'] and e2['ans'] != e1['A']: ch.append((e1, e2))
+            if e2['ans'] != e1['A'] and e2 is not e1: ch.append((e1, e2))     # kra105b: same-relation chains too (child of a child)
     rs.shuffle(ch); ok_ = []
     for e1, e2 in ch:
         if has(e1) and has(e2): ok_.append((e1, e2))
         if len(ok_) >= 2 * n: break
-    if len(ok_) < 40: print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] {len(ok_)} chains with both premises stored: skipped", flush=True); return
+    if len(ok_) < 20: print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] {len(ok_)} chains with both premises stored (of {len(ch)} chains): skipped", flush=True); return
     rem = [c for c in ok_ if zlib.crc32(_enc(c[0]['A'] + '|' + c[1]['r'] + '|rm')) % 3 == 0][:n // 2]
     sto = [c for c in ok_ if c not in rem][:n]
     drop = torch.zeros(len(MB), dtype=torch.bool)
