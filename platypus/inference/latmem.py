@@ -423,7 +423,11 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] states saved to {dp}_v{vis + 1}.pt", flush=True)
         if int(getattr(cfg, 'inf_cverify_dump_bytes', 0)):                     # kra111: per-byte states and surprisal for hierarchy tests
             torch.save(dict(mem=[(b, sl_) for b, sl_ in zip(MB, MS)], mem_h=_ws_bytes_sl(model, MB, MS), stm_b=[(x[2], x[3]) for x in stm],
-                            stm_h=_ws_bytes_sl(model, [x[2] for x in stm], [x[3] for x in stm])), f"{dp}_v{vis + 1}_bytes.pt")
+                            stm_h=_ws_bytes_sl(model, [x[2] for x in stm], [x[3] for x in stm]),
+                            # 12 Dec kra114: the readout's TRAINING data per byte too (damaged copies -> their sentence; taught statement right / wrong answer -> source)
+                            dmg=list(dmg), dmg_h=_ws_bytes_sl(model, [_corrupt(MB[j], seed + j) for j in dmg], [MS[j] for j in dmg]),
+                            pk=[j for *_, j in pairs], pp_h=_ws_bytes_sl(model, [a_ for a_, _, _, _ in pairs], [s_ for _, _, s_, _ in pairs]),
+                            pn_h=_ws_bytes_sl(model, [b_ for _, b_, _, _ in pairs], [s_ for _, _, s_, _ in pairs])), f"{dp}_v{vis + 1}_bytes.pt")
             print(f"  [COMPLETE THEN VERIFY | visit {vis + 1}] per-byte states saved to {dp}_v{vis + 1}_bytes.pt", flush=True)
     codes = [('', SUP)] + [(tg, SJ) for (_, _, tg), SJ in zip(JA, SUPJ)]  # kra103: the contrastive code, then the JEPA code
     for tag, SUPX in codes:

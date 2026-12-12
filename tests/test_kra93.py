@@ -479,6 +479,7 @@ def test_kra111_dump_bytes(monkeypatch, capsys, tmp_path):
     assert d['Hs'].shape[0] == len(d['stm']) and len(d['rows']) > 40 and 'fresh' in {r['grp'] for r in d['rows']}, d.keys()
     d2 = torch.load(str(tmp_path / 'cv_v2_bytes.pt'), weights_only=False)
     assert len(d2['mem_h']) == len(d2['mem']) and len(d2['stm_h']) == len(d2['stm_b']) > 0, d2.keys()
+    assert len(d2['dmg_h']) == len(d2['dmg']) > 0 and len(d2['pp_h']) == len(d2['pn_h']) == len(d2['pk']), d2.keys()   # kra114
 
 
 
