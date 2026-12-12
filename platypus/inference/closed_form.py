@@ -34,8 +34,20 @@ def _ws_batch(model,txts_):
     X_=torch.full((len(bs_),L1_),32,dtype=torch.long,device=dev_); M_=torch.zeros(len(bs_),L1_,device=dev_)
     for j_,b_ in enumerate(bs_): X_[j_,:len(b_)]=torch.tensor(list(b_),device=dev_); M_[j_,:len(b_)]=1.0
     return X_,M_
+_WSREP={'on':False,'seen':set(),'last':False}                                # 12 Dec kra115: REPEAT PASSES (measure only) - the same input, slot, weights and
+def _ws_rep(model,X_,slot_):                                                   #   name-memory state seen earlier in this report period (an upper bound on what a
+    import sys as _s9                                                          #   per-sleep cache could save; closed-form capture hooks are not in the key)
+    try:
+        if not hasattr(model,'_ws_ps9'): ps9_=list(model.parameters()); model.__dict__['_ws_ps9']=(ps9_[0],ps9_[len(ps9_)//2],ps9_[-1])
+        nm9_=getattr(_s9.modules.get('platypus.inference.namemem'),'_NM',None) or {}
+        k9_=(int(slot_),tuple(X_.shape),hash(X_.detach().cpu().numpy().tobytes()),tuple(p_._version for p_ in model._ws_ps9),
+             nm9_.get('force'),nm9_.get('mode'),nm9_.get('own_name'),bool(nm9_.get('ready')))
+        _WSREP['last']=k9_ in _WSREP['seen']; _WSREP['seen'].add(k9_)
+    except Exception: _WSREP['last']=False
 def _ws_run(model,X_,slot_,grad_=False):
     """logits of X_[:, :-1] through slot_, store off, no carried context"""
+    if _WSREP['on'] and not grad_: _ws_rep(model,X_,slot_)
+    else: _WSREP['last']=False
     sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); sc_=_XDG['cur']; _XDG['cur']=slot_; fz_=_INFM.get('force'); _INFM['force']=False; was_=model.training; model.eval()
     try:
         with torch.set_grad_enabled(grad_): return model(X_[:,:-1],slot_).float()

@@ -314,6 +314,7 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     from platypus.inference.distill import _dw_lp_batch
     k = int(getattr(cfg, 'inf_cverify', 20)); M = int(getattr(cfg, 'inf_cverify_top', 3)); N = int(getattr(cfg, 'inf_lmem_n', 8000))
     M2 = int(getattr(cfg, 'inf_cverify_top2', 0)); Ms = sorted({min(M, k)} | ({min(M2, k)} if M2 > 0 else set())); Mx = max(Ms)
+    if int(getattr(cfg, 'inf_lean2', 0)): Ms = [Mx]                         # kra115: one candidate count (the larger) reported
     seed = int(getattr(cfg, 'seed', 0)) + 71 * vis; rs = random.Random(seed); rr = np.random.RandomState(seed); torch.manual_seed(seed)
     real = [x for x in S_.get('it', []) if x.get('k') == 'real' and 24 <= len(x['s']) <= 400]
     facts = lambda es: [e for e in es if e['key'][0] == 'fact']
@@ -471,19 +472,20 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
                   f"{float(w.detach()[1]):.2f} || " + " || ".join(parts), flush=True)
 
     model.__dict__['_cvmem'] = dict(E=E, K=K, WF=WF, vis=vis)                 # kra108: this sleep's memory code, for the system answer path's gate
-    if int(getattr(cfg, 'inf_cverify_update', 0)):                              # kra109: facts that CHANGE - does memory follow the newer one?
+    ev8 = max(1, int(getattr(cfg, 'inf_cverify_extra_every', 1) or 1)); ex8 = (vis + 1) % ev8 == 0   # kra115: evidence readouts every N visits
+    if ex8 and int(getattr(cfg, 'inf_cverify_update', 0)):                              # kra109: facts that CHANGE - does memory follow the newer one?
         try: _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, int(getattr(cfg, 'inf_cverify_update', 0)))
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, UPDATES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if int(getattr(cfg, 'inf_cverify_vouch', 0)):                               # kra107: the trunk picks, memory vouches
         try: _cverify_vouch(vis, rows, SUP)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
-    if int(getattr(cfg, 'inf_cverify_trace', 0)):                               # kra104b: compact evidence traces for evicted sources
+    if ex8 and int(getattr(cfg, 'inf_cverify_trace', 0)):                               # kra104b: compact evidence traces for evicted sources
         try: _cverify_trace(cfg, vis, rows, stm, Hs, E, K, WF, MB, src_ok)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRACES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
-    if int(getattr(cfg, 'inf_cverify_chain', 0)):                               # kra105: two-step answers, each step verified
+    if ex8 and int(getattr(cfg, 'inf_cverify_chain', 0)):                               # kra105: two-step answers, each step verified
         try: _cverify_chain(model, cfg, vis, facts(ents), MB, E, K, WF, src_ok, byr, alla, rels, S_slot, seed)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
-    if int(getattr(cfg, 'inf_cverify_open', 0)):                                # kra104a: the trunk's OWN candidates instead of a list of 20
+    if ex8 and int(getattr(cfg, 'inf_cverify_open', 0)):                                # kra104a: the trunk's OWN candidates instead of a list of 20
         try: _cverify_open(model, cfg, vis, rows, E, K, WF)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
 

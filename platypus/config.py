@@ -616,6 +616,9 @@ class Config:
     inf_cverify_open_n=150          #         questions per group for the open-candidate readout
     inf_cverify_chain=0             #       12 Dec kra105: n > 0 = TWO-STEP answers, each step verified (n chains with both premises stored, n/2 with one removed, fresh)
     inf_ws_bs=64                    # 12 Dec kra106 SPEED: rows per forward pass in the state / candidate-scoring / generation helpers (512 on an 80 GB GPU; results unchanged)
+    inf_lean2=0                     #   12 Dec kra115 SPEED (readouts only): 1 = one name-memory readout per state (the configured value mode; no gate variant),
+                                    #     one complete-then-verify candidate count (the larger)
+    inf_cverify_extra_every=1       #   12 Dec kra115: the evidence readouts (updates, traces, two steps, own candidates) every N visits; trunk picks every visit
     inf_cverify_vouch=0             # 12 Dec kra107: 1 = THE TRUNK PICKS, MEMORY VOUCHES readout (the trunk's first answer, answered only where its statement is supported)
     inf_cverify_update=0            # 12 Dec kra109: n > 0 = FACTS THAT CHANGE readout (n taught facts get a newer rival sentence; trunk / support / recency rule)
     inf_distill_probe_rank=0        #   9 Dec kra95 (readout): with inf_distill_probe_n > 32, also the answer's rank among 10 candidates ([CONSOLIDATION, RANK])

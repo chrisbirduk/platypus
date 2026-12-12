@@ -579,3 +579,47 @@ def test_kra113_gate_null_cut(monkeypatch, capsys):
     assert 'unavailable' not in out and 'NULL chains' in out, out
     ln = [l for l in out.split('\n') if 'MEMORY GATE, CUTS | visit 3]' in l]
     assert ln and 'null 95%' in ln[0] and 'recorded 20%' in ln[0] and 'NEVER-READ PROBABLY' in ln[0], out
+
+
+def test_kra115_repeat_passes(capsys):
+    """kra115: the function times count trunk passes that repeat the same input, slot and weights (a cache's upper bound)"""
+    import torch
+    import platypus.profiling as P, platypus.inference.closed_form as CF
+    class Tiny(torch.nn.Module):
+        def __init__(s): super().__init__(); s.w = torch.nn.Parameter(torch.zeros(1)); s.v = torch.nn.Parameter(torch.zeros(1))
+        def forward(s, X, sl): return torch.zeros(X.shape[0], X.shape[1], 4) + s.w
+    old = (P._FT['on'], P._FT['t'], P._FT['wc'], P._FT['wr'], CF._WSREP['on'])
+    P._FT['on'] = True; P._FT['t'] = {}; P._FT['wc'] = {}; P._FT['wr'] = [0, 0, 0.0]; CF._WSREP['on'] = True; CF._WSREP['seen'] = set()
+    try:
+        m = Tiny(); run = P._timed(CF._ws_run, '_ws_run'); X = torch.ones(1, 6, dtype=torch.long)
+        run(m, X, 0); run(m, X, 0); run(m, X, 1); run(m, X + 1, 0)            # one repeat
+        with torch.no_grad(): m.w.add_(1.0)                                    # an optimiser step changes the weights: not a repeat
+        run(m, X, 0); run(m, X, 0, grad_=True)                                 # grad passes are never counted
+        P._ft_report('t')
+        ln = [l for l in capsys.readouterr().out.split('\n') if 'TRUNK PASSES BY CALLER' in l][0]
+        assert 'REPEAT PASSES' in ln and '1 of 6 calls' in ln, ln   # grad passes count as calls, never as repeats
+    finally:
+        P._FT['on'], P._FT['t'], P._FT['wc'], P._FT['wr'], CF._WSREP['on'] = old; CF._WSREP['seen'] = set()
+
+
+def test_kra115_lean_cverify(monkeypatch, capsys):
+    """kra115: inf_lean2 reports one candidate count; evidence readouts only on visits divisible by inf_cverify_extra_every"""
+    import torch, zlib
+    import platypus.inference.latmem as LM
+    from platypus.config import Config
+    def fake_states(model, bs, sl):
+        return torch.stack([torch.randn(32, generator=torch.Generator().manual_seed(zlib.crc32(bytes(b)) % 99991)) for b in bs])
+    monkeypatch.setattr(LM, '_ws_states', fake_states)
+    monkeypatch.setattr(D, '_dw_lp_batch', lambda model, pcs, sl: [(float(-len(c)) + (0.5 if b'Tob1' in c else 0.0), False) for p, c in pcs])
+    mk = lambda i: dict(key=('fact', f'Nam{i}', 'knows', f'Tob{i % 50}'), A=f'Nam{i}', r='knows', ans=f'Tob{i % 50}', d=1)
+    ents = [mk(i) for i in range(300)]
+    S_ = {'it': [{'k': 'real', 's': f"Nam{i} knows Tob{i % 50} from the old mill road".encode(), 'd': 1} for i in range(300)]
+               + [{'k': 'real', 's': f"Filler sentence number {i} about the weather today".encode(), 'd': 1} for i in range(400)]}
+    for vis, want in ((1, True), (2, False)):
+        c = Config(); c.inf_cverify = 10; c.inf_cverify_top2 = 3; c.inf_cverify_steps = 30; c.seed = 0; c.inf_cverify_white = 1
+        c.inf_cverify_update = 60; c.inf_cverify_vouch = 1; c.inf_lean2 = 1; c.inf_cverify_extra_every = 2
+        LM.cverify_readout(type('M', (), {})(), c, S_, lambda d: 0, ents[:120], ents[200:280], ents, vis)
+        out = capsys.readouterr().out
+        tops = {l.split('kra102 (readout) the trunk')[1][:12] for l in out.split('\n') if 'kra102 (readout) the trunk' in l}
+        assert len(tops) == 1, tops                                            # one candidate count (the larger) only
+        assert ('UPDATES | visit' in out) == want and 'TRUNK PICKS' in out and 'unavailable' not in out, (vis, out)

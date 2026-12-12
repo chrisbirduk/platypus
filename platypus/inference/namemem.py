@@ -352,7 +352,7 @@ def nm_sleep(model, cfg, S_, S_slot):
     try:
         _NM['gpu'] = []; _nm_gpu('start')
         if _NM['ready']:                                                       # STALE: last sleep's memory after this visit's training = what the
-            for md9 in (('logit',) if _NM['M'].get('V') is None else ('hidden', 'logit')):   #   model's own store-on evaluations used (drift test, 10 Nov)
+            for md9 in (('logit',) if _NM['M'].get('V') is None else (((str(getattr(cfg, 'inf_nm_value', 'hidden')),) if int(getattr(cfg, 'inf_lean2', 0)) else ('hidden', 'logit')))):   #   model's own store-on evaluations used (drift test, 10 Nov); kra115 lean: the configured mode only
                 try: nm_readout(model, cfg, S_, S_slot, f"visit {int(model.__dict__.get('_visit', 0)) + 1} | STALE (built last sleep, before this rebuild) | value {md9}", mode=md9)
                 except Exception as e9: print(f"  [NAME MEMORY READOUT] stale unavailable ({type(e9).__name__}: {e9})"[:200], flush=True)
             _NM['force'] = False
@@ -413,11 +413,12 @@ def nm_sleep(model, cfg, S_, S_slot):
     _NM['mode'] = str(getattr(cfg, 'inf_nm_value', 'hidden')); vt9 = f"visit {int(model.__dict__.get('_visit', 0)) + 1}"
     try:
         _nm_gpu('gate')
-        for md9 in (('logit',) if (_NM.get('M') or {}).get('V') is None else ('hidden', 'logit')): nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH (just rebuilt) | value {md9}", mode=md9)
+        for md9 in (('logit',) if (_NM.get('M') or {}).get('V') is None else ((str(getattr(cfg, 'inf_nm_value', 'hidden')),) if int(getattr(cfg, 'inf_lean2', 0)) else ('hidden', 'logit'))): nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH (just rebuilt) | value {md9}", mode=md9)
         _nm_gpu('fresh readouts')
-        _NM['own_name'] = True                                                 # READOUT: the gate variant 'the CHOSEN fact's own name must match' (not active in the model)
-        try: nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH | GATE VARIANT: the chosen fact's own name must match (readout only)", mode=_NM['mode'])
-        finally: _NM['own_name'] = False
+        if not int(getattr(cfg, 'inf_lean2', 0)):                              # kra115 lean: the gate variant readout skipped
+            _NM['own_name'] = True                                             # READOUT: the gate variant 'the CHOSEN fact's own name must match' (not active in the model)
+            try: nm_readout(model, cfg, S_, S_slot, f"{vt9} | FRESH | GATE VARIANT: the chosen fact's own name must match (readout only)", mode=_NM['mode'])
+            finally: _NM['own_name'] = False
     except Exception as e:
         _fail('inference.namemem:readout'); print(f"  [NAME MEMORY READOUT] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     vv9 = int(model.__dict__.get('_visit', 0)) + 1
