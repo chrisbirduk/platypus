@@ -328,7 +328,7 @@
  "_inf_kmc_rulej_cmpobj": "kra44 READOUT: route J refitted with the non-contrastive objective (cos) on the same targets; the run keeps InfoNCE",
  "inf_kmc_rulej_ens": 0,
  "_inf_kmc_rulej_ens": "kra44 READOUT: ENSEMBLE CONTRADICTION over 4 seeds of route J (false vs unknown claims)",
- "inf_kmc_rulej_search": 0,
+ "inf_kmc_rulej_search": 2,
  "_inf_kmc_rulej_search": "kra45: program search falls back to the planted composites of the domains read",
  "inf_rule_steps": 1,
  "_inf_rule_steps": "kra45 READOUT: rule-world STEP BY STEP (learned rule plans, trunk answers each hop, gate)",
@@ -552,5 +552,6 @@
  "inf_cverify_vouch": 1,
  "inf_cverify_update": 100,
  "inf_belief_gate": 1,
- "_kra108": "kra106 + the MEMORY GATE on the system answer path: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; B the latent bridge) are supported by this sleep's whitened contrastive memory of what was read; label-free cut = 5% of the support on the store's ON RECORD chains. Answer path only; the model and training are unchanged from kra106."
+ "_kra108": "kra106 + the MEMORY GATE on the system answer path: a PROBABLY answer is kept only when both premises of its chain (A r1 B, B r2 C; B the latent bridge) are supported by this sleep's whitened contrastive memory of what was read; label-free cut = 5% of the support on the store's ON RECORD chains. Answer path only; the model and training are unchanged from kra106.",
+ "_kra108_search": "kra106 GPU visit 3: lean set turned off inf_kmc_rulej_search, but kra69 ADOPTS the rules it finds (inf_kmc_rulej_adopt) for inference writes and step-by-step answers - kra106 learned no rules and wrote 0 inferences (kra103: 55). Restored to 2 (kra103's value)."
 }
