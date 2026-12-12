@@ -2235,6 +2235,17 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
         pl = run([x for x in W['planted'] if x[2] in ('grand', 'skip')])                     #   back as its control), so they are excluded: NEVER WRITTEN = clean
         hp = [x for x in W['held'] if x[3] in pure and x[3] not in wr9]; hn = [x for x in W['held'] if x[3] not in pure and x[3] not in wr9]
         rp, rn = run(hp), run(hn)
+        MV9 = W.get('moves') or {}; SSW9 = model.__dict__.get('_ss_written') or {}   # 12 Dec kra119 FROM THE WEIGHTS: the composites the SYSTEM WROTE (route J and step
+        hw = [x for x in W['held'] if x[3] not in MV9 and (x[3] in wr9 or (rw[x[2]], x[3]) in SSW9)]   #   writes, taught in chain form) - do they take hold in the
+        rw9 = run(hw) if int(getattr(cfg, 'inf_weights_readout', 0)) else []   #   weights? - and the leaves whose parent MOVED (read later): which parent and root
+        mvr = []                                                               #   does the trunk give now, store and memory off?
+        if int(getattr(cfg, 'inf_weights_readout', 0)):
+            for A, mv in list(MV9.items())[:80]:
+                if seen and int(mv['d2']) not in seen: continue
+                sl9 = int(S_slot(mv['d2'])); g1 = _dw_greedy(model, f"{A} {rw[mv['r1']]} ".encode('latin-1', 'replace'), sl9, 30).split('.')[0].strip()
+                r2k = 'grand' if mv['kind'] == 'parent' else 'skip'; g2 = _dw_greedy(model, f"{A} {rw[r2k]} ".encode('latin-1', 'replace'), sl9, 40)
+                pt = [x.strip(' .') for x in g2.split('.')[0].split('>')]; c9 = pt[-1] if pt else ''
+                mvr.append((g1 == mv['new'], g1 == mv['old'], c9 == mv['C_new'], c9 == mv['C_old']))
     finally: model.train(was)
     f = lambda L: (f"{len(L)}: chain format {np.mean([x[0] for x in L]):.2f}, bridge right {np.mean([x[1] for x in L]):.2f}, C right {np.mean([x[2] for x in L]):.2f} "
                    f"(C first, direct {np.mean([x[3] for x in L]):.2f}; subject copied {np.mean([x[4] for x in L]):.2f}, another subject written with ITS true bridge "
@@ -2244,6 +2255,11 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
     print(f"  [RULE WORLD, THE TRUNK'S OWN CHAIN | visit {vis + 1}] greedy answer to 'A <composite relation> ' (store and memory off), parsed 'B > C': PLANTED (taught by reading) "
           f"{f(pl)} || HELD BACK, NEVER PLANTED, NEVER WRITTEN BY ROUTE J {f(rn)} || PURE FAMILIES, NEVER WRITTEN {f(rp)}", flush=True)
     if rp: print("      PURE FAMILIES, e.g. " + " | ".join(x[6] for x in rp[:4]), flush=True)
+    if int(getattr(cfg, 'inf_weights_readout', 0)):
+        m9 = lambda v: f"{np.mean(v):.2f}" if v else 'n/a'
+        print(f"  [FROM THE WEIGHTS | visit {vis + 1}] kra119 (readout, store and memory off) COMPOSITES THE SYSTEM WROTE (taught in chain form): {f(rw9)} || "
+              f"FACTS THAT MOVED (the new parent read in a later domain; the old fact never withdrawn) n {len(mvr)}: one hop - NEW parent {m9([x[0] for x in mvr])}, OLD "
+              f"{m9([x[1] for x in mvr])} | composite - NEW root {m9([x[2] for x in mvr])}, OLD root {m9([x[3] for x in mvr])}", flush=True)
     if int(getattr(cfg, 'inf_edit_consol', 0)):                               # 29 Nov kra65 READOUT: EDIT CONSOLIDATION - the TRUNK ALONE (store and memory off) on the
         try:                                                                   #   composite of each TRUE edit (old fact read first, the new one since), greedy 'A <composite
             import zlib                                                        #   relation> ' parsed 'B > C': NEW vs STALE, by whether the override's NEW conclusion is
@@ -2741,8 +2757,24 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"('A is managed by'): taught, relation HAS merged phrasings {fr9(ra9[0])}, has none {fr9(ra9[1])} || never taught: has {fr9(ra9[2])}, none {fr9(ra9[3])}", flush=True)
             except Exception as e9:
                 _fail('inference.distill:multiphrase'); print(f"  [DISTILLATION, MULTI-PHRASING] readout unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+        SUP9, MCT9, nsk9, nmc9 = set(), {}, 0, 0                               # 12 Dec kra119 FACTS THAT CHANGE, TAUGHT AS CORRECTIONS (MODEL CHANGE): from the READER'S
+        if int(getattr(cfg, 'inf_distill_no_superseded', 0)) or int(getattr(cfg, 'inf_distill_mct', 0)):   #   own records in reading order, a fact 'A r B' is SUPERSEDED
+            ord9 = {}                                                          #   when 'A r B2' was recorded after it: it is no longer taught (GPU kra108-117:
+            for i9, e9 in enumerate(model.__dict__.get('_rec_fs') or []):     #   the trunk gave the OLD answer for every updated fact); the newer fact is taught
+                ord9.setdefault((str(e9.get('A')), str(e9.get('r', '')).strip()), {})[str(e9.get('ans'))] = i9   #   with the trunk's OWN recall of 'A r ' in front of
+            for (A9, r9), d9 in ord9.items():                                  #   it (memory-conditioned training, Wang et al. 2504.12523: the update learned as a
+                if len(d9) < 2: continue                                       #   correction of what the model says now; no loss on the recall - it is prompt)
+                nw9 = max(d9, key=d9.get)
+                for b9 in d9:
+                    if b9 != nw9: SUP9.add((A9, r9, b9))
+                MCT9[(A9, r9, nw9)] = True
         for e in ents:
             k_ = repr(e['key']); sl = int(S_slot(e['d']))
+            if e['key'][0] == 'fact' and (str(e['A']), str(e['r']).strip(), str(e['ans'])) in SUP9 and int(getattr(cfg, 'inf_distill_no_superseded', 0)): nsk9 += 1; continue
+            mc9 = b''
+            if e['key'][0] == 'fact' and int(getattr(cfg, 'inf_distill_mct', 0)) and (str(e['A']), str(e['r']).strip(), str(e['ans'])) in MCT9:
+                g9 = _dw_greedy(model, f"{e['A']} {e['r']} ".encode('latin-1', 'replace'), sl, 30).split('.')[0].strip()
+                if g9 and g9 != e['ans']: mc9 = f"{e['A']} {e['r']} {g9}. ".encode('latin-1', 'replace'); nmc9 += 1
             own9 = f"{e['A']} {e['r']} {e['ans']}.".encode('latin-1', 'replace')   #   (never the row's own fact as its descriptor)
             d1 = [d for d in brd.get(e['ans'], []) if d != own9] if e['key'][0] == 'fact' else None
             d2 = [d for d in brd.get(e['A'], []) if d != own9] if e['key'][0] == 'fact' else None
@@ -2754,12 +2786,18 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                     rm9 = L09 - 1 - len(pb) - len(ab) - 1                          #   trimmed from the left to keep the answer in the window
                     if rm9 >= 8: pb = d2[j9 % len(d2)][-rm9:] + b' ' + pb
                 if d1: ab = ab + b' ' + d1[j9 % len(d1)]                     #   the bridge as ANSWER - the same descriptor pool after it (trained bytes)
+                if mc9:                                                        # kra119 MCT: the trunk's own (stale) recall before the question, trimmed to the window
+                    rm8 = L09 - 1 - len(pb) - len(ab) - 1
+                    if rm8 >= 8: pb = mc9[-rm8:] + pb
                 if sk and known.get(k_):
                     X, _ = _ws_batch(model, [pb + ab])
                     with torch.no_grad(): lg = _ws_run(model, X, sl)[0]
                     p0 = len(pb) - 1; n_ = min(len(ab), lg.shape[0] - p0)
                     if n_ > 0: tl = F.log_softmax(lg[p0:p0 + n_].float(), -1).half(); nt += 1
                 rows.append((pb, ab, sl, k_, tl, ctx_.get(k_)))
+        if SUP9 or MCT9:
+            print(f"  [DISTILLATION, FACTS THAT CHANGE | visit {vis + 1}] kra119 MODEL CHANGE: {len(SUP9)} recorded facts superseded by a newer record ({nsk9} not taught this "
+                  f"sleep) | {len(MCT9)} newer facts, {nmc9} taught after the trunk's own stale recall (memory-conditioned)", flush=True)
         if sp or sk:
             nk = sum(known.values())
             print(f"  [DISTILLATION, INTERLEAVED | visit {vis + 1}] TAUGHT-WORDING CHECK: the trunk answers {nk} of {len(known)} taught {'facts and conclusions' if (sk or spc) else 'facts (conclusions always rehearsed)'} in a taught wording"

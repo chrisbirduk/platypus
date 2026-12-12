@@ -616,6 +616,9 @@ class Config:
     inf_cverify_open_n=150          #         questions per group for the open-candidate readout
     inf_cverify_chain=0             #       12 Dec kra105: n > 0 = TWO-STEP answers, each step verified (n chains with both premises stored, n/2 with one removed, fresh)
     inf_ws_bs=64                    # 12 Dec kra106 SPEED: rows per forward pass in the state / candidate-scoring / generation helpers (512 on an 80 GB GPU; results unchanged)
+    inf_distill_no_superseded=0     #   12 Dec kra119 MODEL CHANGE: a recorded fact superseded by a newer record (same subject and relation, reading order) is no longer taught
+    inf_distill_mct=0               #   12 Dec kra119 MODEL CHANGE: the newer fact taught with the trunk's own stale recall in front (memory-conditioned training)
+    inf_weights_readout=0           #   12 Dec kra119: readout - FROM THE WEIGHTS (store and memory off): the composites the system wrote, and facts that moved (new vs old)
     inf_rule_steps_write_verify=0   #   12 Dec kra119 MODEL CHANGE: a new step write needs both premises supported by this sleep's memory code and not superseded
     inf_rule_steps_retract_contra=0 #   12 Dec kra117 MODEL CHANGE: an earlier step-by-step write is retracted only when its re-derivation gives a DIFFERENT gated answer (not when it abstains)
     inf_cverify_mdl=0               #   12 Dec kra117: readout - the store's DESCRIPTION LENGTH given the trunk and the memory check with redundant (predicted) sentences pruned
