@@ -918,3 +918,28 @@ def test_kra122_chain_form_byte_reading(monkeypatch):
     monkeypatch.setattr(BN, 'by_entities', ents)
     assert BN.by_chainread(b'Lido is a grandchild of Mavo > Rufa.') == b'Lido is a grandchild of Rufa.'
     assert BN.by_chainread(b'Lido is a child of Mavo.') == b'Lido is a child of Mavo.'
+
+
+def test_kra125_reading_curriculum_open_book_rows():
+    """kra125 (inf_distill_read): wake question rows become OPEN-BOOK - the fact's own stored source sentence and another fact's before the
+    question; the answer loss is recorded per kind; off by default"""
+    import numpy as np, torch, random
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference.distill import distill_wake_loss
+    assert float(Config().inf_distill_read) == 0.0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_distill_wake_rows = 4
+    torch.manual_seed(0); m = Model(c); m.train()
+    rs = random.Random(0); syl = ['ka', 'mi', 'to', 'ra', 'ves', 'lo', 'du', 'sen']
+    nm = lambda: ''.join(rs.choice(syl) for _ in range(3)).capitalize()
+    pool = []
+    for i in range(12):
+        A, C = nm(), nm()
+        pool.append((f"In short, {A} lives near ".encode(), f"{C}.".encode(), 0, ('fact', A, i), None, f"{A} resides close to {C}. ".encode()))
+    m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
+    c.inf_distill_read = 1.0
+    l = distill_wake_loss(m, c)
+    assert torch.is_tensor(l) and torch.isfinite(l) and float(l) > 0
+    D = m.__dict__['_dtw']; assert len(D['rd']['open']) == 4 and not D['rd']['closed'], D['rd']
+    c.inf_distill_read = 0.0; D['rd'] = dict(open=[], closed=[])
+    l0 = distill_wake_loss(m, c); assert torch.is_tensor(l0) and not D['rd']['open']

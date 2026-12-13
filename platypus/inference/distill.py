@@ -2671,7 +2671,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         from platypus.inference.closed_form import _ws_batch, _ws_run
         ctx_ = {}                                                              # 11 Nov PROMPT DISTILLATION: each fact's / conclusion's stored source sentence(s)
         pdp = int(getattr(cfg, 'inf_distill_pd_probe', 0))
-        if int(getattr(cfg, 'inf_distill_wake_pd', 0)) or pdp:
+        if int(getattr(cfg, 'inf_distill_wake_pd', 0)) or pdp or float(getattr(cfg, 'inf_distill_read', 0.0)) > 0:   # (also for the reading curriculum)
             it9 = S_.get('it', [])
             for e in ents + (held if pdp else []):
                 ss = []
@@ -2688,6 +2688,13 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"answer bytes the TEACHER gets right {H9['t'] / max(1, H9['b']):.2f}, the STUDENT {H9['s'] / max(1, H9['b']):.2f} (of {H9['b']}); rows without a source sentence {H9['nos']} (hard targets)", flush=True)
             if int(getattr(cfg, 'inf_distill_wake_pd', 0)):
                 print(f"  [DISTILLATION, PROMPT DISTILLATION | visit {vis + 1}] {len(ctx_)} of {len(ents)} taught facts and conclusions have a stored source sentence for the teacher", flush=True)
+            if float(getattr(cfg, 'inf_distill_read', 0.0)) > 0:                 # 13 Dec kra125 READING CURRICULUM (the model's own reading environment)
+                RD9 = (D or {}).get('rd') or {}; m9 = lambda x: float(np.mean(x)) if x else float('nan')
+                ob9, cb9 = RD9.get('open', []), RD9.get('closed', [])
+                print(f"  [DISTILLATION, READING CURRICULUM | visit {vis + 1}] (inf_distill_read {float(cfg.inf_distill_read):g}) OPEN-BOOK rows: the fact's own stored source "
+                      f"sentence and another fact's, in random order, then the question in a different wording; {len(ctx_)} of {len(ents)} taught facts have a source || "
+                      f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
+                      f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)", flush=True)
         brd = {}
         if int(getattr(cfg, 'inf_distill_bridge', 0)):
             try: brd = _dw_bridge(cfg, S_, ents, held, vis)
@@ -3019,7 +3026,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                 mq_trunk_readout(model, cfg, vis, S_slot, set(int(k) for k in (model.__dict__.get('_t2s') or {}).keys()))
             except Exception as e9:
                 _fail('inference.distill:mquake'); print(f"  [MQuAKE PORT] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
-        model.__dict__['_dtw'] = dict(rch=rch9, rchl=[], rcha=[], rwal=rwal9, rwa=[], vis9=vis, rret=rret9, rretl=[], rtir=rtir9, rtil=[], rtx=rtx9, rtxw=rtw9, rtxv=rtxv9, rtxl=[], rtxa=[], para=pararows9, al_pa=[], riv=riv9, rpw=rw9, lf=lfrows9, al_lf=[], lfp=lfp9, pcp=pcp9, rpl=rpl9, rl=[], decl=decl9, al=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0), bysl=bysl, w=w, iv=iv, rs=np.random.RandomState(int(cfg.seed) + 9494 + vis), n=0, losses=[], akl=[], probe=probe, hprobe=hprobe,
+        model.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), rch=rch9, rchl=[], rcha=[], rwal=rwal9, rwa=[], vis9=vis, rret=rret9, rretl=[], rtir=rtir9, rtil=[], rtx=rtx9, rtxw=rtw9, rtxv=rtxv9, rtxl=[], rtxa=[], para=pararows9, al_pa=[], riv=riv9, rpw=rw9, lf=lfrows9, al_lf=[], lfp=lfp9, pcp=pcp9, rpl=rpl9, rl=[], decl=decl9, al=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0), bysl=bysl, w=w, iv=iv, rs=np.random.RandomState(int(cfg.seed) + 9494 + vis), n=0, losses=[], akl=[], probe=probe, hprobe=hprobe,
                                       anc=anc, cache=cache, hpool=hpool, st=dict(proj=0, conf=0, cut=[]))
     finally: _NM['force'] = was
 
@@ -3073,6 +3080,23 @@ def distill_wake_loss(model, cfg):
         pw = (D.get('w') or {}).get(sl)
         items = [pool[int(i)] for i in rs.choice(len(pool), min(k, len(pool)), replace=False, p=pw)]
         aw = float(getattr(cfg, 'inf_distill_align', 0.0)) if D.get('decl') else 0.0
+        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set()
+        if rdp > 0 and not int(getattr(cfg, 'inf_distill_wake_pd', 0)):        # 13 Dec kra125 READING CURRICULUM: a row becomes OPEN-BOOK - its own stored source
+            from platypus.inference.jepa import cfg_seq_                       #   sentence and another fact's (random order) before the question, whose wording
+            L0r = int(cfg_seq_(model)); srcs = [it[5] for it in pool if len(it) > 5 and it[5]]   #   differs from the source: the answer is READ from context
+            new = []
+            for r9, it in enumerate(items):
+                if len(it) > 5 and it[5] and rs.rand() < rdp and not str(it[3]).startswith('refuse|'):
+                    oth = srcs[rs.randint(len(srcs))] if len(srcs) > 1 else b''
+                    if oth == it[5] and len(srcs) > 1: oth = srcs[rs.randint(len(srcs))]
+                    room = L0r - len(it[0]) - len(it[1]) - 2
+                    if room >= 16:
+                        h = max(8, room // 2) if oth and oth != it[5] else room
+                        own = bytes(it[5])[-h:]; ot = bytes(oth)[-h:] if oth and oth != it[5] else b''
+                        cx = (own + ot) if rs.rand() < 0.5 else (ot + own)
+                        new.append((cx[-room:] + it[0],) + tuple(it[1:5]) + (None,)); obk.add(r9); continue
+                new.append(it)
+            items = new
         X, M = _ws_batch(model, [it[0] + it[1] for it in items])
         if aw > 0: lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
         else: lg = _ws_run(model, X, sl, grad_=True); Hq = None
@@ -3111,6 +3135,7 @@ def distill_wake_loss(model, cfg):
             else:
                 c_ = F.cross_entropy(z, X[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); tot = tot + c_; ce.append(float(c_.detach()) / n_)
                 if str(it[3]).startswith('refuse|'): D.setdefault('refl', []).append(float(c_.detach()) / n_)
+                elif rdp > 0: D.setdefault('rd', dict(open=[], closed=[]))['open' if r9 in obk else 'closed'].append(float(c_.detach()) / n_)
             cnt += n_
         if not cnt: return 0.0
         loss = tot / cnt; D['n'] += 1; D['losses'].append(float(np.mean(ce)) if ce else float(loss.detach()))
