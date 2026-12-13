@@ -829,7 +829,8 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
             import re as _re
             for mm in _re.finditer(rb"[A-Z][a-z]+(?: [A-Z][a-z]+)*", bytes(b_)): yield BN._BMatch((mm.group(0),), ((mm.start(), mm.end()),))
     monkeypatch.setattr(BN, 'ByName', FakeName); monkeypatch.setitem(BN._BY, 'on', True); monkeypatch.setitem(BN._BY, 'C', {'x': 1})
-    c.inf_rt_eval_hops = 2
+    c.inf_rt_eval_hops = 2; c.inf_rt_eval_read = 1
+    monkeypatch.setattr(RT, '_lp_many', lambda model, pairs, sl: [(0.5 if bytes(cn)[:-1] in bytes(p) and b'record' in bytes(p)[:-60] else 0.0) - 0.01 * len(cn) for p, cn in pairs])
     m = type('M', (), {})(); m.__dict__['_t2s'] = {0: 0, 1: 1}
     m.__dict__['_cvmem'] = dict(E=lambda H: F.normalize(H, dim=-1), WF=lambda H: H, K=None, vis=2)
     RT.rt_eval_readout(m, c, S_, lambda d: int(d), 2)
@@ -848,6 +849,14 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     assert 'search: name reader True' in th and 'error' not in th.split('search:')[1].split('||')[0], th
     print(th)
     assert PL and max(PL) <= c.seq_len - 40 + 2, max(PL)                     # every prompt fits the trunk's window with room for the answer
+    rd = [l for l in out.split('\n') if 'READING IN OTHER FORMS | visit 3] kra123' in l]
+    assert rd and 'COPY' in rd[0] and 'RECOGNITION' in rd[0] and 'WITH the sentence' in rd[0], out[-3000:]
+    print(rd[0])
+    S2 = dict(S_, it=[{'k': 'real', 's': f"{q['A']} {q['r']} {q['golds'][0]} and also Decoy Town.".encode('latin-1', 'replace'), 'd': q['d']} for q in st] + S_['it'][20:])
+    RT.rt_eval_readout(m, c, S2, lambda d: int(d), 2)
+    o2 = capsys.readouterr().out; r2 = [l for l in o2.split('\n') if 'READING IN OTHER FORMS | visit 3] kra123' in l]
+    assert r2 and 'unavailable' not in r2[-1] and 'WITH the sentence nan' not in r2[-1], r2   # recognition scored with 2+ names per sentence
+    print(r2[-1])
 
 
 def test_kra121_two_step_questions():

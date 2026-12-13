@@ -147,6 +147,20 @@ def _rt_written():
     return out
 
 
+def _lp_many(model, pairs, sl):
+    """13 Dec kra123: the trunk's mean byte log-probability of each continuation c after its prompt p (teacher-forced)"""
+    import torch.nn.functional as F
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    out = []
+    for i in range(0, len(pairs), 128):
+        ch = pairs[i:i + 128]; X, _ = _ws_batch(model, [bytes(p) + bytes(c) for p, c in ch])
+        with torch.no_grad(): lsm = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+        for j, (p, c) in enumerate(ch):
+            n0 = len(p); n1 = min(len(p) + len(c), X.shape[1])
+            out.append(float(lsm[j, n0 - 1:n1 - 1].gather(1, X[j, n0:n1][:, None]).mean()) if n1 > n0 else -99.0)
+    return out
+
+
 def rt_eval_readout(model, cfg, S_, S_slot, vis):
     """called after the complete-then-verify readout has built this sleep's memory code (model._cvmem)"""
     from platypus.inference.probes import _bench
@@ -336,6 +350,50 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
                          f"{rc:.2f}" + (f", by the name index {rn:.2f}" if NIX else '') + f" | the trunk READS the answer when GIVEN that sentence {rd:.2f}")
         print(f"  [REAL-TEXT SYSTEM EVALUATION, RETRIEVAL vs READING | visit {vis + 1}] kra122 diagnostic: where the real-text answer is lost || " + " || ".join(parts), flush=True)
     except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION, RETRIEVAL vs READING | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if int(getattr(cfg, 'inf_rt_eval_read', 0)):                               # kra123 CAN THE TRUNK READ IN ANOTHER FORM? (diagnostic; gold only scores)
+        try:                                                                   #   kra122 GPU: given the source sentence it WRITES the answer 0.00
+            from platypus.inference.rteval import _lp_many as LPM
+            nrm_ = lambda x: _nrm(x.decode('latin-1', 'replace') if isinstance(x, (bytes, bytearray)) else x)
+            ix = [qi for qi, r in enumerate(rows) if r['grp'] == 'STATED']; it = []
+            for qi in ix:
+                A = rows[qi]['A']; Ab = _enc(A)
+                for j in occ(Ab, 400):
+                    S = bytes(MB[j]); g = next((x for x in rows[qi]['golds'] if len(x) >= 2 and _enc(x) in S), None)
+                    if g: it.append((qi, S, g)); break
+            cp, cpj = [], collections.defaultdict(list)                       # COPY: the sentence, then the same sentence cut just before the answer
+            for k, (qi, S, g) in enumerate(it):
+                c0 = S.find(_enc(g)); pre = S[max(0, c0 - 60):c0]
+                if len(pre) < 4: continue
+                cpj[rows[qi]['sl']].append((k, win(S, _enc(rows[qi]['A']), pre + b'  ') + b' ' + pre))
+            for sl, L in cpj.items():
+                outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
+                cp += [rt_right(o.strip().split(',')[0].rstrip('.').strip(), [it[k][2]]) or _nrm(o).startswith(_nrm(it[k][2])) for (k, _), o in zip(L, outs)]
+            REC = dict(ctx=[], noctx=[], pmi=[], rand=[], near=[]); ceil = []; ncand = []; jobs = collections.defaultdict(list); meta = []
+            for k, (qi, S, g) in enumerate(it):                               # RECOGNITION: every byte name in the sentence scored as the answer
+                A = rows[qi]['A']; Ab = _enc(A); pq = _enc(f"It is on record that {A} {rows[qi]['r']} ")
+                cs = []
+                for m_ in (BYN.finditer(S) if BYN is not None else []):
+                    t = bytes(m_.group(0)).strip(b' ,.;:()"\'')
+                    if len(t) >= 3 and Ab not in t and t not in Ab and nrm_(t) not in [nrm_(x) for x, _ in cs]: cs.append((t, m_.start()))
+                ok = [rt_right(t.decode('latin-1', 'replace'), [g]) for t, _ in cs]; ceil.append(any(ok))
+                if len(cs) < 2 or not any(ok): continue
+                ncand.append(len(cs)); ctx = win(S, Ab, pq) + b' ' + pq
+                meta.append((k, cs, ok, S.find(Ab)))
+                for t, _ in cs: jobs[rows[qi]['sl']] += [(len(meta) - 1, 0, ctx, t + b'.'), (len(meta) - 1, 1, pq, t + b'.')]
+            SC = collections.defaultdict(lambda: [[], []])
+            for sl, L in jobs.items():
+                v = LPM(model, [(p, c) for *_, p, c in L], sl)
+                for (mi, w, *_), x in zip(L, v): SC[mi][w].append(x)
+            for mi, (k, cs, ok, ia) in enumerate(meta):
+                a1, a0 = np.array(SC[mi][0]), np.array(SC[mi][1])
+                REC['ctx'].append(ok[int(a1.argmax())]); REC['noctx'].append(ok[int(a0.argmax())]); REC['pmi'].append(ok[int((a1 - a0).argmax())])
+                REC['rand'].append(float(np.mean(ok))); REC['near'].append(ok[int(np.argmin([abs(st - ia) for _, st in cs]))])
+            print(f"  [REAL-TEXT SYSTEM EVALUATION, READING IN OTHER FORMS | visit {vis + 1}] kra123 diagnostic (STATED questions with the source sentence in the store, n {len(it)}; "
+                  f"gold only scores) || COPY (the sentence, then the same sentence cut just before the answer: does the trunk continue it?) {mean(cp):.2f} (n {len(cp)}) || "
+                  f"RECOGNITION (every byte name of the sentence scored as the answer by the trunk's log-probability; the answer is among them {mean(ceil):.2f}; "
+                  f"n {len(meta)}, {mean(ncand):.1f} names each): WITH the sentence {mean(REC['ctx']):.2f} | WITHOUT it {mean(REC['noctx']):.2f} | with minus without (PMI) "
+                  f"{mean(REC['pmi']):.2f} || baselines: random name {mean(REC['rand']):.2f}, the name nearest the subject {mean(REC['near']):.2f}", flush=True)
+        except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION, READING IN OTHER FORMS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if HOP and NIX:                                                            # kra122: TWO HOPS IN CONTEXT answer on the trunk's own confidence (a conclusion is
         try:                                                                   #   stored nowhere, so memory support cannot vouch); cut = 95% of the FRESH questions'
             CHL = R['CHL']; bc = [max(CHL[qi].items(), key=lambda kv: kv[1]) if CHL[qi] else (None, -9.0) for qi in range(len(rows))]

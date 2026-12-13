@@ -660,6 +660,7 @@ class Config:
     inf_rtx_directed=0              #   12 Dec kra121: the real-text recall readouts ask the DIRECTED gold relations (the embed's own list is unordered: some questions were backwards)
     inf_rt_eval_nameidx=0           #   12 Dec kra122: the real-text system path also reads answers from up to N stored sentences that hold the subject's bytes (a name index, word-free)
     inf_rt_eval_hops=0              #   12 Dec kra122: RETRIEVAL-TIME RECURRENCE - with the name index, N sentences per bridge name; the trunk reads the answer with both sentences in context
+    inf_rt_eval_read=0              #   13 Dec kra123: READING IN OTHER FORMS readout - copy (sentence, then the same sentence cut before the answer) and recognition (each byte name of the source sentence scored as the answer, with / without the sentence)
     inf_cverify_cloze=0             #   12 Dec kra122: the memory code also trained on N label-free CLOZE pairs - a stored real sentence's prefix up to a byte-name unit -> the sentence
     inf_belief_gate_rec=0           #   12 Dec kra122: the memory gate keeps a PROBABLY chain only when both premises are in the reader's records (GPU kra121 / local: most wrong beliefs pass through an unread, false premise)
     inf_bytes_chainread=0           #   12 Dec kra122: the byte reader reads a chain-form statement 'A r B > C' as 'A r C' (GPU kra121: chain-form composites recorded as (A, r, B) merged 'is a grandchild of' into 'is a child of')
