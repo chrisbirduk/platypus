@@ -69,7 +69,8 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         w2_=_re_inf.sub(rb'[A-Za-z]*\x00+[A-Za-z]*',b'. ',w2_)                       # blanked (unverified) runs: hard sentence breaks, adjacent word fragments dropped
         pv_=None; ss_=_INF_SENT.split(w2_)
         if int(getattr(cfg,'inf_drop_cut',0)) and len(ss_)>1:                   # CUT FRAGMENTS: the window's first and last pieces are sentences cut by the window
-            ss_=ss_[1:] if not w2_[:1].isupper() else ss_                       #   ('Anrisul is a partner ' with its object cut off): never stored
+            ss_=ss_[1:] if (int(getattr(cfg,'inf_drop_cut',0))==2 or not w2_[:1].isupper()) else ss_   #   ('Anrisul is a partner ' with its object cut off): never stored;
+                                                                                #   13 Dec inf_drop_cut 2 = WORD-FREE: the first piece always goes (no capital check)
             if ss_ and not _re_inf.search(rb'[.!?]["\')]?\s*$',ss_[-1]): ss_=ss_[:-1]
         cd_=[]
         if _byt_:
