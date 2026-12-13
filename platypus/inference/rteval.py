@@ -182,6 +182,13 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             if pos <= 0: break
         return out
     NIX = int(getattr(cfg, 'inf_rt_eval_nameidx', 0) or 0); HOP = int(getattr(cfg, 'inf_rt_eval_hops', 0) or 0)
+    L0 = int(getattr(cfg, 'seq_len', 256) or 256)
+    def win(sb, key, pr, share=1):                                             # kra122: a stored sentence cut to fit the trunk's window with the question and
+        n = max(32, (L0 - len(pr) - 40) // share); sb = bytes(sb)              #   40 bytes for the answer, CENTRED on the subject's (or bridge's) bytes (label-free;
+        if len(sb) <= n: return sb                                             #   the tail cut lost the subject in long sentences and left 15 bytes for the answer)
+        i = sb.find(bytes(key)) if key else -1
+        if i < 0: return sb[-n:]
+        a = max(0, min(len(sb) - n, i - n // 3)); return sb[a:a + n]
     try:
         from platypus.inference.bytenames import ByName as _BYN, _BY as _BYS
         BYN = _BYN() if (_BYS.get('on') and _BYS.get('C') is not None) else None
@@ -206,7 +213,7 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
         jobs = collections.defaultdict(list)
         for qi, r in enumerate(rows):
             pr = _enc(f"It is on record that {r['A']} {r['r']} ")
-            for j in top[qi]: jobs[r['sl']].append((qi, bytes(MB[j])[-120:] + b' ' + pr))
+            for j in top[qi]: jobs[r['sl']].append((qi, win(MB[j], _enc(r['A']), pr) + b' ' + pr))
         CM = [[] for _ in rows]
         for sl, L in jobs.items():
             outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
@@ -218,7 +225,7 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             jobs2 = collections.defaultdict(list)
             for qi, r in enumerate(rows):
                 NI_[qi] = occ(_enc(r['A']), NIX); pr = _enc(f"It is on record that {r['A']} {r['r']} ")
-                for j in NI_[qi]: jobs2[r['sl']].append((qi, bytes(MB[j])[-120:] + b' ' + pr))
+                for j in NI_[qi]: jobs2[r['sl']].append((qi, win(MB[j], _enc(r['A']), pr) + b' ' + pr))
             for sl, L in jobs2.items():
                 outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]
                 for (qi, _), o in zip(L, outs):
@@ -240,7 +247,7 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
                         k2 = 0
                         for j2 in occ(bb, HOP + 8):                            # look past the sentence it came from and others that hold A
                             if j2 == j1 or bytes(Ab) in bytes(MB[j2]): continue
-                            jobs4[r['sl']].append((qi, s1[-110:] + b' ' + bytes(MB[j2])[-110:] + b' ' + pr)); nb += 1; k2 += 1; HD['s2'] += 1
+                            jobs4[r['sl']].append((qi, win(s1, Ab, pr, 2) + b' ' + win(MB[j2], bb, pr, 2) + b' ' + pr)); nb += 1; k2 += 1; HD['s2'] += 1   # both fit (220 + question bytes overflowed 256)
                             if k2 >= HOP: break
                         if nb >= 3 * HOP: break
                     if nb >= 3 * HOP: break
@@ -317,7 +324,8 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             rd = float('nan')
             if st_:
                 jobs3 = collections.defaultdict(list)
-                for qi in st_: jobs3[rows[qi]['sl']].append((qi, bytes(MB[src[qi][0]])[-160:] + b' ' + _enc(f"It is on record that {rows[qi]['A']} {rows[qi]['r']} ")))
+                for qi in st_:
+                    pq = _enc(f"It is on record that {rows[qi]['A']} {rows[qi]['r']} "); jobs3[rows[qi]['sl']].append((qi, win(MB[src[qi][0]], _enc(rows[qi]['A']), pq) + b' ' + pq))
                 okr = []
                 for sl, L in jobs3.items():
                     outs = [o for i in range(0, len(L), 256) for o in _greedy_batch(model, [p for _, p in L[i:i + 256]], sl, 30)]

@@ -812,9 +812,10 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     vec = lambda b: sum(wv(w) for w in bytes(b).replace(b'It is on record that ', b'').rstrip(b'.').split())   # bag of words: a question is near its statement
     monkeypatch.setattr(LM, '_states', lambda model, items: F.normalize(torch.stack([vec(b) for b, s in items]), dim=-1))
     monkeypatch.setattr(LM, '_open_cands_many', lambda model, items, m, vis=None: [['Nowhere'] for _ in items])
+    PL = []
     def greedy(model, prompts, sl, n=60, lp=False):
         if lp: return greedy(model, prompts, sl, n), [-0.5] * len(prompts)
-        out = []
+        out = []; PL.extend(len(bytes(p)) for p in prompts)
         for p in prompts:
             p = bytes(p); i = p.rfind(b' It is on record that ')
             if i < 0: out.append('Nowhere.'); continue
@@ -846,6 +847,7 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     th = [l for l in out.split('\n') if 'TWO HOPS IN CONTEXT | visit 3] kra122' in l][0]
     assert 'search: name reader True' in th and 'error' not in th.split('search:')[1].split('||')[0], th
     print(th)
+    assert PL and max(PL) <= c.seq_len - 40 + 2, max(PL)                     # every prompt fits the trunk's window with room for the answer
 
 
 def test_kra121_two_step_questions():
