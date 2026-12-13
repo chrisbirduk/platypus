@@ -234,9 +234,11 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
                     try: bs = [m.group(0) for m in BYN.finditer(s1) if Ab not in m.group(0) and m.group(0) not in Ab and len(m.group(0)) >= 3][:3]
                     except Exception: bs = []
                     for bb in bs:
-                        for j2 in occ(bb, HOP):
+                        k2 = 0
+                        for j2 in occ(bb, HOP + 8):                            # look past the sentence it came from and others that hold A
                             if j2 == j1 or Ab in bytes(MB[j2]): continue
-                            jobs4[r['sl']].append((qi, s1[-110:] + b' ' + bytes(MB[j2])[-110:] + b' ' + pr)); nb += 1
+                            jobs4[r['sl']].append((qi, s1[-110:] + b' ' + bytes(MB[j2])[-110:] + b' ' + pr)); nb += 1; k2 += 1
+                            if k2 >= HOP: break
                         if nb >= 3 * HOP: break
                     if nb >= 3 * HOP: break
             for sl, L in jobs4.items():
