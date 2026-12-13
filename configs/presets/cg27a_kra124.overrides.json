@@ -460,7 +460,7 @@
  "_inf_kmc_rulej_adopt": "kra69: rules found by route J's latent program search are ADOPTED (right on 0.8+ of the composite's recorded examples, 3x the shuffled null, 0.2 above every single relation) and used from the next sleep by route J's writes, the composing writes and step-by-step answers; 2 = every relation with 5+ recorded facts searched (no oracle list). kra67d GPU visit 5: the search found both true rules (0.96, null 0.10) while the relational module found none",
  "inf_fm_gate": 1,
  "_inf_fm_gate": "kra70 THE MODEL CHANGE (2 of 2): FAMILIARITY GATE - the system answers (A, r) only if the fast store has read A (byte names) and the name memory holds a fact of relation r for A, else 'unknown'; readout [DISTILLATION, FAMILIARITY GATE] beside the false-memory probe (kra69 local seed 7: never-read names answered with a stored name 0.71 / 0.84 / 0.88 at visits 2-4; trunk confidence alone AUC 0.85 -> 0.68)",
- "inf_copy_probe": 0,
+ "inf_copy_probe": 1,
  "_inf_copy_probe": "kra70 READOUT: [IN-CONTEXT COPYING] each visit - a random string written twice, a made-up fact stated then asked (trunk only)",
  "inf_fm_cost": 0,
  "_inf_fm_cost": "kra71 READOUT: [DISTILLATION, GATE COST] - planted facts in a domain already read whose (A, r) the name memory does not hold: right answers the familiarity gate blocks",
@@ -591,5 +591,5 @@
  "inf_drop_cut": 2,
  "inf_cue_repair": 0,
  "inf_mix_spectral": 0,
- "_kra124": "kra123 + MODEL CHANGE, WORD-FREE MODEL PATH: the last three word rules off - the cut-fragment rule keeps its job without the capital check (inf_drop_cut 2: the window's first piece always goes), question-time cue repair off (inf_cue_repair 0), spectral dream proposals with a word vocabulary off (inf_mix_spectral 0). Local seed 6, 3 visits: BPC 2.983/2.636/2.581 and store 5400 sentences, identical to kra122; wrong beliefs after the gate 0 (with the old cut rule simply off the store doubled and 6 superseded-premise wrong beliefs passed the gate). Readouts as kra123: copy and recognition reading."
+ "_kra124": "kra123 + MODEL CHANGE, WORD-FREE MODEL PATH: the last three word rules off - the cut-fragment rule keeps its job without the capital check (inf_drop_cut 2: the window's first piece always goes), question-time cue repair off (inf_cue_repair 0), spectral dream proposals with a word vocabulary off (inf_mix_spectral 0). Local seed 6, 3 visits: BPC 2.983/2.636/2.581 and store 5400 sentences, identical to kra122; wrong beliefs after the gate 0 (with the old cut rule simply off the store doubled and 6 superseded-premise wrong beliefs passed the gate). Readouts as kra123: copy and recognition reading. + IN-CONTEXT COPYING readout on (inf_copy_probe, kra70: a random string written twice - is the second copy cheaper? - and a made-up fact stated earlier in the window, then asked)."
 }
