@@ -225,26 +225,29 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
                     c = o.strip().rstrip('.').strip()
                     if c and c not in CN[qi]: CN[qi].append(c)
         CH = [[] for _ in rows]; CHL = [dict() for _ in rows]
+        HD = dict(byn=BYN is not None, rows=0, s1=0, bridges=0, s2=0, read=0, err='')   # kra122 two-hop diagnostic counts
         if HOP and NIX and BYN is not None:                                    # kra122 RETRIEVAL-TIME RECURRENCE (REMERGE-like; no rule, no labels): the sentences
             jobs4 = collections.defaultdict(list)                              #   holding A -> the other names in them (B) -> sentences holding B -> the trunk
             for qi, r in enumerate(rows):                                      #   reads the answer with BOTH sentences in context
                 Ab = _enc(r['A']); pr = _enc(f"It is on record that {r['A']} {r['r']} "); nb = 0
+                HD['rows'] += bool(NI_[qi])
                 for j1 in NI_[qi][:3]:
-                    s1 = bytes(MB[j1])
-                    try: bs = [m.group(0) for m in BYN.finditer(s1) if Ab not in m.group(0) and m.group(0) not in Ab and len(m.group(0)) >= 3][:3]
-                    except Exception: bs = []
+                    s1 = bytes(MB[j1]); HD['s1'] += 1
+                    try: bs = [bytes(m.group(0)) for m in BYN.finditer(s1) if bytes(Ab) not in bytes(m.group(0)) and bytes(m.group(0)) not in bytes(Ab) and len(m.group(0)) >= 3][:3]
+                    except Exception as e_: bs = []; HD['err'] = HD['err'] or f"{type(e_).__name__}: {e_}"
+                    HD['bridges'] += len(bs)
                     for bb in bs:
                         k2 = 0
                         for j2 in occ(bb, HOP + 8):                            # look past the sentence it came from and others that hold A
-                            if j2 == j1 or Ab in bytes(MB[j2]): continue
-                            jobs4[r['sl']].append((qi, s1[-110:] + b' ' + bytes(MB[j2])[-110:] + b' ' + pr)); nb += 1; k2 += 1
+                            if j2 == j1 or bytes(Ab) in bytes(MB[j2]): continue
+                            jobs4[r['sl']].append((qi, s1[-110:] + b' ' + bytes(MB[j2])[-110:] + b' ' + pr)); nb += 1; k2 += 1; HD['s2'] += 1
                             if k2 >= HOP: break
                         if nb >= 3 * HOP: break
                     if nb >= 3 * HOP: break
             for sl, L in jobs4.items():
                 res = [o for i in range(0, len(L), 128) for o in zip(*_greedy_batch(model, [p for _, p in L[i:i + 128]], sl, 30, lp=True))]
                 for (qi, _), (o, lpv) in zip(L, res):
-                    c = o.strip().rstrip('.').strip(); cf = float(lpv)
+                    c = o.strip().rstrip('.').strip(); cf = float(lpv); HD['read'] += 1
                     if c:
                         if c not in CH[qi]: CH[qi].append(c)
                         CHL[qi][c] = max(CHL[qi].get(c, -9.0), cf)
@@ -260,7 +263,7 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
             for (qi, c, *_), v in zip(St, sup): SUP[qi][c] = float(v)
         pick = [max(SUP[qi], key=SUP[qi].get) if SUP[qi] else None for qi in range(len(rows))]
         best = [SUP[qi][pick[qi]] if pick[qi] is not None else -9.0 for qi in range(len(rows))]
-        return dict(TA=TA, CO=CO, CM=CM, CN=CN, CH=CH, CHL=CHL, CR=CR, CW=CW, SUP=SUP, pick=pick, best=best, top=top, NI=NI_)
+        return dict(HD=HD, TA=TA, CO=CO, CM=CM, CN=CN, CH=CH, CHL=CHL, CR=CR, CW=CW, SUP=SUP, pick=pick, best=best, top=top, NI=NI_)
 
     GR = ('STATED', 'DOCUMENT-LEVEL', 'TWO-STEP', 'UNREAD', 'FRESH')
     rows = [dict(q, grp=g, sl=slot(q['d'])) for g in GR for q in QS.get(g, [])]
@@ -339,6 +342,7 @@ def rt_eval_readout(model, cfg, S_, S_slot, vis):
                 hp.append(f"{g}: chains found {has:.2f}, right answer among them {cov:.2f} | answered {mean(an):.2f}" + (f", RIGHT {mean(ok):.2f}, WRONG {mean([a and not o for a, o in zip(an, ok)]):.2f}" if g not in ('UNREAD', 'FRESH') else ' (unfounded)'))
             print(f"  [REAL-TEXT SYSTEM EVALUATION, TWO HOPS IN CONTEXT | visit {vis + 1}] kra122 (no rule, no labels): sentences holding A -> the other names in them -> "
                   f"sentences holding those -> the trunk reads the answer with both in context; answered on its own confidence above 95% of FRESH ({t2 if t2 is None else round(t2, 3)}) || "
+                  + "search: name reader {byn}, questions with a sentence holding A {rows}, first sentences {s1}, bridge names {bridges}, second sentences {s2}, readings {read}{e} || ".format(e=(', error ' + R['HD']['err']) if R['HD']['err'] else '', **{k: v for k, v in R['HD'].items() if k != 'err'})
                   + " || ".join(hp), flush=True)
         except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION, TWO HOPS IN CONTEXT | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     T2 = [r for r in rows if r['grp'] == 'TWO-STEP']                            # STEP BY STEP WITH THE GOLD RULE (diagnostic: the rule is given)

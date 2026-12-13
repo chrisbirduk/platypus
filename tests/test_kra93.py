@@ -843,6 +843,9 @@ def test_kra121_real_text_eval(monkeypatch, capsys):
     rv = [l for l in out.split('\n') if 'RETRIEVAL vs READING | visit 3] kra122' in l]
     assert rv and 'by the name index 1.00' in rv[0] and 'IN THE STORE 0.50' in rv[0], rv   # 20 of 40 stated sources stored; the name index finds each
     assert 'TWO HOPS IN CONTEXT | visit 3] kra122' in out and 'TWO HOPS IN CONTEXT | visit 3] unavailable' not in out, out
+    th = [l for l in out.split('\n') if 'TWO HOPS IN CONTEXT | visit 3] kra122' in l][0]
+    assert 'search: name reader True' in th and 'error' not in th.split('search:')[1].split('||')[0], th
+    print(th)
 
 
 def test_kra121_two_step_questions():
