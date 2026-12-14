@@ -1007,3 +1007,23 @@ def test_kra127_cross_wording_inverse_head():
     assert 'CROSS-WORDING INVERSE HEAD' in dd._xinv_line(D)
     c.inf_distill_read_xinv = 0.0; m.__dict__['_dtw']['xinv'] = []
     l = dd.distill_wake_loss(m, c); assert not D['xinv']                                        # off: no head loss
+
+
+def test_kra127b_query_path_chunked_same_numbers():
+    """kra127 GPU OOM fix (mix_query_chunk_mb): the query path's T x T solve on checkpointed batch row groups gives the same outputs and gradients"""
+    import torch
+    import platypus.layers as L
+    from platypus.config import Config
+    assert int(Config().mix_query_chunk_mb) == 1024
+    torch.manual_seed(0); B, T, mh, dh = 5, 96, 4, 8; C = mh * dh
+    xs = [torch.randn(B, T, C, requires_grad=True) for _ in range(3)]; bt = torch.rand(B, T, mh, requires_grad=True); la = (-torch.rand(B, T, mh) * 0.1).requires_grad_(True)
+    def run(f):
+        for t in xs + [bt, la]: t.grad = None
+        o = f(); (o * torch.linspace(-1, 1, o.numel()).reshape(o.shape)).sum().backward(); return o.detach(), [t.grad.clone() for t in xs + [bt, la]]
+    sv = L._QCHUNK['mb']
+    try:
+        o1, g1 = run(lambda: L._delta_core(xs[0], xs[1], bt, la, mh, None, B, T, 'torch', xs[2], None))
+        L._QCHUNK['mb'] = 1
+        o2, g2 = run(lambda: L._delta_core_q_chunked(xs[0], xs[1], bt, la, mh, None, B, T, 'torch', xs[2]))
+    finally: L._QCHUNK['mb'] = sv
+    assert torch.allclose(o1, o2, atol=1e-6) and all(torch.allclose(a, b, atol=1e-6) for a, b in zip(g1, g2))

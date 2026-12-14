@@ -284,6 +284,22 @@ def _delta_chunked(k,v,beta,mb,la_,S0_,Cc,kw=None):
             r=torch.bmm(TL[c],rhs); outs.append(Vj-r)
             S=GL[c]*S+torch.bmm((WL[c]*r).transpose(1,2),KWL[c])          # writes decayed to the chunk end
     return torch.stack(outs,1).reshape(BH,Tp,dh)[:,:T]
+_QCHUNK={'mb':1024}                                                      # 14 Dec kra127 GPU OOM: set from cfg.mix_query_chunk_mb by the model
+
+
+def _delta_core_q_chunked(k, v, bt, la, mh, beta_p, B, T, kern, q):
+    """the query path's full T x T solve, run on row groups of the batch so its T x T tensors stay under _QCHUNK['mb'] MB each; with
+    gradients each group is checkpointed (its T x T intermediates are recomputed in the backward pass, one group at a time). Same numbers"""
+    import torch.utils.checkpoint as cp_
+    g=max(1,int(int(_QCHUNK['mb'])*2**20//max(1,mh*T*T*4))); outs=[]
+    for i in range(0,B,g):
+        j=min(B,i+g); a_=(k[i:j],v[i:j],None if bt is None else bt[i:j],None if la is None else la[i:j],q[i:j])
+        f_=lambda k_,v_,bt_,la_,q_,n_=j-i: _delta_core(k_,v_,bt_,la_,mh,beta_p,n_,T,kern,q_,None)
+        if torch.is_grad_enabled(): outs.append(cp_.checkpoint(f_,*a_,use_reentrant=False))
+        else: outs.append(f_(*a_))
+    return torch.cat(outs,0)
+
+
 def _delta_core(k, v, bt, la, mh, beta_p, B, T, kern='torch', q=None, s0=None, carry=None):
     """k, v (B,T,C) projected (+ convolved) keys / values; bt (B,T,H) per-token write strengths or None (then sigmoid(beta_p));
     la (B,T,H) log decay or None; q (B,T,C) separate query or None. Returns the mixer output (B,T,C) in fp32:
@@ -646,7 +662,7 @@ class DeltaBlock(nn.Module):
         return out
     def setup_mixer(s, cfg):
         """Optional mixer upgrades; each starts out computing exactly what the plain mixer computes."""
-        s.mh=max(1,int(cfg.mix_heads)); s.mk=int(cfg.mix_conv); s.mq=bool(cfg.mix_query); s.mb=bool(cfg.mix_beta_tok)
+        s.mh=max(1,int(cfg.mix_heads)); s.mk=int(cfg.mix_conv); s.mq=bool(cfg.mix_query); s.mb=bool(cfg.mix_beta_tok); _QCHUNK['mb']=int(getattr(cfg,'mix_query_chunk_mb',1024))
         hd_=int(getattr(cfg,'mix_head_dim',0) or 0)
         if hd_>0:                                                              # HEAD DIM CAP: per-block head count
             ds_=[d_ for d_ in range(1,min(hd_,s.d_state)+1) if s.d_state%d_==0]
@@ -729,7 +745,10 @@ class DeltaBlock(nn.Module):
                     A_o[0]=A_o[0]+torch.einsum('bthi,bthj->hij',kn_o*be_o,kn_o); A_o[1]=A_o[1]+torch.einsum('bthi,bthj->hij',vv_o*be_o,kn_o)
             if _CHN['on'] and q is None: _CHN['k'][id(s)]=k
             cr_={'S':_CARRY['st'].get(id(s)),'P':_CARRY['st'].get((id(s),'P')),'nr':_CARRY['nr'],'rows':_CARRY.get('rows'),'grad':bool(_CARRY.get('grad')) and _RC_GRAD['on'],'fac':bool(_CARRY.get('fac'))} if (_CARRY['on'] and q is None and s0_ is None) else None
-            out=_delta_core(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q, s0_, carry=cr_)   # CONTINUOUS CONTEXT
+            if q is not None and cr_ is None and s0_ is None and int(_QCHUNK['mb'])>0 and B>1 and B*mh*T*T*4>int(_QCHUNK['mb'])*2**20:
+                out=_delta_core_q_chunked(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q)   # 14 Dec: the query path has no
+            else:                                                                                                       #   chunked solve - bound its T x T memory
+                out=_delta_core(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q, s0_, carry=cr_)   # CONTINUOUS CONTEXT
             if cr_ is not None and 'out' in cr_:
                 _CARRY['new'][id(s)]=cr_['out']
                 if 'Pout' in cr_: _CARRY['new'][(id(s),'P')]=cr_['Pout']

@@ -126,6 +126,7 @@ class Config:
     mix_beta_tok=False              # MIXER: per-token, per-head write strength beta_t = sigmoid(W_b h) (starts at the old constant)
     mix_conv=0                      # MIXER: >0 = short causal depthwise convolution of this width on keys/values(/queries)
     mix_query=False                 # MIXER: separate query projection (starts as a copy of the key projection); output read
+    mix_query_chunk_mb=1024         # 14 Dec (kra127 GPU OOM at visit 2): the query path solves T x T per batch row group of at most this many MB a tensor, checkpointed (0 = one group)
     mix_beta_max=1.0                # REFLECTIONS: write strength beta_t = mix_beta_max * sigmoid(.); 2.0 lets I - beta k k^T reach a Householder
     cons3=False                     # THREE TIMESCALES (Benna-Fusi-style chain): shunt (fast) -> MID store -> main (slow). At each domain end
     cons3_age=2                     # Old domains visited >= cons3_age domains ago (graduated) are held to - and dream from - the SLOW
