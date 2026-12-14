@@ -975,3 +975,35 @@ def test_kra126_reading_curriculum_same_subject_distractor():
     km = [t for t in seen if b'Kamito lives near' in t]; assert km, seen
     for t in km:
         if True: assert t.count(b'Kamito resides close to') == 2, t
+
+
+def test_kra127_cross_wording_inverse_head():
+    """kra127 (inf_distill_read_xinv): in open-book rows the source statement and the question+answer link the same two names; a head
+    on the trunk's states at the names' ends must pick the OTHER statement's relation code. Off by default; trains; trunk gets gradient"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert float(Config().inf_distill_read_xinv) == 0.0
+    row = (b'Alpha Bo resides close to Cedric Dan. In short, Alpha Bo lives near ', b'Cedric Dan.')
+    sp = dd._xinv_spans(row, b'Alpha Bo', b'Cedric Dan', 0, 38)
+    qa = row[0] + row[1]
+    assert sp and len(sp) == 2, sp
+    assert qa[sp[0][2]:sp[0][3]].strip() == b'lives near' and qa[sp[1][2]:sp[1][3]].strip() == b'resides close to', sp
+    assert qa[sp[1][0]:sp[1][0] + 1] == b'o' and qa[sp[1][1]:sp[1][1] + 1] == b'n'
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 160; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_distill_wake_rows = 8
+    torch.manual_seed(0); m = Model(c); m.train()
+    pool = []
+    for i in range(12):
+        A = f'Kamito{i}'; C = f'Dusen{i}'; k = repr(('fact', A, i))
+        pool.append((f"In short, {A} lives near ".encode(), f"{C}.".encode(), 0, k, None, f"{A} resides close to {C}. ".encode()))
+        dd._RD_SUBJ[k] = A.encode()
+    m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
+    c.inf_distill_read = 1.0; c.inf_distill_read_xinv = 0.1
+    for _ in range(3):
+        m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l); l.backward()
+    D = m.__dict__['_dtw']; assert D['xinv_n'][0] >= 4 and D['xinv'], (D.get('xinv_n'), D.get('xinv'))
+    assert '_xinv' in m.__dict__ and not any('xinv' in n for n, _ in m.named_parameters())     # kept off the model
+    assert 'CROSS-WORDING INVERSE HEAD' in dd._xinv_line(D)
+    c.inf_distill_read_xinv = 0.0; m.__dict__['_dtw']['xinv'] = []
+    l = dd.distill_wake_loss(m, c); assert not D['xinv']                                        # off: no head loss

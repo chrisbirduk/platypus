@@ -557,6 +557,8 @@ class Config:
     inf_distill_wake_pd=0           #   11 Nov PROMPT DISTILLATION (after Kujanpaa et al.): 1 = soft targets - the teacher (no gradient) reads the fact's stored source
     inf_distill_read=0.0            #   13 Dec kra125 READING CURRICULUM: share of wake question rows made OPEN-BOOK (the fact's own stored source sentence + another fact's, random order, then the question in a different wording; loss on the answer) - the trunk learns to read from its own reading environment
     inf_distill_read_same=0         #   14 Dec kra126: the reading curriculum's second sentence names the SAME subject (another fact's source), so the relation must pick the answer
+    inf_distill_read_xinv=0.0       #   14 Dec kra127 CROSS-WORDING INVERSE HEAD (INTACT): in an open-book row, from the trunk's states at the ends of the two names
+                                    #   in one statement (the source sentence or the question+answer), name the OTHER statement's relation bytes (in-batch contrast); weight
                                     #   sentence(s) before the question, the student the question alone; KL at temperature inf_distill_wake_pd_T on the answer bytes
     inf_distill_wake_pd_T=2.0       #     distillation temperature (the paper's best: 2)
     inf_distill_wake_pd_ce=0.0      #     + this x cross-entropy on the true answer bytes (0 = soft targets only)

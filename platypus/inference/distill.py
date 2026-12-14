@@ -2698,7 +2698,8 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"sentence and another fact's, in random order, then the question in a different wording; {len(ctx_)} of {len(ents)} taught facts have a source || "
                       f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
                       f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
-                      + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else ''), flush=True)
+                      + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else '')
+                      + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else ''), flush=True)
         brd = {}
         if int(getattr(cfg, 'inf_distill_bridge', 0)):
             try: brd = _dw_bridge(cfg, S_, ents, held, vis)
@@ -3074,6 +3075,51 @@ def _kmc_pending(cfg, items):
     return out
 
 
+def _xinv_spans(row, sj, ans, own0, own1):
+    """kra127: the two statements of an open-book row that link the subject sj and the answer ans - in the row's own source part
+    [own0, own1) and in the question+answer - as (end of first name, end of second name, relation span start, end); None if not found"""
+    q0 = len(row[0]); qa = row[0] + row[1]; out = []
+    a = row[0].rfind(sj, own1)                                                 # the question: subject ... relation ... answer
+    if a >= 0 and q0 - (a + len(sj)) >= 2: out.append((a + len(sj) - 1, q0 + len(ans) - 1, a + len(sj), q0))
+    else: return None
+    seg = qa[own0:own1]; i = seg.rfind(sj); j = seg.find(ans, i + len(sj)) if i >= 0 else -1
+    if i >= 0 and j > i + len(sj) + 1 and j - i < 96: out.append((own0 + i + len(sj) - 1, own0 + j + len(ans) - 1, own0 + i + len(sj), own0 + j))
+    else:
+        j = seg.rfind(ans); i = seg.find(sj, j + len(ans)) if j >= 0 else -1
+        if j >= 0 and i > j + len(ans) + 1 and i - j < 96: out.append((own0 + j + len(ans) - 1, own0 + i + len(sj) - 1, own0 + j + len(ans), own0 + i))
+        else: return None
+    return out
+
+
+def _xinv_line(D):
+    xs = (D or {}).get('xinv') or []; xn = (D or {}).get('xinv_n', [0, 0]); h = xs[-200:]
+    return (f" | CROSS-WORDING INVERSE HEAD (inf_distill_read_xinv): both statements found in {xn[0]} of {xn[1]} open-book rows; {len(xs)} steps"
+            + (f", loss {np.mean([x[0] for x in h]):.3f} (first {np.mean([x[0] for x in xs[:50]]):.3f}), OTHER STATEMENT'S RELATION PICKED {np.mean([x[1] for x in h]):.2f} "
+               f"(chance about 1/{np.mean([x[3] for x in h]):.0f}, last 200 steps)" if xs else ""))
+
+
+def _xinv_loss(model, D, H, rows):
+    """kra127 CROSS-WORDING INVERSE HEAD: g(state at the end of name 1, at the end of name 2) of each statement must pick the code (mean
+    state over the relation bytes) of the OTHER statement about the same two names, among every statement in the batch (InfoNCE, 0.1);
+    the head's own weights are kept off the model (no protection or checkpoint change) and step on their own optimizer"""
+    S = [(r, k, st) for r, sts in rows for k, st in enumerate(sts) if st[1] < H.shape[1] and st[3] <= H.shape[1]]
+    if len({r for r, _, _ in S}) < 2 or len(S) < 4: return None
+    d = H.shape[-1]; hd = model.__dict__.get('_xinv')
+    if hd is None:
+        hd = torch.nn.ModuleDict(dict(c=torch.nn.Linear(d, 64), g=torch.nn.Sequential(torch.nn.Linear(2 * d, 256), torch.nn.GELU(), torch.nn.Linear(256, 64)))).to(H.device)
+        model.__dict__['_xinv'] = hd; model.__dict__['_xinv_opt'] = torch.optim.AdamW(hd.parameters(), 1e-3)
+    op = model.__dict__['_xinv_opt']
+    if any(p_.grad is not None for p_ in hd.parameters()): op.step(); op.zero_grad(set_to_none=True)   # last step's gradients
+    Hf = H.float(); code = F.normalize(hd['c'](torch.stack([Hf[r, st[2]:st[3]].mean(0) for r, _, st in S])), dim=-1)
+    g = F.normalize(hd['g'](torch.stack([torch.cat([Hf[r, st[0]], Hf[r, st[1]]]) for r, _, st in S])), dim=-1)
+    tgt = torch.tensor([next((j for j, (r2, k2, _) in enumerate(S) if r2 == r and k2 != k), -100) for r, k, _ in S], device=H.device)
+    if int((tgt >= 0).sum()) < 4: return None
+    lo = F.cross_entropy(g @ code.T / 0.1, tgt, ignore_index=-100)
+    with torch.no_grad(): acc = float(((g @ code.T).argmax(-1) == tgt)[tgt >= 0].float().mean())
+    D.setdefault('xinv', []).append((float(lo.detach()), acc, int((tgt >= 0).sum()), len(S)))
+    return lo
+
+
 def distill_wake_loss(model, cfg):
     """inf_distill_wake_rows question rows (one slot, drawn from the pool, by spaced-rehearsal weight when on) - cross-entropy on the answer
     bytes, or KL to the trunk's own answer at the last sleep for rows of facts it already answers (inf_distill_wake_selfkl); 0.0 when no pool"""
@@ -3085,7 +3131,7 @@ def distill_wake_loss(model, cfg):
         pw = (D.get('w') or {}).get(sl)
         items = [pool[int(i)] for i in rs.choice(len(pool), min(k, len(pool)), replace=False, p=pw)]
         aw = float(getattr(cfg, 'inf_distill_align', 0.0)) if D.get('decl') else 0.0
-        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set()
+        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set(); xw = float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) if rdp > 0 else 0.0; xsp = {}
         if rdp > 0 and not int(getattr(cfg, 'inf_distill_wake_pd', 0)):        # 13 Dec kra125 READING CURRICULUM: a row becomes OPEN-BOOK - its own stored source
             from platypus.inference.jepa import cfg_seq_                       #   sentence and another fact's (random order) before the question, whose wording
             L0r = int(cfg_seq_(model)); srcs = [it[5] for it in pool if len(it) > 5 and it[5]]   #   differs from the source: the answer is READ from context
@@ -3104,11 +3150,21 @@ def distill_wake_loss(model, cfg):
                         h = max(8, room // 2) if oth and oth != it[5] else room
                         own = bytes(it[5])[-h:]; ot = bytes(oth)[-h:] if oth and oth != it[5] else b''
                         cx = (own + ot) if rs.rand() < 0.5 else (ot + own)
-                        new.append((cx[-room:] + it[0],) + tuple(it[1:5]) + (None,)); obk.add(r9); continue
+                        new.append((cx[-room:] + it[0],) + tuple(it[1:5]) + (None,)); obk.add(r9)
+                        if xw > 0:                                             # kra127: where the row's own source sits in the context
+                            ccx = cx[-room:]; tr9 = len(cx) - len(ccx)                 #   (own first: trimmed from the left by tr9)
+                            o0, o1 = (len(ccx) - len(own), len(ccx)) if (ot and cx.endswith(own) and cx[:len(ot)] == ot) or not ot else (0, len(own) - tr9)
+                            o0 = max(0, o0)
+                            sj2 = _RD_SUBJ.get(it[3], b''); an2 = bytes(it[1]).split(b'.')[0]
+                            if len(sj2) >= 3 and len(an2) >= 2:
+                                sp9 = _xinv_spans(new[-1], sj2, an2, o0, o1) if o1 - o0 >= 8 else None
+                                D.setdefault('xinv_n', [0, 0])[1] += 1
+                                if sp9: xsp[r9] = sp9; D['xinv_n'][0] += 1
+                        continue
                 new.append(it)
             items = new
         X, M = _ws_batch(model, [it[0] + it[1] for it in items])
-        if aw > 0: lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
+        if aw > 0 or xsp: lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
         else: lg = _ws_run(model, X, sl, grad_=True); Hq = None
         if str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem':        # 16 Nov SPARSE MEMORY LAYER: the slots read where the answers are predicted
             from platypus.inference.smf import smf_note
@@ -3149,6 +3205,9 @@ def distill_wake_loss(model, cfg):
             cnt += n_
         if not cnt: return 0.0
         loss = tot / cnt; D['n'] += 1; D['losses'].append(float(np.mean(ce)) if ce else float(loss.detach()))
+        if xsp and Hq is not None:                                             # kra127 CROSS-WORDING INVERSE HEAD
+            lx = _xinv_loss(model, D, Hq, sorted(xsp.items()))
+            if lx is not None: loss = loss + xw * lx
         rpk = int(getattr(cfg, 'inf_distill_replay', 0)); rpp = (D.get('rpl') or {}).get(sl)
         if rpk > 0 and rpp:                                                    # SOURCE REPLAY: next-byte loss on stored source sentences of this slot
             pw_ = (D.get('rpw') or {}).get(sl); pw_ = (np.asarray(pw_, float) / float(np.sum(pw_))) if pw_ is not None and len(pw_) == len(rpp) and np.sum(pw_) > 0 else None
