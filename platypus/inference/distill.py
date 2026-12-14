@@ -2700,6 +2700,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
                       + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else '')
                       + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else ''), flush=True)
+                if int(getattr(cfg, 'inf_spread_readout', 0)) > 0: print(_spread_line(D, vis) + (f" | error {D['spread_err']}" if (D or {}).get('spread_err') else ''), flush=True)
         brd = {}
         if int(getattr(cfg, 'inf_distill_bridge', 0)):
             try: brd = _dw_bridge(cfg, S_, ents, held, vis)
@@ -3091,6 +3092,44 @@ def _xinv_spans(row, sj, ans, own0, own1):
     return out
 
 
+def _spread_stats(Z):
+    """(effective rank (RankMe: exp entropy of the centred singular values), excitation (SADL: geometric mean of the centred covariance
+    eigenvalues over the mean uncentred energy, on a fixed random 16-dim projection; 1 isotropic, near 0 collapsed)) of rows Z (n, d)"""
+    Z = Z.float()
+    if Z.shape[0] > 1024: Z = Z[torch.randperm(Z.shape[0], generator=torch.Generator().manual_seed(0))[:1024].to(Z.device)]
+    Zc = Z - Z.mean(0, keepdim=True); sv = torch.linalg.svdvals(Zc); p = sv / sv.sum().clamp(min=1e-12); rk = float(torch.exp(-(p * (p + 1e-12).log()).sum()))
+    P = torch.randn(Z.shape[1], 16, generator=torch.Generator().manual_seed(1)).to(Z.device) / Z.shape[1] ** 0.5; Y = Z @ P; Yc = Y - Y.mean(0, keepdim=True)
+    ev = torch.linalg.eigvalsh(Yc.T @ Yc / Y.shape[0]).clamp(min=1e-12); en = float((Y * Y).mean(0).mean()) + 1e-12
+    return rk, float(torch.exp(ev.log().mean())) / en
+
+
+@torch.no_grad()
+def _spread_probe(model, X, sl, D):
+    """the trunk's states at each block's input (the residual stream, before the block's normalization) and after it, on this step's rows"""
+    from platypus.inference.closed_form import _ws_run
+    cap = []; hs = [b.register_forward_pre_hook(lambda m_, a_: cap.append((m_, a_[0].detach()))) for b in model.blocks]
+    try: _ws_run(model, X, sl)
+    finally:
+        for h_ in hs: h_.remove()
+    out = []
+    for m_, x_ in cap[:len(model.blocks)]:
+        Z = x_.reshape(-1, x_.shape[-1]); ln_ = getattr(m_, 'ln', None)
+        out.append(_spread_stats(Z) + (_spread_stats(ln_(Z.to(ln_.weight.dtype) if hasattr(ln_, 'weight') and ln_.weight is not None else Z)) if ln_ is not None else (float('nan'), float('nan'))))
+    D.setdefault('spread', []).append((int(D.get('n', 0)), out))
+
+
+def _spread_line(D, vis):
+    sp = (D or {}).get('spread') or []; hc = (D or {}).get('spread_code') or []
+    if not sp: return f"  [STATE SPREAD, HIDDEN COLLAPSE | visit {vis + 1}] no snapshots last visit"
+    f_ = lambda t: f"rank {t[0]:.0f} exc {t[1]:.3f} -> after norm rank {t[2]:.0f} exc {t[3]:.3f}"
+    s_ = " | ".join(f"block {i}: FIRST {f_(a)}; LAST {f_(b)}" for i, (a, b) in enumerate(zip(sp[0][1], sp[-1][1])))
+    c_ = (f" || CROSS-WORDING HEAD CODES before -> after L2 norm: FIRST rank {hc[0][0]:.0f} exc {hc[0][1]:.3f} -> rank {hc[0][2]:.0f} exc {hc[0][3]:.3f}; "
+          f"LAST rank {hc[-1][0]:.0f} exc {hc[-1][1]:.3f} -> rank {hc[-1][2]:.0f} exc {hc[-1][3]:.3f}") if hc else ""
+    return (f"  [STATE SPREAD, HIDDEN COLLAPSE | visit {vis + 1}] (inf_spread_readout, after SADL) {len(sp)} snapshots of the question rows' trunk states at each "
+            f"block's input, BEFORE its normalization -> after (effective rank of the centred states; excitation 1 = isotropic, near 0 = collapsed; a falling rank "
+            f"or excitation before the norm with a steady one after is hidden collapse): {s_}{c_}")
+
+
 def _xinv_line(D):
     xs = (D or {}).get('xinv') or []; xn = (D or {}).get('xinv_n', [0, 0]); h = xs[-200:]
     return (f" | CROSS-WORDING INVERSE HEAD (inf_distill_read_xinv): both statements found in {xn[0]} of {xn[1]} open-book rows; {len(xs)} steps"
@@ -3110,7 +3149,9 @@ def _xinv_loss(model, D, H, rows):
         model.__dict__['_xinv'] = hd; model.__dict__['_xinv_opt'] = torch.optim.AdamW(hd.parameters(), 1e-3)
     op = model.__dict__['_xinv_opt']
     if any(p_.grad is not None for p_ in hd.parameters()): op.step(); op.zero_grad(set_to_none=True)   # last step's gradients
-    Hf = H.float(); code = F.normalize(hd['c'](torch.stack([Hf[r, st[2]:st[3]].mean(0) for r, _, st in S])), dim=-1)
+    Hf = H.float(); craw = hd['c'](torch.stack([Hf[r, st[2]:st[3]].mean(0) for r, _, st in S])); code = F.normalize(craw, dim=-1)
+    if D.pop('spread_due', False) and craw.shape[0] >= 8:
+        with torch.no_grad(): D.setdefault('spread_code', []).append(_spread_stats(craw.detach()) + _spread_stats(code.detach()))
     g = F.normalize(hd['g'](torch.stack([torch.cat([Hf[r, st[0]], Hf[r, st[1]]]) for r, _, st in S])), dim=-1)
     tgt = torch.tensor([next((j for j, (r2, k2, _) in enumerate(S) if r2 == r and k2 != k), -100) for r, k, _ in S], device=H.device)
     if int((tgt >= 0).sum()) < 4: return None
@@ -3164,6 +3205,10 @@ def distill_wake_loss(model, cfg):
                 new.append(it)
             items = new
         X, M = _ws_batch(model, [it[0] + it[1] for it in items])
+        spn = int(getattr(cfg, 'inf_spread_readout', 0))
+        if spn > 0 and int(D.get('n', 0)) % spn == 0:
+            try: _spread_probe(model, X, sl, D); D['spread_due'] = True
+            except Exception as e_: D['spread_err'] = repr(e_)[:200]
         if aw > 0 or xsp: lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
         else: lg = _ws_run(model, X, sl, grad_=True); Hq = None
         if str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem':        # 16 Nov SPARSE MEMORY LAYER: the slots read where the answers are predicted

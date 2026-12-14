@@ -560,6 +560,8 @@ class Config:
     inf_distill_read_same=0         #   14 Dec kra126: the reading curriculum's second sentence names the SAME subject (another fact's source), so the relation must pick the answer
     inf_distill_read_xinv=0.0       #   14 Dec kra127 CROSS-WORDING INVERSE HEAD (INTACT): in an open-book row, from the trunk's states at the ends of the two names
                                     #   in one statement (the source sentence or the question+answer), name the OTHER statement's relation bytes (in-batch contrast); weight
+    inf_spread_readout=0            #   14 Dec READOUT (after SADL, arXiv 2611.21596): every N wake question-row steps, the spread of the trunk's states at each block's input BEFORE
+                                    #   its normalization vs after (effective rank, excitation), and of the cross-wording head's codes before vs after their L2 norm - hidden collapse; 0 off
                                     #   sentence(s) before the question, the student the question alone; KL at temperature inf_distill_wake_pd_T on the answer bytes
     inf_distill_wake_pd_T=2.0       #     distillation temperature (the paper's best: 2)
     inf_distill_wake_pd_ce=0.0      #     + this x cross-entropy on the true answer bytes (0 = soft targets only)

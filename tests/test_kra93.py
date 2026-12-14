@@ -1027,3 +1027,32 @@ def test_kra127b_query_path_chunked_same_numbers():
         o2, g2 = run(lambda: L._delta_core_q_chunked(xs[0], xs[1], bt, la, mh, None, B, T, 'torch', xs[2]))
     finally: L._QCHUNK['mb'] = sv
     assert torch.allclose(o1, o2, atol=1e-6) and all(torch.allclose(a, b, atol=1e-6) for a, b in zip(g1, g2))
+
+
+def test_kra127c_spread_readout():
+    """inf_spread_readout (after SADL): effective rank and excitation of the trunk's block inputs before vs after their normalization,
+    and of the cross-wording head's codes; off by default; separates isotropic from collapsed states"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert int(Config().inf_spread_readout) == 0
+    g = torch.Generator().manual_seed(0); iso = torch.randn(600, 64, generator=g)
+    col = torch.randn(600, 1, generator=g) @ torch.randn(1, 64, generator=g) + 0.01 * torch.randn(600, 64, generator=g)
+    ri, ei = dd._spread_stats(iso); rc, ec = dd._spread_stats(col)
+    assert ri > 40 and rc < 10 and ei > 0.3 and ec < 0.05, (ri, ei, rc, ec)
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 160; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_distill_wake_rows = 8
+    torch.manual_seed(0); m = Model(c); m.train()
+    pool = []
+    for i in range(12):
+        A = f'Kamito{i}'; C = f'Dusen{i}'; k = repr(('fact', A, i))
+        pool.append((f"In short, {A} lives near ".encode(), f"{C}.".encode(), 0, k, None, f"{A} resides close to {C}. ".encode()))
+        dd._RD_SUBJ[k] = A.encode()
+    m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
+    c.inf_distill_read = 1.0; c.inf_distill_read_xinv = 0.1; c.inf_spread_readout = 1
+    for _ in range(2):
+        m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l); l.backward()
+    D = m.__dict__['_dtw']; assert 'spread_err' not in D, D.get('spread_err')
+    assert len(D['spread']) == 2 and len(D['spread'][0][1]) == len(m.blocks) and all(np.isfinite(v) for b in D['spread'][0][1] for v in b)
+    assert D.get('spread_code') and len(D['spread_code'][0]) == 4
+    ln = dd._spread_line(D, 1); assert 'HIDDEN COLLAPSE' in ln and 'block 1' in ln and 'HEAD CODES' in ln, ln
