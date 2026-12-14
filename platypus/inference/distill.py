@@ -690,6 +690,9 @@ def _fm_consol_report(model, cfg, S_, bysub, D_, eqm, vis, ask):
               f"|| the gate in use: t {lconf:.2f}", flush=True)
 
 
+_RD_SUBJ = {}                                                                   # kra126: row key -> subject bytes (reading curriculum distractor)
+
+
 def _dw_copy_probe(model, cfg, S_slot, ents, vis):
     """3 Dec kra70 READOUT: IN-CONTEXT COPYING from the trunk (store and memory off), held-out synthetic text: (1) a random lower-case
     string written twice in one window - bits a byte on its second copy against its first (copying lowers the second); (2) a made-up fact
@@ -2694,7 +2697,8 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                 print(f"  [DISTILLATION, READING CURRICULUM | visit {vis + 1}] (inf_distill_read {float(cfg.inf_distill_read):g}) OPEN-BOOK rows: the fact's own stored source "
                       f"sentence and another fact's, in random order, then the question in a different wording; {len(ctx_)} of {len(ents)} taught facts have a source || "
                       f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
-                      f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)", flush=True)
+                      f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
+                      + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else ''), flush=True)
         brd = {}
         if int(getattr(cfg, 'inf_distill_bridge', 0)):
             try: brd = _dw_bridge(cfg, S_, ents, held, vis)
@@ -2813,6 +2817,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                     p0 = len(pb) - 1; n_ = min(len(ab), lg.shape[0] - p0)
                     if n_ > 0: tl = F.log_softmax(lg[p0:p0 + n_].float(), -1).half(); nt += 1
                 rows.append((pb, ab, sl, k_, tl, ctx_.get(k_)))
+                _RD_SUBJ[k_] = str(e.get('A', '')).encode('latin-1', 'replace')
         if SUP9 or MCT9:
             print(f"  [DISTILLATION, FACTS THAT CHANGE | visit {vis + 1}] kra119 MODEL CHANGE: {len(SUP9)} recorded facts superseded by a newer record ({nsk9} not taught this "
                   f"sleep) | {len(MCT9)} newer facts, {nmc9} taught after the trunk's own stale recall (memory-conditioned)", flush=True)
@@ -3089,6 +3094,11 @@ def distill_wake_loss(model, cfg):
                 if len(it) > 5 and it[5] and rs.rand() < rdp and not str(it[3]).startswith('refuse|'):
                     oth = srcs[rs.randint(len(srcs))] if len(srcs) > 1 else b''
                     if oth == it[5] and len(srcs) > 1: oth = srcs[rs.randint(len(srcs))]
+                    sj = _RD_SUBJ.get(it[3], b'') if int(getattr(cfg, 'inf_distill_read_same', 0)) else b''
+                    if len(sj) >= 3:                                           # kra126 SAME-SUBJECT DISTRACTOR: the other sentence is another fact's source
+                        same = [o for o in srcs if o != it[5] and sj in o]     #   that names the same subject, so only the relation picks the answer
+                        D.setdefault('rd_same', [0, 0])[1] += 1
+                        if same: oth = same[rs.randint(len(same))]; D['rd_same'][0] += 1
                     room = L0r - len(it[0]) - len(it[1]) - 2
                     if room >= 16:
                         h = max(8, room // 2) if oth and oth != it[5] else room

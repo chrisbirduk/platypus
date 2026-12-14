@@ -943,3 +943,35 @@ def test_kra125_reading_curriculum_open_book_rows():
     D = m.__dict__['_dtw']; assert len(D['rd']['open']) == 4 and not D['rd']['closed'], D['rd']
     c.inf_distill_read = 0.0; D['rd'] = dict(open=[], closed=[])
     l0 = distill_wake_loss(m, c); assert torch.is_tensor(l0) and not D['rd']['open']
+
+
+def test_kra126_reading_curriculum_same_subject_distractor():
+    """kra126 (inf_distill_read_same): the open-book row's second sentence is another fact's source naming the SAME subject; off by default"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert int(Config().inf_distill_read_same) == 0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 160; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_distill_wake_rows = 6
+    torch.manual_seed(0); m = Model(c); m.train()
+    pool = []
+    for i in range(12):
+        A = 'Kamito' if i < 6 else f'Ravel{i}'; C = f'Dusen{i}'; k = repr(('fact', A, i))
+        pool.append((f"In short, {A} lives near ".encode(), f"{C}.".encode(), 0, k, None, f"{A} resides close to {C}. ".encode()))
+        dd._RD_SUBJ[k] = A.encode()
+    seen = []
+    from platypus.inference import closed_form as cf
+    orig = cf._ws_batch
+    def spy(model, txts):
+        seen.extend(txts); return orig(model, txts)
+    cf._ws_batch = spy
+    try:
+        m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
+        c.inf_distill_read = 1.0; c.inf_distill_read_same = 1
+        l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l)
+    finally:
+        cf._ws_batch = orig
+    D = m.__dict__['_dtw']; assert D['rd_same'][1] == 6 and D['rd_same'][0] >= 1, D.get('rd_same')
+    km = [t for t in seen if b'Kamito lives near' in t]; assert km, seen
+    for t in km:
+        if True: assert t.count(b'Kamito resides close to') == 2, t
