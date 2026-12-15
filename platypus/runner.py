@@ -313,6 +313,11 @@ def run(cfg):
                             copy_warmup(model,cfg,ts,get=_gv)
                         except Exception as e_cw: print(f"  [COPY WARM-UP] unavailable ({type(e_cw).__name__}: {e_cw})"[:240],flush=True)
                     opt=(opt if _les_ else train_domain(model, None, meta_opt, opt, _gv, ts, prior_buffer, cfg))
+                    if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:
+                        try:
+                            from platypus.inference.rtread import rt_rename_report
+                            rt_rename_report(model,cfg,vi+1)
+                        except Exception as e_rr: print(f"  [CONSISTENT RENAMING] report unavailable ({type(e_rr).__name__}: {e_rr})"[:240],flush=True)
                     if float(getattr(cfg,'inf_copy_keep',0.0) or 0.0)>0:
                         try:
                             from platypus.inference.distill import copy_keep_report

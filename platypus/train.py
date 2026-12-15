@@ -296,6 +296,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if _ds_on: xh_,yh_=get(); model.__dict__['_dsH']=(xh_,yh_); model.__dict__['_dsS']=[]; model.__dict__['_dsM']=[]; model.__dict__['_dsJ']=[]
         x,y=get()
         if cfg.inf_on and (float(model.__dict__.get('_real_w',1.0))>0 or int(getattr(cfg,'cd_store_text',0))): inf_store_add(model,cfg,x,int(model.__dict__.get('_cur_dom',dom_id)))   # cg20 store (cg26z cd_store_text: the store - the hippocampus - also reads the text in closed-loop passes; the trunk still learns only from verified replays)
+        if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:                       # 15 Dec kra138 CONSISTENT RENAMING (after the store write: the store keeps the original)
+            from platypus.inference.rtread import rt_rename
+            x,y=rt_rename(model,cfg,x,y)
         if step==0 or (cfg.ctx_carry and getattr(get,'fresh',False)): _CARRY['st']={}          # CONTINUOUS CONTEXT: empty memory at a visit start / lane restart
         if cfg.slot_mem and step==0: _CARRY['slot']=dom_id; _CARRY['sm']=model.__dict__.setdefault('_smem',{})   # SLOT MEMORY of this visit's slot
         model.__dict__.pop('_pairA',None)

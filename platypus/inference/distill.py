@@ -777,12 +777,16 @@ def copy_warmup(model, cfg, ts, get=None):
         for _ in range(8):
             try: pool += _copy_pool_from(get()[0])
             except Exception: break
-    ps = _copy_params(model, cfg)
-    op = torch.optim.Adam(ps, lr=float(getattr(cfg, 'inf_copy_warm_lr', 1e-3)))
-    fz = [p_ for p_ in model.parameters() if p_.requires_grad and not any(p_ is q_ for q_ in ps)]
-    hist = []; step = 0
+    ps = _copy_params(model, cfg); lr0 = float(getattr(cfg, 'inf_copy_warm_lr', 1e-3))
+    cap = float(getattr(cfg, 'inf_copy_warm_lr_cap', 0.0) or 0.0)                # kra128b: lr capped at cap x the main lr (0 = no cap)
+    if cap > 0: lr0 = min(lr0, cap * float(getattr(cfg, 'lr', lr0)))
+    snap = [p_.detach().clone() for p_ in ps]                                    # kra128b DIVERGENCE GUARD (GPU kra128: the second copy rose
+    rise = float(getattr(cfg, 'inf_copy_warm_guard', 1.0)); guard = []          #   8.9 -> 55.7 bits, the trunk collapsed to rank 1): a rise of
+    op = torch.optim.Adam(ps, lr=lr0); lr_ = lr0                                 #   more than inf_copy_warm_guard bits over the first 10 steps (or a
+    fz = [p_ for p_ in model.parameters() if p_.requires_grad and not any(p_ is q_ for q_ in ps)]   #   non-finite loss) restores the weights, quarters the lr
+    hist = []; step = 0; f0 = None; L_init = None                                #   and starts again (twice at most; then the warm-up is skipped)
     for step in range(1, n + 1):
-        seqs, Ls = _copy_seqs(rs, bs, L0, pool, 0.5 if src == 'mix' else 0.0)
+        seqs, Ls = _copy_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_mix', 0.5)) if src == 'mix' else 0.0)
         X, _ = _ws_batch(model, seqs)
         lg = _ws_run(model, X, int(ts), grad_=True)
         tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
@@ -790,15 +794,31 @@ def copy_warmup(model, cfg, ts, get=None):
         op.zero_grad(set_to_none=True); gs = torch.autograd.grad(loss, ps, allow_unused=True)
         for p_, g_ in zip(ps, gs): p_.grad = g_
         torch.nn.utils.clip_grad_norm_(ps, 1.0); op.step()
-        hist.append(float(loss.detach()) / math.log(2))
-        if step >= 50 and step % 25 == 0 and np.mean(hist[-50:]) < stop: break
-    op.zero_grad(set_to_none=True); del op
+        lb = float(loss.detach()) / math.log(2); hist.append(lb)
+        if L_init is None: L_init = lb                                           # reference: the loss of the ORIGINAL weights (first step of the
+        if len(hist) == 10: f0 = min(L_init, float(np.median(hist)))             #   first attempt), or this attempt's first 10 steps if lower
+        bad = not math.isfinite(lb) or (f0 is not None and len(hist) % 25 == 0 and float(np.mean(hist[-25:])) > f0 + rise)
+        if bad:
+            with torch.no_grad():
+                for p_, q_ in zip(ps, snap): p_.copy_(q_)
+            guard.append((step, lr_, float(np.mean(hist[-25:])))); op.zero_grad(set_to_none=True); op = None
+            if len(guard) > 2: hist = [float('nan')] * 50; break
+            lr_ = lr_ / 4.0; op = torch.optim.Adam(ps, lr=lr_); hist = []; f0 = None; continue
+        if step >= 50 and len(hist) >= 50 and step % 25 == 0 and np.mean(hist[-50:]) < stop: break
+    if op is not None: op.zero_grad(set_to_none=True)
+    op = None
+    if len(guard) > 2 or (len(hist) >= 25 and L_init is not None and not float(np.mean(hist[-25:])) < L_init):   # no gain over the original weights: back
+        with torch.no_grad():
+            for p_, q_ in zip(ps, snap): p_.copy_(q_)
+        guard.append(('restored', lr_, float('nan')))
+    del snap
     for p_ in fz: p_.grad = None
-    f50 = float(np.mean(hist[:50])); l50 = float(np.mean(hist[-50:]))
-    model.__dict__['_copy_warm'] = (step, f50, l50)
-    print(f"  [COPY WARM-UP | before visit 1] (inf_copy_warm {n}) {step} steps of windows holding {('a REAL-TEXT span or (half) random letters' if src == 'mix' else 'a REAL-TEXT span') if pool else 'a random string'} twice (6-48 {'bytes, pool ' + str(len(pool)) + ' rows' if pool else 'letters'}, loss on the "
+    f50 = float(np.mean(hist[:50])) if hist else float('nan'); l50 = float(np.mean(hist[-50:])) if hist else float('nan')
+    model.__dict__['_copy_warm'] = (step, f50, l50); model.__dict__['_copy_warm_hist'] = list(hist)
+    print(f"  [COPY WARM-UP | before visit 1] (inf_copy_warm {n}) {step} steps of windows holding {('a REAL-TEXT span or (' + format(float(getattr(cfg, 'inf_copy_mix', 0.5)), '.2f') + ' of rows) random letters' if src == 'mix' else 'a REAL-TEXT span') if pool else 'a random string'} twice (6-48 {'bytes, pool ' + str(len(pool)) + ' rows' if pool else 'letters'}, loss on the "
           f"second copy only, own Adam, params {str(getattr(cfg, 'inf_copy_params', 'all'))}: {sum(p_.numel() for p_ in ps)}): SECOND COPY {f50:.3f} (first 50) -> {l50:.3f} bits a byte (last 50); "
-          f"{'STOPPED EARLY (copying formed, below ' + format(stop, '.2f') + ')' if step < n and l50 < stop else 'ran to the cap (copying not formed)' if l50 >= stop else 'reached the cap'} | {time.time() - t0:.0f}s", flush=True)
+          f"{'STOPPED EARLY (copying formed, below ' + format(stop, '.2f') + ')' if step < n and l50 < stop else 'ran to the cap (copying not formed)' if l50 >= stop else 'reached the cap'} | lr {lr0:g}"
+          f"{(' | GUARD: ' + '; '.join(('weights RESTORED (no gain)' if g[0] == 'restored' else 'step ' + str(g[0]) + ' lr ' + format(g[1], 'g') + ' loss rose to ' + format(g[2], '.2f') + ' -> restored, lr / 4') for g in guard)) if guard else ''} | {time.time() - t0:.0f}s", flush=True)
     return model.__dict__['_copy_warm']
 
 
@@ -815,11 +835,14 @@ def copy_keep_step(model, cfg, ts, x=None):
     from platypus.inference.jepa import cfg_seq_
     L0 = int(cfg_seq_(model)); rs = K['rs']; bs = int(getattr(cfg, 'inf_copy_keep_bs', 8))
     src = str(getattr(cfg, 'inf_copy_src', 'random')); pool = _copy_pool_from(x) if src in ('text', 'mix') else None
-    seqs, Ls = _copy_seqs(rs, bs, L0, pool, 0.5 if src == 'mix' else 0.0); K['src'] = (src if pool else 'random')
+    seqs, Ls = _copy_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_mix', 0.5)) if src == 'mix' else 0.0); K['src'] = (src if pool else 'random')
     X, _ = _ws_batch(model, seqs)
     lg = _ws_run(model, X, int(ts), grad_=True)
     tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
     loss = F.cross_entropy(pr.reshape(-1, pr.shape[-1]), tg.reshape(-1))
+    lb = float(loss.detach()) / math.log(2)
+    if not math.isfinite(lb) or lb > float(getattr(cfg, 'inf_copy_keep_max', 12.0)):   # kra128b GUARD: a diverged copy loss adds no gradient
+        K['skipped'] = K.get('skipped', 0) + 1; return
     ps = _copy_params(model, cfg)
     if str(getattr(cfg, 'inf_copy_params', 'all')) == 'all': (w * loss).backward()
     else:
@@ -833,7 +856,7 @@ def copy_keep_report(model, cfg, vis):
     if not K or not K['hist']: return
     h = K['hist']; f = float(np.mean(h[:50])); l = float(np.mean(h[-50:]))
     print(f"  [COPY KEEP | visit {vis}] (inf_copy_keep {float(getattr(cfg, 'inf_copy_keep', 0)):g}, every {int(getattr(cfg, 'inf_copy_keep_every', 4))} steps) "
-          f"{len(h)} copy batches ({K.get('src', 'random')}) this visit added to the real steps: SECOND COPY {f:.3f} (first 50) -> {l:.3f} bits a byte (last 50)", flush=True)
+          f"{len(h)} copy batches ({K.get('src', 'random')}) this visit added to the real steps ({K.get('skipped', 0)} skipped, loss over the guard): SECOND COPY {f:.3f} (first 50) -> {l:.3f} bits a byte (last 50)", flush=True)
     K['hist'] = []
 
 
@@ -2703,6 +2726,9 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
             except Exception as e9: _fail('inference.distill:bench_recall'); print(f"  [REAL-TEXT RECALL] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
             try: _dw_bench_diag(model, cfg, S_slot, vis)
             except Exception as e9: _fail('inference.distill:bench_diag'); print(f"  [REAL-TEXT RECALL, DIAGNOSTICS] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+            if int(getattr(cfg, 'inf_rt_swap_n', 0) or 0) > 0:                 # 15 Dec kra138: REAL-TEXT SWAP CONTROL (readout)
+                from platypus.inference.rtread import rt_swap_readout
+                rt_swap_readout(model, cfg, S_slot, vis)
             if int(getattr(cfg, 'inf_bench_swap', 0)):                          # 6 Dec kra82: NAMES ARE REPLACEABLE, measured by the trunk (readout)
                 from platypus.inference.swap import bench_swap
                 bench_swap(model, cfg, S_slot, vis)
@@ -3265,7 +3291,18 @@ def _xinv_line(D):
     xs = (D or {}).get('xinv') or []; xn = (D or {}).get('xinv_n', [0, 0]); h = xs[-200:]
     return (f" | CROSS-WORDING INVERSE HEAD (inf_distill_read_xinv): both statements found in {xn[0]} of {xn[1]} open-book rows; {len(xs)} steps"
             + (f", loss {np.mean([x[0] for x in h]):.3f} (first {np.mean([x[0] for x in xs[:50]]):.3f}), OTHER STATEMENT'S RELATION PICKED {np.mean([x[1] for x in h]):.2f} "
-               f"(chance about 1/{np.mean([x[3] for x in h]):.0f}, last 200 steps)" if xs else ""))
+               f"(chance about 1/{np.mean([x[3] for x in h]):.0f}, last 200 steps)" if xs else "")
+            + (f", ANTI-COLLAPSE (inf_distill_read_xinv_sadl) - log excitation of the codes {np.mean(D['xinv_sadl_l'][:50]):.3f} (first 50) -> "
+               f"{np.mean(D['xinv_sadl_l'][-50:]):.3f} (last 50)" if (D or {}).get('xinv_sadl_l') else ""))
+
+
+def _excite_loss(Z, ridge=0.05):
+    """kra137: - log excitation of rows Z (n, d), differentiable and scale-free: log of the mean centred-covariance eigenvalue minus the mean log
+    eigenvalue (0 when the codes spread equally over every direction, large when they collapse onto a few); a small ridge (share of the mean
+    eigenvalue) keeps it finite when n < d"""
+    Z = Z.float(); Zc = Z - Z.mean(0, keepdim=True); C = Zc.T @ Zc / max(1, Z.shape[0] - 1)
+    m = torch.diagonal(C).mean().clamp(min=1e-8); ev = torch.linalg.eigvalsh(C / m + ridge * torch.eye(C.shape[0], device=C.device))
+    return torch.log(ev.mean()) - torch.log(ev.clamp(min=1e-8)).mean()
 
 
 def _xinv_loss(model, D, H, rows):
@@ -3283,10 +3320,14 @@ def _xinv_loss(model, D, H, rows):
     Hf = H.float(); craw = hd['c'](torch.stack([Hf[r, st[2]:st[3]].mean(0) for r, _, st in S])); code = F.normalize(craw, dim=-1)
     if D.pop('spread_due', False) and craw.shape[0] >= 8:
         with torch.no_grad(): D.setdefault('spread_code', []).append(_spread_stats(craw.detach()) + _spread_stats(code.detach()))
-    g = F.normalize(hd['g'](torch.stack([torch.cat([Hf[r, st[0]], Hf[r, st[1]]]) for r, _, st in S])), dim=-1)
+    graw = hd['g'](torch.stack([torch.cat([Hf[r, st[0]], Hf[r, st[1]]]) for r, _, st in S])); g = F.normalize(graw, dim=-1)
     tgt = torch.tensor([next((j for j, (r2, k2, _) in enumerate(S) if r2 == r and k2 != k), -100) for r, k, _ in S], device=H.device)
     if int((tgt >= 0).sum()) < 4: return None
     lo = F.cross_entropy(g @ code.T / 0.1, tgt, ignore_index=-100)
+    sw = float(D.get('xinv_sadl', 0.0) or 0.0)
+    if sw > 0:                                                                 # kra137 ANTI-COLLAPSE (after SADL, arXiv 2611.21596): the head's codes,
+        ls = _excite_loss(craw) + _excite_loss(graw); lo = lo + sw * ls        #   BEFORE their L2 norm, kept spread over all directions (- log excitation)
+        D.setdefault('xinv_sadl_l', []).append(float(ls.detach()))
     with torch.no_grad(): acc = float(((g @ code.T).argmax(-1) == tgt)[tgt >= 0].float().mean())
     D.setdefault('xinv', []).append((float(lo.detach()), acc, int((tgt >= 0).sum()), len(S)))
     return lo
@@ -3433,6 +3474,7 @@ def distill_wake_loss(model, cfg):
             except Exception as e9: D['rd_swc_err'] = repr(e9)[:160]
         loss = tot / cnt; D['n'] += 1; D['losses'].append(float(np.mean(ce)) if ce else float(loss.detach()))
         if xsp and Hq is not None:                                             # kra127 CROSS-WORDING INVERSE HEAD
+            D['xinv_sadl'] = float(getattr(cfg, 'inf_distill_read_xinv_sadl', 0.0) or 0.0)
             lx = _xinv_loss(model, D, Hq, sorted(xsp.items()))
             if lx is not None: loss = loss + xw * lx
         rpk = int(getattr(cfg, 'inf_distill_replay', 0)); rpp = (D.get('rpl') or {}).get(sl)

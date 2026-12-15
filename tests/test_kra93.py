@@ -1004,7 +1004,11 @@ def test_kra127_cross_wording_inverse_head():
         m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l); l.backward()
     D = m.__dict__['_dtw']; assert D['xinv_n'][0] >= 4 and D['xinv'], (D.get('xinv_n'), D.get('xinv'))
     assert '_xinv' in m.__dict__ and not any('xinv' in n for n, _ in m.named_parameters())     # kept off the model
-    assert 'CROSS-WORDING INVERSE HEAD' in dd._xinv_line(D)
+    assert 'CROSS-WORDING INVERSE HEAD' in dd._xinv_line(D) and 'ANTI-COLLAPSE' not in dd._xinv_line(D)
+    c.inf_distill_read_xinv_sadl = 0.5                                                          # kra137: the anti-collapse term
+    m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.isfinite(l); l.backward()
+    assert D.get('xinv_sadl_l') and 'ANTI-COLLAPSE' in dd._xinv_line(D), D.get('xinv_sadl_l')
+    c.inf_distill_read_xinv_sadl = 0.0
     c.inf_distill_read_xinv = 0.0; m.__dict__['_dtw']['xinv'] = []
     l = dd.distill_wake_loss(m, c); assert not D['xinv']                                        # off: no head loss
 
@@ -1264,3 +1268,76 @@ def test_kra135_copy_mix_source():
     seqs, Ls = dd._copy_seqs(rs, 200, 256, [txt], 0.5)
     k = sum(q[:Ls] in txt for q in seqs)
     assert 60 < k < 140 and all(q[:Ls] == q[Ls + 3:2 * Ls + 3] for q in seqs), k
+
+
+def test_kra137_xinv_anti_collapse():
+    """inf_distill_read_xinv_sadl: - log excitation is ~0 for isotropic codes, large for collapsed ones, scale-free, and its gradient spreads
+    collapsed codes; off by default; _xinv_loss adds it only when D['xinv_sadl'] > 0"""
+    import torch
+    from platypus.config import Config
+    from platypus.inference import distill as dd
+    assert float(Config().inf_distill_read_xinv_sadl) == 0.0
+    g = torch.Generator().manual_seed(0)
+    iso = torch.randn(512, 16, generator=g); col = torch.randn(512, 1, generator=g) @ torch.randn(1, 16, generator=g) + 0.01 * torch.randn(512, 16, generator=g)
+    li, lc = float(dd._excite_loss(iso)), float(dd._excite_loss(col))
+    assert li < 0.1 and lc > 1.0, (li, lc)
+    assert abs(float(dd._excite_loss(10 * col)) - lc) < 1e-3
+    Z = col[:32].clone().requires_grad_(True); op = torch.optim.Adam([Z], 0.05)
+    for _ in range(200):
+        l = dd._excite_loss(Z); op.zero_grad(); l.backward(); op.step()
+    assert float(dd._excite_loss(Z)) < 0.5 * lc
+    src = open(dd.__file__).read()
+    assert "D['xinv_sadl'] = float(getattr(cfg, 'inf_distill_read_xinv_sadl'" in src and "lo = lo + sw * ls" in src
+
+
+def test_kra138_real_text_reading(capsys, monkeypatch):
+    """kra138: consistent renaming (same length, case pattern, every mention, only names seen twice; rows stay shifted windows) and the
+    real-text swap control readout (three arms per entity, prints the reading gap); both off by default"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import rtread as rt, probes
+    c0 = Config(); assert int(c0.inf_rt_swap_n) == 0 and float(c0.inf_rt_rename) == 0.0
+    rs = np.random.RandomState(0)
+    f = rt._fresh_like(b'Marie Curie-Sk', rs); assert len(f) == 14 and f[5:6] == b' ' and f[11:12] == b'-' and f[0:1].isupper() and f[6:7].isupper() and f[1:5].islower()
+    row = b'Marie Curie met Paul Langevin. Later Marie Curie left; Paris stayed.'
+    sp = [(0, 11), (16, 29), (37, 48), (55, 60)]
+    nr, k = rt.rename_row(row, rs, sp)
+    assert k == 1 and len(nr) == len(row) and b'Marie Curie' not in nr and b'Paul Langevin' in nr and b'Paris' in nr
+    assert nr[0:11] == nr[37:48]
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.eval()
+    seq = torch.tensor([list(row[:65])] * 6); x, y = seq[:, :-1], seq[:, 1:]
+    monkeypatch.setattr('platypus.inference.bytenames.by_entities', lambda b: [(0, 11), (37, 48)])
+    c.inf_rt_rename = 1.0; x2, y2 = rt.rt_rename(m, c, x, y)
+    assert torch.equal(x2[:, 1:], y2[:, :-1]) and not torch.equal(x2, x) and m.__dict__['_rtr']['rows'] == 6
+    x3, y3 = rt.rt_rename(m, c, x, y.roll(1, 1)); assert x3 is x                    # not a shifted window: untouched
+    rt.rt_rename_report(m, c, 1); assert '[CONSISTENT RENAMING | visit 1]' in capsys.readouterr().out
+    doc = 'Ada Lovelace wrote notes. ' + 'Babbage built engines in London. ' + 'Later Ada Lovelace met him again in London.'
+    G = dict(docs={'0': [doc]}, ent_name={'e1': 'Ada Lovelace', 'e2': 'London', 'e3': 'Babbage'}, ent_type={'e1': 'PER', 'e2': 'LOC', 'e3': 'PER'})
+    monkeypatch.setattr(probes, '_bench', lambda cfg: G)
+    m.__dict__['_t2s'] = {0: 0}; c.inf_rt_swap_n = 10
+    rt.rt_swap_readout(m, c, lambda d: 0, 0); out = capsys.readouterr().out
+    assert '[REAL-TEXT SWAP CONTROL | visit 1]' in out and 'READING GAP' in out and '2 entities' in out, out
+
+
+def test_kra128b_copy_warmup_guard(capsys):
+    """kra128b: a diverging warm-up (GPU kra128: 8.9 -> 55.7 bits) is caught - weights restored, lr quartered, then skipped with the original
+    weights back; the lr cap ties the warm-up lr to the main lr; a diverged copy-keep batch adds no gradient"""
+    import torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    assert float(c.inf_copy_warm_lr_cap) == 0.0 and float(c.inf_copy_warm_guard) == 1.0
+    torch.manual_seed(0); m = Model(c); m.train(); w0 = {n: p.detach().clone() for n, p in m.named_parameters()}
+    c.inf_copy_warm = 120; c.inf_copy_warm_lr = 5.0; c.inf_copy_warm_stop = 0.0; c.inf_copy_params = 'blocks'; c.inf_copy_warm_guard = 0.0
+    dd.copy_warmup(m, c, 0); out = capsys.readouterr().out
+    assert 'GUARD' in out and 'restored' in out, out
+    assert all(torch.equal(p.detach(), w0[n]) for n, p in m.named_parameters()), 'original weights back after a failed warm-up'
+    c.inf_copy_warm_lr = 0.003; c.inf_copy_warm_lr_cap = 0.1; c.lr = 0.0007; c.inf_copy_warm = 60; c.inf_copy_warm_guard = 1.0
+    dd.copy_warmup(m, c, 0); out = capsys.readouterr().out
+    assert 'lr 7e-05' in out, out
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1; c.inf_copy_keep_max = 0.0; m.zero_grad(set_to_none=True)
+    dd.copy_keep_step(m, c, 0)
+    assert all(p.grad is None for p in m.parameters()) and m.__dict__['_copy_keep']['skipped'] == 1
