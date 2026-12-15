@@ -823,6 +823,12 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             distill_wake_step(model,cfg,olds=olds,dream=locals().get('_dws_',False),dk=locals().get('_dk_',1),dkl=((locals().get('_dwk_') if locals().get('_dwk_') is not None else locals().get('kraw_t')) if (locals().get('_dws_') and float(getattr(cfg,'inf_gate_beta',0.0))>0) else None))                                             #   real forward and its backward changed a tensor in place: autograd error); the
                                                                                      #   gradients add up before the optimiser step and its whitening (11 Nov: options
                                                                                      #   inf_distill_wake_params / inf_distill_wake_proj, see distill_wake_step)
+        if float(getattr(cfg,'inf_copy_keep',0.0) or 0.0)>0:                       # 15 Dec kra131 COPY KEEP: copy rows' gradient added to every k-th step
+            try:
+                from platypus.inference.distill import copy_keep_step
+                copy_keep_step(model,cfg,dom_id,x=locals().get('x'))
+            except Exception as e_ck:
+                if not model.__dict__.get('_ck_err'): model.__dict__['_ck_err']=1; print(f"  [COPY KEEP] a step failed ({type(e_ck).__name__}: {e_ck})"[:240],flush=True)
         _ia_dist(model)
         if _pg is not None:
             with torch.no_grad():

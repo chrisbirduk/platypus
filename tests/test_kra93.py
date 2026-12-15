@@ -1056,3 +1056,211 @@ def test_kra127c_spread_readout():
     assert len(D['spread']) == 2 and len(D['spread'][0][1]) == len(m.blocks) and all(np.isfinite(v) for b in D['spread'][0][1] for v in b)
     assert D.get('spread_code') and len(D['spread_code'][0]) == 4
     ln = dd._spread_line(D, 1); assert 'HIDDEN COLLAPSE' in ln and 'block 1' in ln and 'HEAD CODES' in ln, ln
+
+
+def test_kra128_index_readout_runs():
+    """inf_index_readout (merge readouts): runs on synthetic complete-then-verify rows; byte identity supports the stored answer"""
+    import numpy as np, torch, torch.nn.functional as F
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import latmem as lm
+    assert int(Config().inf_index_readout) == 0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 160; c.ngram_emb = (2, 3); c.ngram_size = 1024
+    torch.manual_seed(0); m = Model(c); m.eval()
+    MB = [f"Note that Alpha{i} lives near Beta{i} today.".encode() for i in range(30)] + [b"Unrelated text about rivers and hills." for _ in range(10)]
+    MS = [0] * len(MB); rows = []; SUP = {}
+    for i in range(24):
+        cs = [f"Beta{i}"] + [f"Beta{(i + j) % 30}" for j in range(1, 6)]
+        grp = 'taught' if i < 12 else ('control, source stored' if i < 20 else 'fresh')
+        ans = None if grp == 'fresh' else f"Beta{i}"
+        sc = np.random.RandomState(i).randn(len(cs)); top = [cs[int(k)] for k in np.argsort(-sc)[:3]]
+        rows.append(dict(e=dict(A=f"Alpha{i}" if grp != 'fresh' else f"Zed{i}", r='lives near', ans=ans), grp=grp, cs=cs, sc=sc, topx=top, sl=0, mg=float(sc.max() - np.sort(sc)[-2])))
+        SUP[i] = {t: float(np.random.RandomState(100 + i).rand()) for t in top}
+    enc = torch.nn.Linear(128, 16); E = lambda H: F.normalize(enc(H), dim=-1); WF = lambda H: H
+    K = E(lm._states(m, list(zip(MB, MS))))
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf): lm._index_readout(m, c, 0, rows, SUP, E, K, WF, MB, MS)
+    out = buf.getvalue(); assert '[ONE INDEX' in out and 'unavailable' not in out, out
+    assert 'BYTE INDEX: taught right 1.00' in out and 'STORAGE BY SURPRISE' in out, out
+    assert 'THREE KEYS' not in out                                                   # no JEPA code -> no three-key line
+    jenc = torch.nn.Linear(128, 16); JQ = lambda H: F.normalize(jenc(H), dim=-1); JK = JQ(lm._states(m, list(zip(MB, MS))))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf): lm._index_readout(m, c, 0, rows, SUP, E, K, WF, MB, MS, JA=[(JQ, JK, ' JEPA CODE vicreg 1')])
+    out = buf.getvalue(); assert '[ONE INDEX, THREE KEYS' in out and 'unavailable' not in out, out
+    import re; v3 = float(re.search(r'THREE-KEY INDEX: taught right ([\d.]+)', out).group(1)); assert v3 >= 0.75, out
+    assert 'CODES AGREE' in out and 'SOURCE FOUND' in out and 'THREE-KEY (byte' in out, out
+
+
+def test_kra128_name_swapped_reading_rows():
+    """inf_distill_read_swap: open-book rows with fresh names for subject and answer in source, other sentence and question (answer only in
+    context); off by default; the swapped answer appears in the context and the original names are gone"""
+    import re, numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    from platypus.inference import closed_form as cf
+    assert float(Config().inf_distill_read_swap) == 0.0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 200; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_distill_wake_rows = 8
+    torch.manual_seed(0); m = Model(c); m.train()
+    pool = []
+    for i in range(12):
+        A = f'Kamito{i}'; C = f'Dusen{i}'; k = repr(('fact', A, i))
+        pool.append((f"In short, {A} lives near ".encode(), f"{C}.".encode(), 0, k, None, f"{A} resides close to {C}. ".encode()))
+        dd._RD_SUBJ[k] = A.encode()
+    m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
+    c.inf_distill_read = 1.0; c.inf_distill_read_swap = 1.0; c.inf_distill_read_xinv = 0.1; c.inf_distill_read_varset = 1.0
+    seen = []; orig = cf._ws_batch
+    cf._ws_batch = lambda model, txts: (seen.extend(txts), orig(model, txts))[1]
+    try:
+        for _ in range(2):
+            m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l); l.backward()
+    finally: cf._ws_batch = orig
+    D = m.__dict__['_dtw']; assert D['rd_swap_n'][0] >= 8 and D['rd'].get('swap'), (D.get('rd_swap_n'), D['rd'])
+    rows = [t for t in seen if b'In short, ' in t and b'lives near' in t]; assert rows
+    good = 0                                                                     # training rows hold the fresh answer in context; the swap-control
+    for t in rows:                                                               #   rows (at most 8 a call, 2 calls) deliberately do not
+        ctx, q = t.rsplit(b'In short, ', 1); subj = q.split(b' lives near ')[0]; ans = q.split(b' lives near ')[1].split(b'.')[0]
+        assert not subj.startswith(b'Kamito') and not ans.startswith(b'Dusen'), t            # fresh names (other facts' sentences may remain as distractors)
+        good += subj + b' resides close to ' + ans in ctx
+    assert good >= len(rows) - 16 and good >= 8, (good, len(rows))
+    assert 'NAME-SWAPPED ROWS' in dd._swap_line(D) and D.get('xinv')
+    assert D.get('rd_swc') and 'rd_swc_err' not in D and 'SWAP CONTROL (the context' in dd._swap_line(D), (D.get('rd_swc_err'), dd._swap_line(D))
+    assert D.get('rd_var', [0])[0] >= 4 and any(t.count(b' resides close to ') >= 3 for t in rows), D.get('rd_var')
+    assert float(Config().inf_distill_read_varset) == 0.0
+
+
+def test_kra128_stages_and_violated_expectations():
+    """inf_distill_read_stage (starting small) and inf_distill_vexp (violated expectations): off by default; stages advance with steps;
+    stage 0 rows hold the source alone; confidently wrong closed-book rows are counted"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    from platypus.inference import closed_form as cf
+    assert int(Config().inf_distill_read_stage) == 0 and float(Config().inf_distill_vexp) == 0.0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 200; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.inf_distill_wake_rows = 8
+    torch.manual_seed(0); m = Model(c); m.train()
+    pool = []
+    for i in range(12):
+        A = f'Kamito{i}'; C = f'Dusen{i}'; k = repr(('fact', A, i))
+        pool.append((f"In short, {A} lives near ".encode(), f"{C}.".encode(), 0, k, None, f"{A} resides close to {C}. ".encode()))
+        dd._RD_SUBJ[k] = A.encode()
+    m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
+    c.inf_distill_read = 0.5; c.inf_distill_read_swap = 1.0; c.inf_distill_read_stage = 1; c.inf_distill_vexp = 1.0
+    seen = []; orig = cf._ws_batch
+    cf._ws_batch = lambda model, txts: (seen.append(list(txts)), orig(model, txts))[1]
+    try:
+        for _ in range(3):
+            m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l); l.backward()
+    finally: cf._ws_batch = orig
+    D = m.__dict__['_dtw']; assert set(D['rd_stage']) == {0, 1, 2}, D['rd_stage']
+    first = [t for t in seen[0] if b'In short, ' in t and not t.startswith(b'In short')]
+    assert first and all(t.count(b'resides close to') == 1 for t in first), first        # stage 0: the source alone
+    assert D.get('vexp') and D['vexp'][1] > 0 and 'STARTING SMALL' in dd._swap_line(D) and 'VIOLATED EXPECTATIONS' in dd._swap_line(D)
+
+
+def test_kra129_copy_warmup(capsys):
+    """inf_copy_warm (copy warm-up before the first visit): off by default; trains on repeated random strings with its own optimiser,
+    lowers the second-copy loss, stops early at the threshold, leaves no gradients behind; runner calls it only on the first visit"""
+    import torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert int(Config().inf_copy_warm) == 0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train()
+    assert dd.copy_warmup(m, c, 0) is None
+    c.inf_copy_warm = 120; c.inf_copy_warm_lr = 3e-3; c.inf_copy_warm_stop = 0.0
+    w0 = [p.detach().clone() for p in m.parameters()]
+    st, f50, l50 = dd.copy_warmup(m, c, 0)
+    assert st == 120 and l50 < f50, (st, f50, l50)
+    assert any((p.detach() != q).any() for p, q in zip(m.parameters(), w0))
+    assert all(p.grad is None or float(p.grad.abs().sum()) == 0 for p in m.parameters())
+    out = capsys.readouterr().out; assert '[COPY WARM-UP | before visit 1]' in out and 'ran to the cap' in out, out
+    c.inf_copy_warm = 400; c.inf_copy_warm_stop = 50.0
+    st2, _, _ = dd.copy_warmup(m, c, 0); assert st2 == 50, st2
+    assert 'STOPPED EARLY' in capsys.readouterr().out
+    src = open(__import__('platypus.runner', fromlist=['x']).__file__).read()
+    assert "if vi==0 and int(getattr(cfg,'inf_copy_warm',0))>0" in src
+
+
+def test_kra131_copy_keep(capsys):
+    """inf_copy_keep (copy rows during every visit): off by default; adds gradient only every k-th call; the report prints and resets;
+    train.py and runner.py call it"""
+    import torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert float(Config().inf_copy_keep) == 0.0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train()
+    dd.copy_keep_step(m, c, 0); assert '_copy_keep' not in m.__dict__
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 3
+    for i in range(1, 7):
+        m.zero_grad(set_to_none=True); dd.copy_keep_step(m, c, 0)
+        g = any(p.grad is not None and float(p.grad.abs().sum()) > 0 for p in m.parameters())
+        assert g == (i % 3 == 0), (i, g)
+    assert m.training and len(m.__dict__['_copy_keep']['hist']) == 2
+    dd.copy_keep_report(m, c, 1); out = capsys.readouterr().out
+    assert '[COPY KEEP | visit 1]' in out and '2 copy batches' in out, out
+    assert m.__dict__['_copy_keep']['hist'] == []
+    assert "copy_keep_step(model,cfg,dom_id,x=locals().get('x'))" in open(__import__('platypus.train', fromlist=['x']).__file__).read()
+    assert 'copy_keep_report(model,cfg,vi+1)' in open(__import__('platypus.runner', fromlist=['x']).__file__).read()
+
+
+
+def test_kra133_copy_text_source(capsys):
+    """inf_copy_src 'text': copied spans are cut from real text (warm-up: from get(); keep: from the step's batch); default stays random"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert str(Config().inf_copy_src) == 'random'
+    rs = np.random.RandomState(0); txt = b'The river flows north past the old mill and the church.'
+    seqs, Ls = dd._copy_seqs(rs, 6, 256, [txt])
+    for q in seqs:
+        a, b = q[:Ls], q[Ls + 3:2 * Ls + 3]; assert a == b and a in txt and q[Ls:Ls + 3] == b' | ', q
+    seqs, Ls = dd._copy_seqs(rs, 6, 256, None)
+    assert all(q[:Ls] == q[Ls + 3:2 * Ls + 3] for q in seqs)
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train()
+    X = torch.tensor([list(txt[:48])] * 4)
+    c.inf_copy_src = 'text'; c.inf_copy_warm = 60; c.inf_copy_warm_stop = 0.0
+    dd.copy_warmup(m, c, 0, get=lambda: (X, X)); out = capsys.readouterr().out
+    assert 'a REAL-TEXT span' in out and 'pool 32 rows' in out, out
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1
+    dd.copy_keep_step(m, c, 0, x=X); assert m.__dict__['_copy_keep']['src'] == 'text'
+    dd.copy_keep_report(m, c, 1); assert '(text)' in capsys.readouterr().out
+
+
+
+def test_kra134_copy_blocks_only():
+    """inf_copy_params 'blocks': the warm-up and the keep rows change only blocks.* parameters"""
+    import torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    assert str(Config().inf_copy_params) == 'all'
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train()
+    c.inf_copy_params = 'blocks'; c.inf_copy_warm = 30; c.inf_copy_warm_stop = 0.0
+    w0 = {n: p.detach().clone() for n, p in m.named_parameters()}
+    dd.copy_warmup(m, c, 0)
+    ch = [n for n, p in m.named_parameters() if (p.detach() != w0[n]).any()]
+    assert ch and all(n.startswith('blocks.') for n in ch), ch
+    assert all(p.grad is None for p in m.parameters())
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1
+    dd.copy_keep_step(m, c, 0)
+    gd = [n for n, p in m.named_parameters() if p.grad is not None and float(p.grad.abs().sum()) > 0]
+    assert gd and all(n.startswith('blocks.') for n in gd), gd
+
+
+
+def test_kra135_copy_mix_source():
+    import numpy as np
+    from platypus.inference import distill as dd
+    rs = np.random.RandomState(1); txt = b'The river flows north past the old mill and the church.'
+    seqs, Ls = dd._copy_seqs(rs, 200, 256, [txt], 0.5)
+    k = sum(q[:Ls] in txt for q in seqs)
+    assert 60 < k < 140 and all(q[:Ls] == q[Ls + 3:2 * Ls + 3] for q in seqs), k

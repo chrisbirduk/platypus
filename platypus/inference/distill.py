@@ -728,6 +728,115 @@ def _dw_copy_probe(model, cfg, S_slot, ents, vis):
           f"SECOND COPY {c2:.3f} bits a byte (copying lowers the second) | FACT IN THE WINDOW: answer {fb:.3f} bits a byte vs after another fact (control) {cb:.3f}", flush=True)
 
 
+def _copy_seqs(rs, bs, L0, pool=None, mix=0.0):
+    """kra129/131/133: bs windows 'S | S.' with S of 6-48 bytes - random letters (inf_copy_src 'random'), or a span cut from REAL TEXT (pool: byte
+    strings of the training shard; kra133 inf_copy_src 'text': the same skill on in-distribution bytes, so the trunk's letter statistics are not
+    pulled towards uniform). Returns (seqs, Ls)."""
+    Ls = int(rs.randint(6, max(7, min(48, (L0 - 6) // 2)) + 1)); seqs = []
+    pool = [b for b in (pool or []) if len(b) > Ls]
+    for _ in range(bs):
+        if pool and not (mix > 0 and rs.rand() < mix):                    # kra135 inf_copy_src 'mix': a share of rows stays random letters
+            b = pool[rs.randint(len(pool))]; s0 = int(rs.randint(0, len(b) - Ls + 1)); st = bytes(b[s0:s0 + Ls])
+        else:
+            st = bytes(_COPY_ALPHA[rs.randint(0, len(_COPY_ALPHA), Ls)])
+        seqs.append(st + b' | ' + st + b'.')
+    return seqs, Ls
+
+
+_COPY_ALPHA = np.frombuffer(b'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ   ', dtype=np.uint8)
+
+
+def _copy_params(model, cfg):
+    """kra134 inf_copy_params: 'all' (every trainable parameter) or 'blocks' (the mixing blocks only: the embedding, n-gram tables, positions,
+    output heads and private per-domain parts are left alone, so the copy rows cannot pull the byte statistics towards uniform letters)"""
+    mode = str(getattr(cfg, 'inf_copy_params', 'all'))
+    if mode == 'blocks': return [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and n_.startswith('blocks.')]
+    return [p_ for p_ in model.parameters() if p_.requires_grad]
+
+
+def _copy_pool_from(x):
+    try:
+        return [bytes(r.detach().cpu().to(torch.uint8).numpy().tobytes()) for r in x] if torch.is_tensor(x) else list(x or [])
+    except Exception:
+        return []
+
+
+def copy_warmup(model, cfg, ts, get=None):
+    """15 Dec kra129 COPY WARM-UP (inf_copy_warm = max steps): before the first visit the trunk is trained on windows holding a random string
+    twice ('abc | abc.'), loss on the second copy only, with its own Adam (the main optimiser is untouched). Copying is the precursor of reading:
+    the reading curriculum asks the trunk to copy the right span, which a trunk that cannot copy at all cannot learn. Ends early when the second
+    copy costs under inf_copy_warm_stop bits a byte (mean of the last 50 steps). Prints [COPY WARM-UP]."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.jepa import cfg_seq_
+    n = int(getattr(cfg, 'inf_copy_warm', 0))
+    if n <= 0: return None
+    L0 = int(cfg_seq_(model)); rs = np.random.RandomState(int(cfg.seed) + 4242); bs = int(getattr(cfg, 'inf_copy_warm_bs', 16))
+    stop = float(getattr(cfg, 'inf_copy_warm_stop', 1.0)); t0 = time.time()
+    src = str(getattr(cfg, 'inf_copy_src', 'random')); pool = []
+    if src in ('text', 'mix') and get is not None:
+        for _ in range(8):
+            try: pool += _copy_pool_from(get()[0])
+            except Exception: break
+    ps = _copy_params(model, cfg)
+    op = torch.optim.Adam(ps, lr=float(getattr(cfg, 'inf_copy_warm_lr', 1e-3)))
+    fz = [p_ for p_ in model.parameters() if p_.requires_grad and not any(p_ is q_ for q_ in ps)]
+    hist = []; step = 0
+    for step in range(1, n + 1):
+        seqs, Ls = _copy_seqs(rs, bs, L0, pool, 0.5 if src == 'mix' else 0.0)
+        X, _ = _ws_batch(model, seqs)
+        lg = _ws_run(model, X, int(ts), grad_=True)
+        tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
+        loss = F.cross_entropy(pr.reshape(-1, pr.shape[-1]), tg.reshape(-1))
+        op.zero_grad(set_to_none=True); gs = torch.autograd.grad(loss, ps, allow_unused=True)
+        for p_, g_ in zip(ps, gs): p_.grad = g_
+        torch.nn.utils.clip_grad_norm_(ps, 1.0); op.step()
+        hist.append(float(loss.detach()) / math.log(2))
+        if step >= 50 and step % 25 == 0 and np.mean(hist[-50:]) < stop: break
+    op.zero_grad(set_to_none=True); del op
+    for p_ in fz: p_.grad = None
+    f50 = float(np.mean(hist[:50])); l50 = float(np.mean(hist[-50:]))
+    model.__dict__['_copy_warm'] = (step, f50, l50)
+    print(f"  [COPY WARM-UP | before visit 1] (inf_copy_warm {n}) {step} steps of windows holding {('a REAL-TEXT span or (half) random letters' if src == 'mix' else 'a REAL-TEXT span') if pool else 'a random string'} twice (6-48 {'bytes, pool ' + str(len(pool)) + ' rows' if pool else 'letters'}, loss on the "
+          f"second copy only, own Adam, params {str(getattr(cfg, 'inf_copy_params', 'all'))}: {sum(p_.numel() for p_ in ps)}): SECOND COPY {f50:.3f} (first 50) -> {l50:.3f} bits a byte (last 50); "
+          f"{'STOPPED EARLY (copying formed, below ' + format(stop, '.2f') + ')' if step < n and l50 < stop else 'ran to the cap (copying not formed)' if l50 >= stop else 'reached the cap'} | {time.time() - t0:.0f}s", flush=True)
+    return model.__dict__['_copy_warm']
+
+
+def copy_keep_step(model, cfg, ts, x=None):
+    """15 Dec kra131 COPY KEEP (inf_copy_keep = weight, inf_copy_keep_every = steps between): during every visit's training, a small batch of
+    'abc | abc.' windows (loss on the second copy only) adds its gradient to the real step's before the optimiser step, so copying (the precursor
+    of reading, formed by the warm-up) is not worn down by ordinary text. Stats are printed by copy_keep_report at the end of each visit."""
+    w = float(getattr(cfg, 'inf_copy_keep', 0.0) or 0.0)
+    if w <= 0: return
+    K = model.__dict__.setdefault('_copy_keep', dict(n=0, hist=[], rs=np.random.RandomState(int(cfg.seed) + 4343)))
+    K['n'] += 1
+    if K['n'] % max(1, int(getattr(cfg, 'inf_copy_keep_every', 4))) != 0: return
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.jepa import cfg_seq_
+    L0 = int(cfg_seq_(model)); rs = K['rs']; bs = int(getattr(cfg, 'inf_copy_keep_bs', 8))
+    src = str(getattr(cfg, 'inf_copy_src', 'random')); pool = _copy_pool_from(x) if src in ('text', 'mix') else None
+    seqs, Ls = _copy_seqs(rs, bs, L0, pool, 0.5 if src == 'mix' else 0.0); K['src'] = (src if pool else 'random')
+    X, _ = _ws_batch(model, seqs)
+    lg = _ws_run(model, X, int(ts), grad_=True)
+    tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
+    loss = F.cross_entropy(pr.reshape(-1, pr.shape[-1]), tg.reshape(-1))
+    ps = _copy_params(model, cfg)
+    if str(getattr(cfg, 'inf_copy_params', 'all')) == 'all': (w * loss).backward()
+    else:
+        for p_, g_ in zip(ps, torch.autograd.grad(w * loss, ps, allow_unused=True)):
+            if g_ is not None: p_.grad = g_ if p_.grad is None else p_.grad + g_
+    K['hist'].append(float(loss.detach()) / math.log(2))
+
+
+def copy_keep_report(model, cfg, vis):
+    K = model.__dict__.get('_copy_keep')
+    if not K or not K['hist']: return
+    h = K['hist']; f = float(np.mean(h[:50])); l = float(np.mean(h[-50:]))
+    print(f"  [COPY KEEP | visit {vis}] (inf_copy_keep {float(getattr(cfg, 'inf_copy_keep', 0)):g}, every {int(getattr(cfg, 'inf_copy_keep_every', 4))} steps) "
+          f"{len(h)} copy batches ({K.get('src', 'random')}) this visit added to the real steps: SECOND COPY {f:.3f} (first 50) -> {l:.3f} bits a byte (last 50)", flush=True)
+    K['hist'] = []
+
+
 def _dt_items(ents, rs, n):
     out = []
     for i in rs.choice(len(ents), min(n, len(ents)), replace=False):
@@ -2699,7 +2808,8 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
                       f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
                       + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else '')
-                      + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else ''), flush=True)
+                      + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else '')
+                      + (_swap_line(D) if float(getattr(cfg, 'inf_distill_read_swap', 0.0)) > 0 else ''), flush=True)
                 if int(getattr(cfg, 'inf_spread_readout', 0)) > 0: print(_spread_line(D, vis) + (f" | error {D['spread_err']}" if (D or {}).get('spread_err') else ''), flush=True)
         brd = {}
         if int(getattr(cfg, 'inf_distill_bridge', 0)):
@@ -3076,6 +3186,14 @@ def _kmc_pending(cfg, items):
     return out
 
 
+_RD_SYL = ['zor', 'vak', 'mel', 'brin', 'tas', 'quo', 'fen', 'dril', 'kas', 'lum', 'ost', 'yer', 'pim', 'gal', 'rud', 'sev', 'nix', 'tor', 'bel', 'cav']
+
+
+def _rd_name(rs):
+    """kra128: a fresh made-up name (two or three syllables, capitalised) for a name-swapped reading row"""
+    return ''.join(_RD_SYL[rs.randint(len(_RD_SYL))] for _ in range(2 + rs.randint(2))).capitalize().encode()
+
+
 def _xinv_spans(row, sj, ans, own0, own1):
     """kra127: the two statements of an open-book row that link the subject sj and the answer ans - in the row's own source part
     [own0, own1) and in the question+answer - as (end of first name, end of second name, relation span start, end); None if not found"""
@@ -3130,6 +3248,19 @@ def _spread_line(D, vis):
             f"or excitation before the norm with a steady one after is hidden collapse): {s_}{c_}")
 
 
+def _swap_line(D):
+    sw = ((D or {}).get('rd') or {}).get('swap') or []; n = (D or {}).get('rd_swap_n', [0, 0])
+    m9 = lambda x: float(np.mean(x)) if x else float('nan')
+    return (f" | NAME-SWAPPED ROWS (inf_distill_read_swap): {n[0]} rows got fresh names for the subject and the answer (the answer exists only in the context; "
+            f"half with a filler sentence before the question; {(D or {}).get('rd_var', [0])[0]} with a VARIATION SET - the same sentence with other fresh names), answer loss {m9(sw[:40]):.3f} (first 40) -> {m9(sw[-40:]):.3f} (last 40)"
+            + (lambda c: f" || SWAP CONTROL (the context's answer replaced by another fresh name: only the name format left): answer in context {m9([a for a, _ in c[:40]]):.3f} vs "
+               f"not in context {m9([b for _, b in c[:40]]):.3f} (first 40) -> {m9([a for a, _ in c[-40:]]):.3f} vs {m9([b for _, b in c[-40:]]):.3f} (last 40); READING = the gap"
+               if c else " || SWAP CONTROL: none yet")((D or {}).get('rd_swc') or [])
+            + (f" (error {(D or {}).get('rd_swc_err')})" if (D or {}).get('rd_swc_err') else '')
+            + (f" || STARTING SMALL (inf_distill_read_stage): steps per stage {dict(sorted((D or {}).get('rd_stage', {}).items()))} (0 source alone, 1 + other sentence and filler, 2 + variation sets)" if (D or {}).get('rd_stage') else '')
+            + (f" || VIOLATED EXPECTATIONS (inf_distill_vexp): {(D or {}).get('vexp')[0]} of {(D or {}).get('vexp')[1]} closed-book rows confidently wrong, weighted up" if (D or {}).get('vexp') else ''))
+
+
 def _xinv_line(D):
     xs = (D or {}).get('xinv') or []; xn = (D or {}).get('xinv_n', [0, 0]); h = xs[-200:]
     return (f" | CROSS-WORDING INVERSE HEAD (inf_distill_read_xinv): both statements found in {xn[0]} of {xn[1]} open-book rows; {len(xs)} steps"
@@ -3172,7 +3303,13 @@ def distill_wake_loss(model, cfg):
         pw = (D.get('w') or {}).get(sl)
         items = [pool[int(i)] for i in rs.choice(len(pool), min(k, len(pool)), replace=False, p=pw)]
         aw = float(getattr(cfg, 'inf_distill_align', 0.0)) if D.get('decl') else 0.0
-        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set(); xw = float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) if rdp > 0 else 0.0; xsp = {}
+        vxw = float(getattr(cfg, 'inf_distill_vexp', 0.0) or 0.0)
+        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set(); swp = set(); swr = float(getattr(cfg, 'inf_distill_read_swap', 0.0)); swn = {}; vsr = float(getattr(cfg, 'inf_distill_read_varset', 0.0))
+        stg_n = int(getattr(cfg, 'inf_distill_read_stage', 0) or 0); stg = 2   # 14 Dec STARTING SMALL (Elman 1993): swapped rows grow harder with curriculum steps -
+        if stg_n > 0 and rdp > 0:                                               #   stage 0: the source alone before the question; 1: + the other sentence and filler;
+            model.__dict__['_rd_steps'] = model.__dict__.get('_rd_steps', 0) + 1  #   2: + variation sets (each stage lasts inf_distill_read_stage question-row steps)
+            stg = min(2, (model.__dict__['_rd_steps'] - 1) // stg_n); D.setdefault('rd_stage', collections.Counter())[stg] += 1
+        xw = float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) if rdp > 0 else 0.0; xsp = {}
         if rdp > 0 and not int(getattr(cfg, 'inf_distill_wake_pd', 0)):        # 13 Dec kra125 READING CURRICULUM: a row becomes OPEN-BOOK - its own stored source
             from platypus.inference.jepa import cfg_seq_                       #   sentence and another fact's (random order) before the question, whose wording
             L0r = int(cfg_seq_(model)); srcs = [it[5] for it in pool if len(it) > 5 and it[5]]   #   differs from the source: the answer is READ from context
@@ -3186,17 +3323,40 @@ def distill_wake_loss(model, cfg):
                         same = [o for o in srcs if o != it[5] and sj in o]     #   that names the same subject, so only the relation picks the answer
                         D.setdefault('rd_same', [0, 0])[1] += 1
                         if same: oth = same[rs.randint(len(same))]; D['rd_same'][0] += 1
-                    room = L0r - len(it[0]) - len(it[1]) - 2
+                    q9, a9, src9 = bytes(it[0]), bytes(it[1]), bytes(it[5]); oth9 = bytes(oth) if oth and oth != it[5] else b''
+                    vsr9 = vsr if stg >= 2 else 0.0
+                    sjs = _RD_SUBJ.get(it[3], b''); ans9 = a9.split(b'.')[0]; swp9 = False
+                    if swr > 0 and rs.rand() < swr and len(sjs) >= 3 and len(ans9) >= 2 and sjs in src9 and ans9 in src9 and sjs in q9 and sjs != ans9:
+                        nA, nC = _rd_name(rs), _rd_name(rs)                    # 14 Dec kra128 NAME-SWAPPED ROW: fresh names for the subject and the answer in
+                        while nC == nA: nC = _rd_name(rs)                      #   the source, the other sentence and the question: the answer exists ONLY in
+                        f9 = lambda b: b.replace(sjs, nA).replace(ans9, nC)    #   the context, so it must be READ (the trunk cannot recall a fresh name)
+                        q9, a9, src9, oth9 = f9(q9), nC + a9[len(ans9):] if a9.startswith(ans9) else f9(a9), f9(src9), f9(oth9); swp9 = True
+                        if stg == 0: oth9 = b''                                #   starting small: the source alone
+                        D.setdefault('rd_swap_n', [0, 0])[0] += 1
+                    room = L0r - len(q9) - len(a9) - 2
                     if room >= 16:
-                        h = max(8, room // 2) if oth and oth != it[5] else room
-                        own = bytes(it[5])[-h:]; ot = bytes(oth)[-h:] if oth and oth != it[5] else b''
+                        h = max(8, room // 2) if oth9 else room
+                        own = src9[-h:]; ot = oth9[-h:] if oth9 else b''
                         cx = (own + ot) if rs.rand() < 0.5 else (ot + own)
-                        new.append((cx[-room:] + it[0],) + tuple(it[1:5]) + (None,)); obk.add(r9)
+                        if swp9 and vsr9 > 0 and rs.rand() < vsr9:              # 14 Dec VARIATION SET (Onnis et al. 2008): the same source sentence again with
+                            nA2, nC2 = _rd_name(rs), _rd_name(rs)              #   OTHER fresh names - same frame, new fillers - so the answer must be bound to
+                            v9 = src9.replace(nA, nA2).replace(nC, nC2)[-h:]   #   the asked subject, not just copied from the frame
+                            if nA2 not in (nA, nC) and nC2 not in (nA, nC) and len(cx) + len(v9) + 1 <= room:
+                                cx = (cx + b' ' + v9) if rs.rand() < 0.5 else (v9 + b' ' + cx); D.setdefault('rd_var', [0])[0] += 1
+                        if swp9 and stg >= 1 and len(srcs) > 2 and rs.rand() < 0.5:   # kra128: filler between the context and the question (the probes have it)
+                            fl9 = bytes(srcs[rs.randint(len(srcs))]); spare = room - len(cx) - 1
+                            if spare >= 16 and fl9 not in (src9, oth9): cx = cx + b' ' + fl9[-spare:]
+                        new.append((cx[-room:] + q9, a9) + tuple(it[2:5]) + (None,)); obk.add(r9)
+                        if swp9: swp.add(r9); swn[r9] = nC
+                        if not swp9:
+                            D.setdefault('rd_swap_n', [0, 0])[1] += 1
                         if xw > 0:                                             # kra127: where the row's own source sits in the context
-                            ccx = cx[-room:]; tr9 = len(cx) - len(ccx)                 #   (own first: trimmed from the left by tr9)
-                            o0, o1 = (len(ccx) - len(own), len(ccx)) if (ot and cx.endswith(own) and cx[:len(ot)] == ot) or not ot else (0, len(own) - tr9)
-                            o0 = max(0, o0)
-                            sj2 = _RD_SUBJ.get(it[3], b''); an2 = bytes(it[1]).split(b'.')[0]
+                            ccx = cx[-room:]; tr9 = len(cx) - len(ccx)                 #   (found by its bytes; trimmed from the left by tr9 when it came first)
+                            j9 = ccx.find(own)
+                            if j9 >= 0: o0, o1 = j9, j9 + len(own)
+                            elif cx.startswith(own) and tr9 < len(own): o0, o1 = 0, len(own) - tr9
+                            else: o0, o1 = 0, 0
+                            sj2 = nA if swp9 else _RD_SUBJ.get(it[3], b''); an2 = (nC if swp9 else bytes(it[1]).split(b'.')[0])
                             if len(sj2) >= 3 and len(an2) >= 2:
                                 sp9 = _xinv_spans(new[-1], sj2, an2, o0, o1) if o1 - o0 >= 8 else None
                                 D.setdefault('xinv_n', [0, 0])[1] += 1
@@ -3244,11 +3404,33 @@ def distill_wake_loss(model, cfg):
             if tl is not None:
                 t_ = tl[:n_].float(); tot = tot + (t_.exp() * (t_ - F.log_softmax(z, -1))).sum()
             else:
-                c_ = F.cross_entropy(z, X[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); tot = tot + c_; ce.append(float(c_.detach()) / n_)
+                c_ = F.cross_entropy(z, X[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); ce.append(float(c_.detach()) / n_)
+                if vxw > 0 and r9 not in obk:                                  # 14 Dec VIOLATED EXPECTATION (Stahl & Feigenson 2015): a closed-book row whose
+                    with torch.no_grad():                                      #   first answer byte the trunk predicted CONFIDENTLY and WRONGLY learns more
+                        pz = F.softmax(z[0].float(), -1); cf9, am9 = float(pz.max()), int(pz.argmax())
+                    vx9 = cf9 > 0.5 and am9 != int(X[r9, p0 + 1]); D.setdefault('vexp', [0, 0])[1] += 1
+                    if vx9: c_ = c_ * (1.0 + vxw); D['vexp'][0] += 1
+                tot = tot + c_
                 if str(it[3]).startswith('refuse|'): D.setdefault('refl', []).append(float(c_.detach()) / n_)
-                elif rdp > 0: D.setdefault('rd', dict(open=[], closed=[]))['open' if r9 in obk else 'closed'].append(float(c_.detach()) / n_)
+                elif rdp > 0: D.setdefault('rd', dict(open=[], closed=[])).setdefault('swap' if r9 in swp else ('open' if r9 in obk else 'closed'), []).append(float(c_.detach()) / n_)
             cnt += n_
         if not cnt: return 0.0
+        if swn and int(D.get('n', 0)) % 10 == 0:                               # kra128 SWAP CONTROL (readout): the same swapped rows with the answer's name in
+            try:                                                               #   the CONTEXT replaced by another fresh name (question and target unchanged):
+                ctl = []                                                       #   the loss then has only the name format to go on; reading = the gap
+                for r9, nC9 in list(swn.items())[:8]:
+                    it = items[r9]; nX = _rd_name(rs)
+                    while nX == nC9: nX = _rd_name(rs)
+                    ctl.append((it[0].replace(nC9, nX), it[1], r9))
+                Xc, _ = _ws_batch(model, [a + b for a, b, _ in ctl])
+                with torch.no_grad(): lgc = _ws_run(model, Xc, sl)
+                for j9, (a_, b_, r9) in enumerate(ctl):
+                    p0 = len(a_) - 1; n_ = min(len(b_), lgc.shape[1] - p0)
+                    if n_ <= 0: continue
+                    cc = float(F.cross_entropy(lgc[j9, p0:p0 + n_].float(), Xc[j9, p0 + 1:p0 + 1 + n_].to(lgc.device), reduction='mean'))
+                    cr = float(F.cross_entropy(lg[r9, len(items[r9][0]) - 1:len(items[r9][0]) - 1 + n_].float().detach(), X[r9, len(items[r9][0]):len(items[r9][0]) + n_].to(lg.device), reduction='mean'))
+                    D.setdefault('rd_swc', []).append((cr, cc))
+            except Exception as e9: D['rd_swc_err'] = repr(e9)[:160]
         loss = tot / cnt; D['n'] += 1; D['losses'].append(float(np.mean(ce)) if ce else float(loss.detach()))
         if xsp and Hq is not None:                                             # kra127 CROSS-WORDING INVERSE HEAD
             lx = _xinv_loss(model, D, Hq, sorted(xsp.items()))

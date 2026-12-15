@@ -558,10 +558,17 @@ class Config:
     inf_distill_wake_pd=0           #   11 Nov PROMPT DISTILLATION (after Kujanpaa et al.): 1 = soft targets - the teacher (no gradient) reads the fact's stored source
     inf_distill_read=0.0            #   13 Dec kra125 READING CURRICULUM: share of wake question rows made OPEN-BOOK (the fact's own stored source sentence + another fact's, random order, then the question in a different wording; loss on the answer) - the trunk learns to read from its own reading environment
     inf_distill_read_same=0         #   14 Dec kra126: the reading curriculum's second sentence names the SAME subject (another fact's source), so the relation must pick the answer
+    inf_distill_read_swap=0.0       #   14 Dec kra128 NAME-SWAPPED READING ROWS: this share of open-book rows gets fresh made-up names for the subject and the answer (source,
+                                    #   other sentence and question), half with a filler sentence before the question - the answer cannot be recalled, only READ
+    inf_distill_read_varset=0.0     #   14 Dec VARIATION SETS: this share of name-swapped rows also hold the same source sentence with OTHER fresh names (same frame, new fillers)
+    inf_distill_read_stage=0        #   14 Dec STARTING SMALL: swapped rows' stages last this many question-row steps (0 source alone, 1 + other sentence and filler, 2 + variation sets); 0 off
+    inf_distill_vexp=0.0            #   14 Dec VIOLATED EXPECTATIONS: a closed-book row whose first answer byte the trunk predicted confidently (p > 0.5) and wrongly is weighted x(1 + this)
     inf_distill_read_xinv=0.0       #   14 Dec kra127 CROSS-WORDING INVERSE HEAD (INTACT): in an open-book row, from the trunk's states at the ends of the two names
                                     #   in one statement (the source sentence or the question+answer), name the OTHER statement's relation bytes (in-batch contrast); weight
     inf_spread_readout=0            #   14 Dec READOUT (after SADL, arXiv 2611.21596): every N wake question-row steps, the spread of the trunk's states at each block's input BEFORE
                                     #   its normalization vs after (effective rank, excitation), and of the cross-wording head's codes before vs after their L2 norm - hidden collapse; 0 off
+    inf_index_readout=0             #   14 Dec MERGE READOUTS (brain-style simplification): on the complete-then-verify questions, one index with two keys (byte identity +
+                                    #   whitened code) vs the trunk / code alone; familiarity + recollection as one judgement; storage by surprise vs a random half
                                     #   sentence(s) before the question, the student the question alone; KL at temperature inf_distill_wake_pd_T on the answer bytes
     inf_distill_wake_pd_T=2.0       #     distillation temperature (the paper's best: 2)
     inf_distill_wake_pd_ce=0.0      #     + this x cross-entropy on the true answer bytes (0 = soft targets only)
@@ -715,6 +722,15 @@ class Config:
                                     #   store holds a live sentence 'A r ...' (read, not recorded by the name reader); no confidence used
     inf_copy_probe=0                #   3 Dec kra70 READOUT: [IN-CONTEXT COPYING] - a random string written twice, a made-up fact stated then asked (trunk only)
     inf_copy_probe_n=48
+    inf_copy_warm=0                 #  15 Dec kra129: COPY WARM-UP (max steps) before the first visit - repeated random strings, loss on the second copy only, own Adam; stops early when the second copy is cheap (the precursor of reading)
+    inf_copy_warm_stop=1.0          #   bits a byte on the second copy (mean of the last 50 steps) that ends the warm-up early
+    inf_copy_warm_lr=0.001
+    inf_copy_warm_bs=16
+    inf_copy_keep=0.0   # 15 Dec kra131: COPY KEEP weight - copy rows ('abc | abc.', loss on the second copy) added to every k-th training step of every visit
+    inf_copy_keep_every=4
+    inf_copy_keep_bs=8
+    inf_copy_params='all'   # 15 Dec kra134: 'blocks' = copy rows (warm-up and keep) train the mixing blocks only, not embeddings, n-grams, heads
+    inf_copy_src='random'   # 15 Dec kra133: 'mix' (kra135) = half text, half random letters; 'text' = the copied span is cut from REAL training text (warm-up: 8 batches drawn first; keep: the step's own batch)
                                     #     (risk-coverage of the trunk's confidence, explicit refusals)
     inf_distill_gate_pool=0         #     kra24: the gate's keep-gq threshold calibrated on the last N sleeps' right answers together (0 = one sleep)
     inf_distill_gate_leak=0.0       #     kra22: if > 0 the GATED ANSWERS threshold is calibrated so at most this share of never-read questions get a stored name

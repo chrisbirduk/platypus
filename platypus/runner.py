@@ -306,7 +306,18 @@ def run(cfg):
                 if int(getattr(cfg,'bl_adapter',0))>0 and model.__dict__.get('_bl_first_done'):   # 14 Nov BASELINE: per-episode adapters, trunk frozen after the first visit
                     from platypus.baselines import ad_train
                     ad_train(model, cfg, _gv, ts)
-                else: opt=(opt if _les_ else train_domain(model, None, meta_opt, opt, _gv, ts, prior_buffer, cfg))
+                else:
+                    if vi==0 and int(getattr(cfg,'inf_copy_warm',0))>0 and not _les_:   # 15 Dec kra129: COPY WARM-UP before the first visit
+                        try:
+                            from platypus.inference.distill import copy_warmup
+                            copy_warmup(model,cfg,ts,get=_gv)
+                        except Exception as e_cw: print(f"  [COPY WARM-UP] unavailable ({type(e_cw).__name__}: {e_cw})"[:240],flush=True)
+                    opt=(opt if _les_ else train_domain(model, None, meta_opt, opt, _gv, ts, prior_buffer, cfg))
+                    if float(getattr(cfg,'inf_copy_keep',0.0) or 0.0)>0:
+                        try:
+                            from platypus.inference.distill import copy_keep_report
+                            copy_keep_report(model,cfg,vi+1)
+                        except Exception as e_ck: print(f"  [COPY KEEP] report unavailable ({type(e_ck).__name__}: {e_ck})"[:240],flush=True)
                 model.__dict__['_bl_first_done']=True
                 if float(getattr(cfg,'bl_ewc',0.0))>0:                           # 14 Nov BASELINE: online EWC anchor and Fisher at the visit's end
                     from platypus.baselines import ewc_update
