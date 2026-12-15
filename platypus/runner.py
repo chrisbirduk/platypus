@@ -246,6 +246,14 @@ def run(cfg):
     for vi,t in enumerate(schedule):                     # v = visit (position in the stream), t = domain (head) being trained
         if vi<=_ck_from: continue                         # CHECKPOINTS: visits done before the resume
         pass_i=vi//NDOM; seen_d=sorted(set(schedule[:vi+1]))
+        _lev=int(getattr(cfg,'inf_lean_every',0) or 0)                     # 15 Dec LEAN READOUT SCHEDULE: the heavy readout-only diagnostics run on every
+        if _lev>0:                                                       #   inf_lean_every-th visit and the last visit; on the others they are switched off
+            _lk=[k_.strip() for k_ in str(getattr(cfg,'inf_lean_keys','')).split(',') if k_.strip()]   #   (the model is unchanged: readout-only options)
+            _lsv=model.__dict__.setdefault('_lean_saved',{k_:getattr(cfg,k_,0) for k_ in _lk})
+            _lst=int(os.environ.get('PLATYPUS_STOP_AFTER_VISITS','0') or 0) or len(schedule)
+            _full=((vi+1)%_lev==0) or (vi+1>=min(_lst,len(schedule)))
+            for k_ in _lk: setattr(cfg,k_,_lsv[k_] if _full else 0)
+            print(f"  [LEAN READOUTS | visit {vi+1}] (inf_lean_every {_lev}) {'FULL diagnostics this visit' if _full else 'lean visit: off ' + ', '.join(k_ for k_ in _lk if _lsv[k_])}",flush=True)
         _eo=False
         ts,_b0=infer_slot(model,cfg,train_of(t,pass_i),t,vi) if cfg.infer_ctx else (t,[])
         _gv=_ReplayGet(train_of(t,pass_i),_b0,cfg.infer_batches) if cfg.infer_ctx else train_of(t,pass_i)
@@ -313,6 +321,12 @@ def run(cfg):
                             copy_warmup(model,cfg,ts,get=_gv)
                         except Exception as e_cw: print(f"  [COPY WARM-UP] unavailable ({type(e_cw).__name__}: {e_cw})"[:240],flush=True)
                     opt=(opt if _les_ else train_domain(model, None, meta_opt, opt, _gv, ts, prior_buffer, cfg))
+                    if float(getattr(cfg,'inf_copy_protect',0.0) or 0.0)>0 or str(getattr(cfg,'inf_win_sched','') or ''):
+                        try:
+                            from platypus.inference.distill import copy_protect_report
+                            copy_protect_report(model,cfg,vi+1)
+                            if model.__dict__.get('_winsched'): print(f"  [STARTING SMALL | visit {vi+1}] (inf_win_sched) steps at each cut window length: {dict(sorted(model.__dict__.pop('_winsched').items()))}",flush=True)
+                        except Exception as e_pr: print(f"  [COPY PROTECT] report unavailable ({type(e_pr).__name__}: {e_pr})"[:240],flush=True)
                     if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:
                         try:
                             from platypus.inference.rtread import rt_rename_report

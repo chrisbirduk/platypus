@@ -736,6 +736,11 @@ class Config:
     inf_copy_params='all'   # 15 Dec kra134: 'blocks' = copy rows (warm-up and keep) train the mixing blocks only, not embeddings, n-grams, heads
     inf_rt_swap_n=0         # 15 Dec kra138 READOUT [REAL-TEXT SWAP CONTROL]: entities named twice in documents read, renamed; reading gap on the last mention (items)
     inf_rt_rename=0.0       # 15 Dec kra138 CONSISTENT RENAMING (MODEL CHANGE): share of training rows whose repeated byte-reader names get one fresh made-up string each
+    inf_jepa_obj=0.0        # 15 Dec kra139 ONE JEPA OBJECTIVE (MODEL CHANGE): LeJEPA (centre of views + SIGReg) on two wordings of one fact and question ~ declaration (weight)
+    inf_win_sched=''        # 15 Dec kra140 STARTING SMALL (MODEL CHANGE): first-visit training windows cut to these lengths in turn, e.g. '64,128' (then full length)
+    inf_copy_protect=0.0    # 15 Dec kra141 CLOSE THE SENSITIVE PERIOD (MODEL CHANGE): EWC-style pull of the copy circuit's weights to their post-warm-up values (weight)
+    inf_lean_every=0        # 15 Dec LEAN READOUT SCHEDULE: the readout-only options in inf_lean_keys run every N-th visit and the last one (0 = every visit)
+    inf_lean_keys='inf_cverify,inf_rt_eval,inf_index_readout,inf_compress_gain,inf_rt_swap_n,inf_bench_swap'
     inf_copy_mix=0.5        # 15 Dec kra136: with inf_copy_src 'mix', the share of copy rows that are random letters (the rest real text)
     inf_copy_src='random'   # 15 Dec kra133: 'mix' (kra135) = half text, half random letters; 'text' = the copied span is cut from REAL training text (warm-up: 8 batches drawn first; keep: the step's own batch)
                                     #     (risk-coverage of the trunk's confidence, explicit refusals)

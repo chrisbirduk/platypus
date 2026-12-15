@@ -811,8 +811,12 @@ def copy_warmup(model, cfg, ts, get=None):
         with torch.no_grad():
             for p_, q_ in zip(ps, snap): p_.copy_(q_)
         guard.append(('restored', lr_, float('nan')))
+    restored = any(g[0] == 'restored' for g in guard) or len(guard) > 2
     del snap
     for p_ in fz: p_.grad = None
+    if float(getattr(cfg, 'inf_copy_protect', 0.0) or 0.0) > 0 and not restored:
+        try: _copy_protect_setup(model, cfg, ts, ps, rs, bs, L0, pool, src)
+        except Exception as e_: print(f"  [COPY PROTECT] setup failed ({type(e_).__name__}: {e_})"[:240], flush=True)
     f50 = float(np.mean(hist[:50])) if hist else float('nan'); l50 = float(np.mean(hist[-50:])) if hist else float('nan')
     model.__dict__['_copy_warm'] = (step, f50, l50); model.__dict__['_copy_warm_hist'] = list(hist)
     print(f"  [COPY WARM-UP | before visit 1] (inf_copy_warm {n}) {step} steps of windows holding {('a REAL-TEXT span or (' + format(float(getattr(cfg, 'inf_copy_mix', 0.5)), '.2f') + ' of rows) random letters' if src == 'mix' else 'a REAL-TEXT span') if pool else 'a random string'} twice (6-48 {'bytes, pool ' + str(len(pool)) + ' rows' if pool else 'letters'}, loss on the "
@@ -820,6 +824,45 @@ def copy_warmup(model, cfg, ts, get=None):
           f"{'STOPPED EARLY (copying formed, below ' + format(stop, '.2f') + ')' if step < n and l50 < stop else 'ran to the cap (copying not formed)' if l50 >= stop else 'reached the cap'} | lr {lr0:g}"
           f"{(' | GUARD: ' + '; '.join(('weights RESTORED (no gain)' if g[0] == 'restored' else 'step ' + str(g[0]) + ' lr ' + format(g[1], 'g') + ' loss rose to ' + format(g[2], '.2f') + ' -> restored, lr / 4') for g in guard)) if guard else ''} | {time.time() - t0:.0f}s", flush=True)
     return model.__dict__['_copy_warm']
+
+
+def _copy_protect_setup(model, cfg, ts, ps, rs, bs, L0, pool, src, nb=16):
+    """kra141 CLOSE THE SENSITIVE PERIOD (inf_copy_protect = weight): once the warm-up has formed copying, the copy circuit's weights are
+    protected instead of re-trained - each parameter's importance for copying (squared gradient of the copy loss over nb batches, scaled to
+    mean 1) and its value now; copy_protect_step pulls them back (EWC-style) at every training step"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    Fi = [torch.zeros_like(p_) for p_ in ps]
+    for _ in range(nb):
+        seqs, Ls = _copy_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_mix', 0.5)) if src == 'mix' else 0.0)
+        X, _ = _ws_batch(model, seqs); lg = _ws_run(model, X, int(ts), grad_=True)
+        loss = F.cross_entropy(lg[:, Ls + 2:2 * Ls + 2].reshape(-1, lg.shape[-1]), X[:, Ls + 3:2 * Ls + 3].reshape(-1))
+        for f_, g_ in zip(Fi, torch.autograd.grad(loss, ps, allow_unused=True)):
+            if g_ is not None: f_.add_(g_.detach() ** 2 / nb)
+    tot = sum(f_.numel() for f_ in Fi); mu = float(sum(float(f_.sum()) for f_ in Fi) / max(1, tot)) or 1.0
+    top = float(torch.cat([f_.flatten() for f_ in Fi]).topk(max(1, tot // 100)).values.sum()) / max(1e-12, mu * tot)
+    model.__dict__['_copy_prot'] = dict(ps=ps, th=[p_.detach().clone() for p_ in ps], F=[f_ / mu for f_ in Fi], n=0, drift=[])
+    print(f"  [COPY PROTECT | after the warm-up] (inf_copy_protect {float(getattr(cfg, 'inf_copy_protect', 0)):g}) importance of {tot} weights for copying from {nb} "
+          f"copy batches (scaled to mean 1; share of the importance in the top 1% of weights {top:.2f})", flush=True)
+
+
+def copy_protect_step(model, cfg):
+    P = model.__dict__.get('_copy_prot')
+    if not P: return
+    lam = float(getattr(cfg, 'inf_copy_protect', 0.0) or 0.0); P['n'] += 1
+    with torch.no_grad():
+        for p_, t_, f_ in zip(P['ps'], P['th'], P['F']):
+            g_ = 2.0 * lam * f_ * (p_ - t_)
+            if p_.grad is None: p_.grad = g_
+            else: p_.grad.add_(g_)
+        if P['n'] % 100 == 1:
+            P['drift'].append(float(sum(float((f_ * (p_ - t_) ** 2).sum()) for p_, t_, f_ in zip(P['ps'], P['th'], P['F']))))
+
+
+def copy_protect_report(model, cfg, vis):
+    P = model.__dict__.get('_copy_prot')
+    if P and P['drift']:
+        print(f"  [COPY PROTECT | visit {vis}] importance-weighted drift of the copy weights from their post-warm-up values: {P['drift'][0]:.4g} (first) -> "
+              f"{P['drift'][-1]:.4g} (last) over {P['n']} steps", flush=True)
 
 
 def copy_keep_step(model, cfg, ts, x=None):
@@ -3293,7 +3336,51 @@ def _xinv_line(D):
             + (f", loss {np.mean([x[0] for x in h]):.3f} (first {np.mean([x[0] for x in xs[:50]]):.3f}), OTHER STATEMENT'S RELATION PICKED {np.mean([x[1] for x in h]):.2f} "
                f"(chance about 1/{np.mean([x[3] for x in h]):.0f}, last 200 steps)" if xs else "")
             + (f", ANTI-COLLAPSE (inf_distill_read_xinv_sadl) - log excitation of the codes {np.mean(D['xinv_sadl_l'][:50]):.3f} (first 50) -> "
-               f"{np.mean(D['xinv_sadl_l'][-50:]):.3f} (last 50)" if (D or {}).get('xinv_sadl_l') else ""))
+               f"{np.mean(D['xinv_sadl_l'][-50:]):.3f} (last 50)" if (D or {}).get('xinv_sadl_l') else "")
+            + _jobj_line(D))
+
+
+def _jobj_line(D):
+    j = (D or {}).get('jobj') or []
+    if not j: return ""
+    out = []
+    for k in ('para', 'qd'):
+        v = [x for x in j if x[0] == k]
+        if v: out.append(f"{'two wordings of one fact' if k == 'para' else 'question ~ declaration'} ({len(v)} steps) loss {np.mean([x[1] for x in v[:50]]):.3f} -> {np.mean([x[1] for x in v[-50:]]):.3f}, "
+                         f"code effective rank {np.nanmean([x[2] for x in v[:50]]):.1f} -> {np.nanmean([x[2] for x in v[-50:]]):.1f} of 64")
+    return " || ONE JEPA OBJECTIVE (inf_jepa_obj, LeJEPA: centre of the views + SIGReg): " + " | ".join(out)
+
+
+def _lejepa_views(model, key, A, B, lam=0.05, dim=64):
+    """kra139 ONE JEPA OBJECTIVE (inf_jepa_obj): LeJEPA on paired views (rows of A and B: two views of the same content) - a projector kept
+    off the model (own optimizer, like the cross-wording head) maps trunk states to dim-d codes; each view is pulled to the centre of its
+    pair, and SIGReg (Epps-Pulley, as the dream selector) keeps the codes isotropic Gaussian instead of collapsing. Returns (loss, eff. rank)."""
+    from platypus.inference.jepa import _sigreg_le
+    if A.shape[0] < 4: return None, float('nan')
+    hs = model.__dict__.setdefault('_jobj', {}); d = A.shape[-1]
+    if key not in hs:
+        pj = torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.GELU(), torch.nn.Linear(256, dim)).to(A.device)
+        hs[key] = (pj, torch.optim.AdamW(pj.parameters(), 1e-3))
+    pj, op = hs[key]
+    if any(p_.grad is not None for p_ in pj.parameters()): op.step(); op.zero_grad(set_to_none=True)
+    za, zb = pj(A.float()), pj(B.float()); c = (za + zb) / 2
+    pred = ((za - c) ** 2).sum(-1).mean() + ((zb - c) ** 2).sum(-1).mean()
+    Z = torch.cat([za, zb]); sig = _sigreg_le(Z)
+    with torch.no_grad():
+        Zc = Z - Z.mean(0); ev = torch.linalg.eigvalsh(Zc.T @ Zc / max(1, Z.shape[0] - 1)).clamp(min=0); er = float(ev.sum() ** 2 / (ev ** 2).sum().clamp(min=1e-12))
+    return (1 - lam) * pred + lam * sig, er
+
+
+def _para_views(H, rows):
+    """kra139: the two statements of each open-book row (the stored source sentence and the question+answer: two wordings of one fact) -
+    mean trunk state over each statement's relation bytes, as paired views"""
+    A, B = [], []
+    for r, sts in rows:
+        if len(sts) < 2: continue
+        s0, s1 = sts[0], sts[1]
+        if s0[3] > H.shape[1] or s1[3] > H.shape[1] or s0[3] <= s0[2] or s1[3] <= s1[2]: continue
+        A.append(H[r, s0[2]:s0[3]].float().mean(0)); B.append(H[r, s1[2]:s1[3]].float().mean(0))
+    return (torch.stack(A), torch.stack(B)) if A else (None, None)
 
 
 def _excite_loss(Z, ridge=0.05):
@@ -3410,7 +3497,7 @@ def distill_wake_loss(model, cfg):
         if spn > 0 and int(D.get('n', 0)) % spn == 0:
             try: _spread_probe(model, X, sl, D); D['spread_due'] = True
             except Exception as e_: D['spread_err'] = repr(e_)[:200]
-        if aw > 0 or xsp: lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
+        if aw > 0 or xsp or (float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0) > 0 and D.get('decl')): lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
         else: lg = _ws_run(model, X, sl, grad_=True); Hq = None
         if str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem':        # 16 Nov SPARSE MEMORY LAYER: the slots read where the answers are predicted
             from platypus.inference.smf import smf_note
@@ -3477,6 +3564,12 @@ def distill_wake_loss(model, cfg):
             D['xinv_sadl'] = float(getattr(cfg, 'inf_distill_read_xinv_sadl', 0.0) or 0.0)
             lx = _xinv_loss(model, D, Hq, sorted(xsp.items()))
             if lx is not None: loss = loss + xw * lx
+            jw9 = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0)
+            if jw9 > 0:                                                        # kra139 ONE JEPA OBJECTIVE, view kind 1: two wordings of one fact
+                A9, B9 = _para_views(Hq, sorted(xsp.items()))
+                if A9 is not None:
+                    lj9, er9 = _lejepa_views(model, 'para', A9, B9)
+                    if lj9 is not None: loss = loss + jw9 * lj9; D.setdefault('jobj', []).append(('para', float(lj9.detach()), er9))
         rpk = int(getattr(cfg, 'inf_distill_replay', 0)); rpp = (D.get('rpl') or {}).get(sl)
         if rpk > 0 and rpp:                                                    # SOURCE REPLAY: next-byte loss on stored source sentences of this slot
             pw_ = (D.get('rpw') or {}).get(sl); pw_ = (np.asarray(pw_, float) / float(np.sum(pw_))) if pw_ is not None and len(pw_) == len(rpp) and np.sum(pw_) > 0 else None
@@ -3484,7 +3577,8 @@ def distill_wake_loss(model, cfg):
             Xs, Ms = _ws_batch(model, ss); lgs = _ws_run(model, Xs, sl, grad_=True); T9 = lgs.shape[1]; ms = Ms[:, 1:T9 + 1].float()
             cs = F.cross_entropy(lgs.reshape(-1, lgs.shape[-1]).float(), Xs[:, 1:T9 + 1].reshape(-1), reduction='none').view(ms.shape)
             lr_ = (cs * ms).sum() / ms.sum().clamp(min=1); loss = loss + float(getattr(cfg, 'inf_distill_replay_w', 1.0)) * lr_; D['rl'].append(float(lr_.detach()))
-        if aw > 0 and Hq is not None:                                          # VIEW ALIGNMENT: the question's state where it predicts the answer ~ the
+        jw = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0) if D.get('decl') else 0.0
+        if (aw > 0 or jw > 0) and Hq is not None:                             # VIEW ALIGNMENT: the question's state where it predicts the answer ~ the
             dec = [D['decl'].get(it[3]) for it in items]                       #   declaration's state where it predicts it (taught facts only)
             ix = [j for j, d_ in enumerate(dec) if d_ is not None and len(items[j][0]) - 1 < Hq.shape[1]]
             if ix:
@@ -3495,7 +3589,10 @@ def distill_wake_loss(model, cfg):
                 ok = [(j, n) for n, j in enumerate(ix) if Hd is not None and dec[j][1] < Hd.shape[1]]
                 if ok:
                     hq = torch.stack([Hq[j, len(items[j][0]) - 1] for j, n in ok]).float(); hd = torch.stack([Hd[n, dec[j][1]] for j, n in ok]).float()
-                    al = (1 - F.cosine_similarity(hq, hd, dim=-1)).mean(); loss = loss + aw * al; D['al'].append(float(al.detach()))
+                    if aw > 0: al = (1 - F.cosine_similarity(hq, hd, dim=-1)).mean(); loss = loss + aw * al; D['al'].append(float(al.detach()))
+                    if jw > 0:                                                 # kra139 ONE JEPA OBJECTIVE, view kind 2: question ~ its declaration
+                        lj9, er9 = _lejepa_views(model, 'qd', hq, hd)
+                        if lj9 is not None: loss = loss + jw * lj9; D.setdefault('jobj', []).append(('qd', float(lj9.detach()), er9))
         rtk = int(getattr(cfg, 'inf_distill_rtx', 0)); rtp = (D.get('rtx') or {}).get(sl)
         if rtk > 0 and rtp:                                                    # REAL-TEXT REPLAY: next-byte loss on replayed benchmark sentences of this slot
             pw3 = (D.get('rtxw') or {}).get(sl); pw3 = pw3 if pw3 is not None and len(pw3) == len(rtp) else None

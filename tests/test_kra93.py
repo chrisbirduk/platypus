@@ -1087,6 +1087,7 @@ def test_kra128_index_readout_runs():
     with contextlib.redirect_stdout(buf): lm._index_readout(m, c, 0, rows, SUP, E, K, WF, MB, MS)
     out = buf.getvalue(); assert '[ONE INDEX' in out and 'unavailable' not in out, out
     assert 'BYTE INDEX: taught right 1.00' in out and 'STORAGE BY SURPRISE' in out, out
+    assert 'LATENT-NOVEL half' in out and 'LATENT MIDDLE half' in out and 'latent novelty median' in out, out   # kra142
     assert 'THREE KEYS' not in out                                                   # no JEPA code -> no three-key line
     jenc = torch.nn.Linear(128, 16); JQ = lambda H: F.normalize(jenc(H), dim=-1); JK = JQ(lm._states(m, list(zip(MB, MS))))
     buf = io.StringIO()
@@ -1341,3 +1342,44 @@ def test_kra128b_copy_warmup_guard(capsys):
     c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1; c.inf_copy_keep_max = 0.0; m.zero_grad(set_to_none=True)
     dd.copy_keep_step(m, c, 0)
     assert all(p.grad is None for p in m.parameters()) and m.__dict__['_copy_keep']['skipped'] == 1
+
+
+
+def test_kra139_to_141_jepa_objective_window_schedule_protect(capsys):
+    """kra139 ONE JEPA OBJECTIVE helpers (paired views -> LeJEPA loss, effective rank; para views from statement spans); kra140 window
+    schedule wired in train.py; kra141 copy protection: importance computed after a warm-up, pull-back gradient toward the saved weights"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    c0 = Config(); assert float(c0.inf_jepa_obj) == 0.0 and str(c0.inf_win_sched) == '' and float(c0.inf_copy_protect) == 0.0
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train()
+    A = torch.randn(32, 64, requires_grad=True); B = A.detach() + 0.1 * torch.randn(32, 64)
+    l, er = dd._lejepa_views(m, 'qd', A, B); assert torch.isfinite(l) and er > 1.0
+    l.backward(); assert A.grad is not None and '_jobj' in m.__dict__ and not any('jobj' in n for n, _ in m.named_parameters())
+    assert dd._lejepa_views(m, 'qd', A[:3], B[:3])[0] is None
+    H = torch.randn(4, 40, 64); a9, b9 = dd._para_views(H, [(0, [(1, 2, 3, 8), (10, 12, 14, 20)]), (2, [(1, 2, 5, 9), (11, 13, 15, 19)]), (3, [(1, 2, 3, 8)])])
+    assert a9.shape == (2, 64) and torch.allclose(a9[0], H[0, 3:8].mean(0)) and torch.allclose(b9[1], H[2, 15:19].mean(0))
+    assert 'ONE JEPA OBJECTIVE' in dd._jobj_line(dict(jobj=[('para', 1.0, 5.0), ('qd', 2.0, 7.0)]))
+    src = open(__import__('platypus.train', fromlist=['x']).__file__).read()
+    assert "_ws9=str(getattr(cfg,'inf_win_sched','') or '')" in src and 'copy_protect_step(model,cfg)' in src
+    c.inf_copy_warm = 60; c.inf_copy_warm_lr = 3e-3; c.inf_copy_warm_stop = 0.0; c.inf_copy_params = 'blocks'; c.inf_copy_protect = 0.1
+    dd.copy_warmup(m, c, 0); out = capsys.readouterr().out
+    P = m.__dict__.get('_copy_prot'); assert P and '[COPY PROTECT | after the warm-up]' in out, out
+    assert abs(float(sum(f.sum() for f in P['F'])) / sum(f.numel() for f in P['F']) - 1.0) < 1e-3
+    with torch.no_grad(): P['ps'][0].add_(1.0)
+    m.zero_grad(set_to_none=True); dd.copy_protect_step(m, c)
+    g = P['ps'][0].grad; assert g is not None and float((g * 1.0).sum()) > 0          # pulls back toward the saved value
+    dd.copy_protect_report(m, c, 1); assert '[COPY PROTECT | visit 1]' in capsys.readouterr().out
+
+
+def test_lean_readout_schedule():
+    """inf_lean_every: off by default; only readout-only options are listed; runner switches them off on lean visits and restores them"""
+    from platypus.config import Config
+    c = Config(); assert int(c.inf_lean_every) == 0
+    keys = [k.strip() for k in c.inf_lean_keys.split(',')]
+    assert set(keys) == {'inf_cverify', 'inf_rt_eval', 'inf_index_readout', 'inf_compress_gain', 'inf_rt_swap_n', 'inf_bench_swap'}
+    assert all(hasattr(c, k) for k in keys)
+    src = open(__import__('platypus.runner', fromlist=['x']).__file__).read()
+    assert "for k_ in _lk: setattr(cfg,k_,_lsv[k_] if _full else 0)" in src and '[LEAN READOUTS | visit' in src

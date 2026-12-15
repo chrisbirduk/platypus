@@ -299,6 +299,12 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:                       # 15 Dec kra138 CONSISTENT RENAMING (after the store write: the store keeps the original)
             from platypus.inference.rtread import rt_rename
             x,y=rt_rename(model,cfg,x,y)
+        _ws9=str(getattr(cfg,'inf_win_sched','') or '')
+        if _ws9 and int(getattr(model,'_visit',0) or 0)==0:                     # 15 Dec kra140 STARTING SMALL (Elman 1993; infants' short memory): in the first
+            _wl9=[int(a_) for a_ in _ws9.split(',') if a_.strip()]                #   visit the training windows are cut to these lengths, one stage each
+            _ph9=int(step*(len(_wl9)+1)/max(1,int(cfg.steps_per_task)))           #   (equal shares of the steps, the last share at full length)
+            if _ph9<len(_wl9) and _wl9[_ph9]<x.shape[1]:
+                x,y=x[:,:_wl9[_ph9]],y[:,:_wl9[_ph9]]; model.__dict__.setdefault('_winsched',{}).setdefault(_wl9[_ph9],0); model.__dict__['_winsched'][_wl9[_ph9]]+=1
         if step==0 or (cfg.ctx_carry and getattr(get,'fresh',False)): _CARRY['st']={}          # CONTINUOUS CONTEXT: empty memory at a visit start / lane restart
         if cfg.slot_mem and step==0: _CARRY['slot']=dom_id; _CARRY['sm']=model.__dict__.setdefault('_smem',{})   # SLOT MEMORY of this visit's slot
         model.__dict__.pop('_pairA',None)
@@ -826,6 +832,12 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             distill_wake_step(model,cfg,olds=olds,dream=locals().get('_dws_',False),dk=locals().get('_dk_',1),dkl=((locals().get('_dwk_') if locals().get('_dwk_') is not None else locals().get('kraw_t')) if (locals().get('_dws_') and float(getattr(cfg,'inf_gate_beta',0.0))>0) else None))                                             #   real forward and its backward changed a tensor in place: autograd error); the
                                                                                      #   gradients add up before the optimiser step and its whitening (11 Nov: options
                                                                                      #   inf_distill_wake_params / inf_distill_wake_proj, see distill_wake_step)
+        if float(getattr(cfg,'inf_copy_protect',0.0) or 0.0)>0 and model.__dict__.get('_copy_prot'):   # 15 Dec kra141 CLOSE THE SENSITIVE PERIOD
+            try:
+                from platypus.inference.distill import copy_protect_step
+                copy_protect_step(model,cfg)
+            except Exception as e_cp:
+                if not model.__dict__.get('_cp_err'): model.__dict__['_cp_err']=1; print(f"  [COPY PROTECT] a step failed ({type(e_cp).__name__}: {e_cp})"[:240],flush=True)
         if float(getattr(cfg,'inf_copy_keep',0.0) or 0.0)>0:                       # 15 Dec kra131 COPY KEEP: copy rows' gradient added to every k-th step
             try:
                 from platypus.inference.distill import copy_keep_step

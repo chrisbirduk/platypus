@@ -835,7 +835,23 @@ def _index_readout(model, cfg, vis, rows, SUP, E, K, WF, MB, MS, JA=None):
     hi = set(np.argsort(-np.where(ok, bpb, -1e9))[:n2].tolist()); rnd = set(random.Random(vis + 17).sample([j for j in range(len(MB)) if ok[j]], n2))
     oo = np.argsort(np.where(ok, bpb, np.inf)); nv = int(ok.sum()); mid = set(oo[nv // 4: nv // 4 + n2].tolist())   # 14 Dec: GOLDILOCKS band (Kidd et al.
     st = []                                                                                                     #   2012): the middle half of surprise
-    for nm, keep in (('SURPRISING half', hi), ('MIDDLE half (Goldilocks)', mid), ('RANDOM half', rnd)):
+    arms_st = [('SURPRISING half', hi), ('MIDDLE half (Goldilocks)', mid), ('RANDOM half', rnd)]
+    nov_note = ''
+    try:                                                                                        # 15 Dec kra142 LATENT NOVELTY (Goldilocks on meaning, not spelling):
+        jx = [j for j in range(len(MB)) if ok[j]]                                               #   1 - the highest cosine of a stored sentence's whitened code
+        Hs = _states(model, [(MB[j], MS[j]) for j in jx])                                       #   to any OTHER stored sentence's (near-duplicates score low)
+        with torch.no_grad():
+            Zs = torch.cat([F.normalize(E(WF(Hs[i:i + 512])), dim=-1) for i in range(0, len(Hs), 512)])
+            mxl = []
+            for i in range(0, len(Zs), 512):
+                S_ = Zs[i:i + 512] @ Zs.t(); r_ = torch.arange(S_.shape[0]); S_[r_, i + r_] = -1.0; mxl.append(S_.max(1).values)
+            mx = torch.cat(mxl).cpu().numpy()
+        nov = np.full(len(MB), np.nan); nov[jx] = 1.0 - mx; okn = np.isfinite(nov); nn = int(okn.sum()); h2 = nn // 2
+        on = np.argsort(np.where(okn, -nov, np.inf)); arms_st.append(('LATENT-NOVEL half', set(on[:h2].tolist())))
+        om = np.argsort(np.where(okn, nov, np.inf)); arms_st.append(('LATENT MIDDLE half (Goldilocks on meaning)', set(om[nn // 4: nn // 4 + h2].tolist())))
+        nov_note = f" | latent novelty median {np.nanmedian(nov):.3f}"
+    except Exception as e_: nov_note = f" | LATENT NOVELTY unavailable ({type(e_).__name__}: {e_})"[:160]
+    for nm, keep in arms_st:
         kept = collections.defaultdict(list); rt = collections.defaultdict(list)
         for ri in sel:
             r = rows[ri]; ans = r['e']['ans']; g = r['grp']
@@ -844,7 +860,7 @@ def _index_readout(model, cfg, vis, rows, SUP, E, K, WF, MB, MS, JA=None):
         st.append(f"{nm}: source kept " + ", ".join(f"{g} {m_(kept[g]):.2f}" for g in kept) + "; byte index right " + ", ".join(f"{g} {m_(rt[g]):.2f}" for g in rt))
     print(f"  [ONE INDEX | visit {vis + 1}] (readout, inf_index_readout; {len(sel)} questions, {len(MB)} stored sentences) || {ln} || JUDGEMENT, familiarity (trunk margin) "
           f"+ recollection (two-key support): {_belief_lines(jud['sp'], jud['rt'], jud['cal'])} | familiarity alone: {_belief_lines(fam['sp'], fam['rt'], fam['cal'])} || "
-          f"STORAGE BY SURPRISE (bits a byte, median {np.nanmedian(bpb):.2f}): " + " || ".join(st) + f" || {time.time() - t0:.0f}s", flush=True)
+          f"STORAGE BY SURPRISE (bits a byte, median {np.nanmedian(bpb):.2f}{nov_note}): " + " || ".join(st) + f" || {time.time() - t0:.0f}s", flush=True)
     if l3: print(f"  [ONE INDEX, THREE KEYS | visit {vis + 1}] (readout, inf_index_readout with inf_cverify_jepa){l3}", flush=True)
 
 
