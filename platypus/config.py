@@ -987,6 +987,7 @@ class Config:
     inf_bytes_sep_keep=0.6          #   1 Dec kra66-B: a separator learned before stays one while its edge rate is at least this (hysteresis)
     inf_bytes_sep_mdl=0             #   5 Dec kra76: separators chosen by description length (any content) instead of edge rates
     inf_bytes_sep_mdl_n=6000
+    inf_bytes_sep_guard=0           #   17 Dec kra147: refuse a learned separator (but the commonest) whose stripped tokens are not read on their own ('Anbelzo' -> 'nbelzo')
     inf_bytes_burst=0               #   5 Dec kra78: a rare token is a name only if BURSTY (Katz, over episodes of the sentences read) at least this (1.5)
     inf_bytes_bprobe=0              #   6 Dec kra79: readout - word boundaries from the trunk's states on space-free text (self-taught probe); rule-world facts read without spaces
     inf_bytes_av=0                  #   6 Dec kra80: readout - FAMILIAR CHUNKS by accessor variety + the boundary probe outside them; rule-world facts parsed on space-free text

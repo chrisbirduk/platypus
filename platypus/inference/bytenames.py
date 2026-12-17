@@ -143,6 +143,20 @@ def by_refresh(cfg, vis, force=False):
         SEP = set(SEP) | _sep_mdl(T, int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)))   #   (guarded run: alone it took only ' ' on the first
                                                                        #   reservoir, '.' stayed on names, rule-world facts read 0/87);
                                                                        #   together: prose keeps ' ' , . and code gains the space
+    _BY['sep_rej'] = {}
+    if int(getattr(cfg, 'inf_bytes_sep_guard', 0)) and len(SEP) > 1:           # 17 Dec kra147 SEPARATOR EDGE TEST (audit 16 Dec: local runs learned
+        top_ = max(SEP, key=lambda c: occ[c])                                  #   'A', 'E', 'R', 'Z' as separators, so names lost their first letter,
+        for c in sorted(SEP - {top_}):                                         #   'Anbelzo' read as 'nbelzo'; rule-world facts 1.00 -> 0.67): the
+            oth_ = ''.join(SEP - {c}); T0c = collections.Counter()             #   edge-byte test, applied to each separator but the commonest (whose
+            for s in T: T0c.update(re.split('[' + re.escape(oth_) + ']+', s))  #   tokens the test reads): split by the OTHER separators, a token with
+            al_ = ok_ = aw_ = ow_ = 0                                          #   the byte at its edge, stripped of it, must be read on its own
+            for tk, n_ in T0c.items():                                         #   elsewhere ('word,' -> 'word'); a capital is not ('Anbelzo' ->
+                if len(tk) >= 2 and (tk[0] == c or tk[-1] == c) and tk.strip(c):   #   'nbelzo', 'At' -> 't'). Share = the larger of: over
+                    h_ = T0c.get(tk.strip(c), 0) > 0; aw_ += n_; ow_ += n_ * h_    #   reads, and over distinct tokens read twice or more
+                    if n_ >= 2: al_ += 1; ok_ += h_                            #   (offline, sepfix/t_sep.py, 4 reservoir mixes: letters 0.12-0.38,
+            sh_ = max(ow_ / aw_ if aw_ else 1.0, ok_ / al_ if al_ else 0.0)    #   punctuation 0.59-0.96, '$' 0.59-0.89)
+            if sh_ < 0.5: _BY['sep_rej'][c] = round(sh_, 2)
+        SEP = SEP - set(_BY['sep_rej'])
     _BY['erate'] = {c: round(edg[c] / occ[c], 2) for c, _ in occ.most_common(6)}   #   rate stays above inf_bytes_sep_keep (a lexicon of phrases on LaTeX-heavy text
     INNER = max(SEP, key=lambda c: occ[c]) if SEP else None                    #   once took the space out: kra66-B safety run, visit 3); edge rates printed
     if _BY.get('INNER') in SEP: INNER = _BY['INNER']                           #   the byte inside names stays the same while it is still a separator
@@ -194,7 +208,7 @@ def by_refresh(cfg, vis, force=False):
         if t_ is not None and (t_.group(1), t_.group(2), t_.group(3)) == (mm.group(1), mm.group(2), mm.group(3)): ok_ += 1
         elif len(bad_) < 4: bad_.append((o.decode('latin-1'), tuple(x.decode('latin-1') for x in (t_.group(1), t_.group(2), t_.group(3))) if t_ else None))
     print(f"  [BYTE NAMES | visit {vis + 1}] lexicon {len(lex)} units learned on {len(T)} sentences read ({'raw bytes' if _BY['raw'] else 'lower-cased, spaces removed'}; refresh {_BY['nref']}) | "
-          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
+          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
     if _BY.get('burst'):                                                      # kra78 readout

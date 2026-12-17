@@ -1503,3 +1503,30 @@ def test_jepa_mv_reader_multiview():
     c.inf_jepa_mv_center = 1; m3 = Model(c); _, er_cen = dd._jepa_mv(m3, c, H.detach(), rows, items)
     assert er_cen > er_raw, (er_cen, er_raw)                                      # centring removes the shared direction
     D = {'jobj': [('mv', 1.0, 3.0), ('mv', 0.5, 4.0)]}; assert 'MULTI-VIEW' in dd._jobj_line(D)
+
+
+def test_kra147_separator_edge_test():
+    """17 Dec kra147: a capital learned as a separator ('Records' -> 'R' + 'ecords') is refused by the edge test; space, comma and
+    full stop stay; off by default"""
+    import random, types
+    from platypus.inference import bytenames as BN
+    def run(guard):
+        rs = random.Random(0); syl = ['an', 'ar', 'bel', 'zo', 'qui', 'tor', 'mi', 'ka']
+        nm = lambda: (lambda n: n[0].upper() + n[1:])(''.join(rs.choice(syl) for _ in range(rs.randint(2, 3))))
+        names = [nm() for _ in range(60)]
+        words = 'the a of and to in is was he she it they we on at for with as by from that this which old new small large red'.split()
+        res = []
+        for i in range(3000):
+            if i % 2: res.append(f"{rs.choice(['', 'At the office, ', 'Records show that '])}{rs.choice(names)} is supervised by {rs.choice(names)}.".encode())
+            else: res.append((' '.join(rs.choice(words) for _ in range(rs.randint(5, 9))).capitalize() + rs.choice([', and ' + rs.choice(words), '']) + '.').encode())
+        old = dict(BN._BY); BN._BY['res'] = __import__('collections').deque(res, maxlen=6000); BN._BY['n_add'] = len(res); BN._BY['SEP'] = None; BN._BY['INNER'] = None
+        try:
+            BN.by_refresh(types.SimpleNamespace(inf_bytes_raw=1, inf_bytes_sep_mdl=1, inf_bytes_sep_guard=guard), 0, force=True)
+            return set(BN._BY['SEP']), dict(BN._BY['sep_rej'])
+        finally:
+            BN._BY.clear(); BN._BY.update(old)
+    from platypus.config import Config
+    assert Config().inf_bytes_sep_guard == 0
+    s0, r0 = run(0); s1, r1 = run(1)
+    assert 'R' in s0 and not r0, (s0, r0)                                         # the failure: a capital learned as a separator
+    assert 'R' not in s1 and 'R' in r1 and {' ', ',', '.'} <= s1, (s1, r1)        # refused; punctuation and space kept
