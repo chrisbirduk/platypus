@@ -261,7 +261,13 @@ def _inf_sleep_body(model,cfg,t,ts,vals,olds_,S_slot):
         try: _reader_gold_readout(S_,cfg,int(model.__dict__.get('_visit',0)))
         except Exception as e9_: _fail('inference.sleep:reader_gold'); print(f"  [READER vs GOLD] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
     if int(getattr(cfg,'inf_jd',0)):
-        try: _jd_train(model,cfg,S_)                                            # cg26 JEPA DREAM SELECTOR (trained every sleep, before the splicing it chooses for)
+        try:                                                                    # cg26 JEPA DREAM SELECTOR (trained every sleep, before the splicing it chooses for)
+            if int(getattr(cfg,'inf_jd_rng_iso',0)):                            # 17 Dec kra129 RNG-NEUTRAL SELECTOR: its heads' initialisation, batches and SIGReg
+                _dv9=[torch.cuda.current_device()] if torch.cuda.is_available() else []   #   directions draw from a forked torch stream seeded by (seed, visit),
+                with torch.random.fork_rng(devices=_dv9):                      #   so training the selector leaves the run's own random stream untouched and a
+                    torch.manual_seed((int(getattr(cfg,'seed',0))*1000003+7919*int(model.__dict__.get('_visit',0))+17)%(2**62))   #   JEPA-dreams run and its random-dreams
+                    _jd_train(model,cfg,S_)                                    #   control differ only by the dreams themselves
+            else: _jd_train(model,cfg,S_)
         except Exception as e_:
             _fail('inference.sleep:173')
             import traceback as _tb; print(f"  [inference JEPA DREAMS | TRAIN] FAILED: {type(e_).__name__}: {e_} | {_tb.format_exc()[-500:]!r}",flush=True)

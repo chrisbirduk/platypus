@@ -737,12 +737,25 @@ class Config:
     inf_rt_swap_n=0         # 15 Dec kra138 READOUT [REAL-TEXT SWAP CONTROL]: entities named twice in documents read, renamed; reading gap on the last mention (items)
     inf_rt_rename=0.0       # 15 Dec kra138 CONSISTENT RENAMING (MODEL CHANGE): share of training rows whose repeated byte-reader names get one fresh made-up string each
     inf_jepa_obj=0.0        # 15 Dec kra139 ONE JEPA OBJECTIVE (MODEL CHANGE): LeJEPA (centre of views + SIGReg) on two wordings of one fact and question ~ declaration (weight)
+    inf_jepa_mv=0           # 17 Dec MULTI-VIEW READER JEPA (with inf_jepa_obj > 0): one LeJEPA term per fact with 2 GLOBAL views (the source and the question+answer
+                            #   statements' relation spans) and 3 LOCAL views (the question's state where it predicts the answer, a half-span crop of each relation
+                            #   span), every view pulled to the centre of the global views; replaces the two 2-view terms ('para', 'qd')
+    inf_jepa_mv_center=1    # 17 Dec: trunk states centred and standardised (batch mean / std over all views, detached) before the projector
+    inf_jepa_mv_sig=0.05    # 17 Dec: SIGReg weight (LeJEPA default), averaged over the views, 1024 directions
+    inf_jd_rng_iso=0        # 17 Dec kra129: the JEPA dream selector trained on a forked, seeded torch stream (run's own random stream untouched; 1 in kra129)
     inf_win_sched=''        # 15 Dec kra140 STARTING SMALL (MODEL CHANGE): first-visit training windows cut to these lengths in turn, e.g. '64,128' (then full length)
     inf_copy_protect=0.0    # 15 Dec kra141 CLOSE THE SENSITIVE PERIOD (MODEL CHANGE): EWC-style pull of the copy circuit's weights to their post-warm-up values (weight)
     inf_lean_every=0        # 15 Dec LEAN READOUT SCHEDULE: the readout-only options in inf_lean_keys run every N-th visit and the last one (0 = every visit)
     inf_lean_keys='inf_cverify,inf_rt_eval,inf_index_readout,inf_compress_gain,inf_rt_swap_n,inf_bench_swap'
     inf_copy_mix=0.5        # 15 Dec kra136: with inf_copy_src 'mix', the share of copy rows that are random letters (the rest real text)
-    inf_copy_src='random'   # 15 Dec kra133: 'mix' (kra135) = half text, half random letters; 'text' = the copied span is cut from REAL training text (warm-up: 8 batches drawn first; keep: the step's own batch)
+    inf_copy_src='random'   # 15 Dec kra133 (16 Dec kra145 'slots': real text, names replaced by fresh names; byte loss on the names only): 'mix' (kra135) = half text, half random letters; 'text' = the copied span is cut from REAL training text (warm-up: 8 batches drawn first; keep: the step's own batch)
+    inf_copy_jepa=0.0       # 16 Dec kra145: with inf_copy_src 'slots', weight of the FRAME JEPA (LeJEPA views: mean trunk state over the first copy's frame bytes vs the second copy's, SIGReg; own projector)
+    inf_copy_var=0.0        # 16 Dec kra145: with 'slots', share of VARIATION rows (the second copy has other fresh names in the same frame: no byte loss on its names, frame views only)
+    inf_copy_frame_w=0.0    # 16 Dec kra145: with 'slots', weight of the byte loss on the frame (non-name) bytes of the second copy (0 = names only)
+    inf_copy_jepa_sig=0.05  # 16 Dec kra145b: SIGReg weight of the frame JEPA (0.05 collapsed to effective rank 1.2 of 64 with ~8 view pairs a batch)
+    inf_copy_jepa_pred=0     # 16 Dec kra146: frame JEPA with a PREDICTOR (first copy's code -> second copy's code, MSE, gradients through both sides as LeWorldModel) instead of the pull to the pair's centre
+    inf_copy_jepa_queue=0    # 16 Dec kra146: SIGReg over the current codes plus a queue of this many past codes (detached), so the Gaussian test sees hundreds of codes, not ~16 (0 = off)
+    pmuon_outside=0          # 16 Dec gradient-maths review: protected Muon whitens ONCE, after Newton-Schulz (P_G polar(u) P_A) instead of before and after; the model says the same step (cos 0.995+) at the logged protection strength
                                     #     (risk-coverage of the trunk's confidence, explicit refusals)
     inf_distill_gate_pool=0         #     kra24: the gate's keep-gq threshold calibrated on the last N sleeps' right answers together (0 = one sleep)
     inf_distill_gate_leak=0.0       #     kra22: if > 0 the GATED ANSWERS threshold is calibrated so at most this share of never-read questions get a stored name

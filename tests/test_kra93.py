@@ -1054,10 +1054,10 @@ def test_kra127c_spread_readout():
         dd._RD_SUBJ[k] = A.encode()
     m.__dict__['_dtw'] = dict(rd=dict(open=[], closed=[]), bysl={0: pool}, w={}, rs=np.random.RandomState(0), n=0, losses=[], pdst=dict(n=0, b=0, t=0, s=0, nos=0))
     c.inf_distill_read = 1.0; c.inf_distill_read_xinv = 0.1; c.inf_spread_readout = 1
-    for _ in range(2):
+    for _ in range(14):
         m.zero_grad(); l = dd.distill_wake_loss(m, c); assert torch.is_tensor(l) and torch.isfinite(l); l.backward()
     D = m.__dict__['_dtw']; assert 'spread_err' not in D, D.get('spread_err')
-    assert len(D['spread']) == 2 and len(D['spread'][0][1]) == len(m.blocks) and all(np.isfinite(v) for b in D['spread'][0][1] for v in b)
+    assert len(D['spread']) == 14 and len(D['spread'][0][1]) == len(m.blocks) and all(np.isfinite(v) for b in D['spread'][0][1] for v in b)
     assert D.get('spread_code') and len(D['spread_code'][0]) == 4
     ln = dd._spread_line(D, 1); assert 'HIDDEN COLLAPSE' in ln and 'block 1' in ln and 'HEAD CODES' in ln, ln
 
@@ -1234,7 +1234,7 @@ def test_kra133_copy_text_source(capsys):
     c.inf_copy_src = 'text'; c.inf_copy_warm = 60; c.inf_copy_warm_stop = 0.0
     dd.copy_warmup(m, c, 0, get=lambda: (X, X)); out = capsys.readouterr().out
     assert 'a REAL-TEXT span' in out and 'pool 32 rows' in out, out
-    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1; c.inf_copy_keep_bs = 16
     dd.copy_keep_step(m, c, 0, x=X); assert m.__dict__['_copy_keep']['src'] == 'text'
     dd.copy_keep_report(m, c, 1); assert '(text)' in capsys.readouterr().out
 
@@ -1255,7 +1255,7 @@ def test_kra134_copy_blocks_only():
     ch = [n for n, p in m.named_parameters() if (p.detach() != w0[n]).any()]
     assert ch and all(n.startswith('blocks.') for n in ch), ch
     assert all(p.grad is None for p in m.parameters())
-    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1; c.inf_copy_keep_bs = 16
     dd.copy_keep_step(m, c, 0)
     gd = [n for n, p in m.named_parameters() if p.grad is not None and float(p.grad.abs().sum()) > 0]
     assert gd and all(n.startswith('blocks.') for n in gd), gd
@@ -1383,3 +1383,123 @@ def test_lean_readout_schedule():
     assert all(hasattr(c, k) for k in keys)
     src = open(__import__('platypus.runner', fromlist=['x']).__file__).read()
     assert "for k_ in _lk: setattr(cfg,k_,_lsv[k_] if _full else 0)" in src and '[LEAN READOUTS | visit' in src
+
+
+def test_kra145_slot_copy_jepa(capsys):
+    """inf_copy_src 'slots' (kra145): real-text spans with names replaced by fresh slot names, byte loss on the names of exact rows only;
+    variation rows get other names in the second copy; inf_copy_jepa adds the frame LeJEPA views (own projector, trained); off by default"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    c0 = Config(); assert float(c0.inf_copy_jepa) == 0.0 and float(c0.inf_copy_var) == 0.0 and float(c0.inf_copy_frame_w) == 0.0
+    rs = np.random.RandomState(0); txt = b'Then Mary went down to London with the old Captain and his dog.'
+    seqs, Ls, M, V = dd._slot_seqs(rs, 32, 256, [txt], var=0.5)
+    assert M.shape == (32, Ls) and V.any() and (~V).any() and (M.sum(1) > 0).all() and not V[0]   # kra145b: row 0 always exact
+    nms = [bytes(q[k] for k in range(Ls) if mk[k] == 1) for q, mk in zip(seqs, M)]
+    assert not any(sy in n.lower() for n in nms for sy in (b'zor', b'vak', b'brin', b'dril', b'lum'))   # kra145b: random-letter names, not the probes' syllables
+    for q, mk, v in zip(seqs, M, V):
+        a, b = q[:Ls], q[Ls + 3:2 * Ls + 3]; assert q[Ls:Ls + 3] == b' | ' and len(a) == len(b) == Ls
+        fr = [k for k in range(Ls) if mk[k] == 0]
+        assert all(a[k] == b[k] for k in fr)                                    # the frame is the same in both copies
+        if not v: assert a == b
+        nm = bytes(a[k] for k in range(Ls) if mk[k] == 1); assert nm[:1].isupper() and nm not in txt   # a fresh name, not the original word
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train()
+    X = torch.tensor([list(txt[:60])] * 4)
+    c.inf_copy_src = 'slots'; c.inf_copy_warm = 40; c.inf_copy_warm_stop = 0.0; c.inf_copy_jepa = 0.5; c.inf_copy_var = 0.5; c.inf_copy_params = 'blocks'
+    dd.copy_warmup(m, c, 0, get=lambda: (X, X)); out = capsys.readouterr().out
+    assert 'fresh SLOT names' in out and 'SLOT COPY (kra145)' in out and 'FRAME JEPA loss' in out and 'a REAL-TEXT span or' not in out, out
+    pj = m.__dict__['_jobj']['copy'][0]; w0 = [p.detach().clone() for p in pj.parameters()]
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1; c.inf_copy_keep_bs = 16
+    m.zero_grad(set_to_none=True); dd.copy_keep_step(m, c, 0, x=X)
+    assert any(p.grad is not None and float(p.grad.abs().sum()) > 0 for n, p in m.named_parameters() if n.startswith('blocks.'))
+    assert all(p.grad is None for n, p in m.named_parameters() if not n.startswith('blocks.'))
+    dd.copy_keep_step(m, c, 0, x=X)                                             # the projector's own optimiser steps on the next call
+    assert any((p.detach() != q).any() for p, q in zip(pj.parameters(), w0))
+    dd.copy_keep_report(m, c, 1); o2 = capsys.readouterr().out; assert '(slots)' in o2 and 'FRAME JEPA' in o2, o2
+    c.inf_copy_var = 0.0; m3 = Model(c); m3.train()                              # kra145b: no variation rows -> no JEPA views (exact rows are the same bytes twice)
+    sq, L3, M3, V3 = dd._slot_seqs(np.random.RandomState(1), 16, 128, [txt], 0.0); _, _, st3, ex3 = dd._copy_obj(m3, c, 0, sq, L3, M3, V3)
+    assert 'jepa' not in st3 and ex3 == []
+    c.inf_copy_jepa = 0.0; c.inf_copy_var = 0.0; m2 = Model(c); m2.train()
+    dd.copy_warmup(m2, c, 0, get=lambda: (X, X)); o3 = capsys.readouterr().out
+    assert 'SLOT COPY (kra145)' in o3 and 'FRAME JEPA' not in o3, o3
+
+
+def test_kra146_frame_jepa_predictor_queue(capsys):
+    """inf_copy_jepa_pred / inf_copy_jepa_queue (kra146): the frame JEPA with a predictor (first copy's code -> second's) and SIGReg over a
+    queue of past codes; own nets off the model, stepped at the next call; off by default"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    c0 = Config(); assert int(c0.inf_copy_jepa_pred) == 0 and int(c0.inf_copy_jepa_queue) == 0
+    txt = b'Then Mary went down to London with the old Captain and his dog.'
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    torch.manual_seed(0); m = Model(c); m.train(); X = torch.tensor([list(txt[:60])] * 4)
+    c.inf_copy_src = 'slots'; c.inf_copy_warm = 30; c.inf_copy_warm_stop = 0.0; c.inf_copy_jepa = 0.3; c.inf_copy_var = 0.5
+    c.inf_copy_params = 'blocks'; c.inf_copy_frame_w = 1.0; c.inf_copy_jepa_sig = 0.09; c.inf_copy_jepa_pred = 1; c.inf_copy_jepa_queue = 64
+    dd.copy_warmup(m, c, 0, get=lambda: (X, X)); out = capsys.readouterr().out
+    assert 'FRAME JEPA (predictor)' in out, out
+    H = m.__dict__['_jobj']['copyp']; assert H['Q'] is not None and H['Q'].shape[0] == 64 and not H['Q'].requires_grad
+    w0 = [p.detach().clone() for p in H['ps']]
+    c.inf_copy_keep = 0.5; c.inf_copy_keep_every = 1; c.inf_copy_keep_bs = 16
+    m.zero_grad(set_to_none=True); dd.copy_keep_step(m, c, 0, x=X)
+    assert all(p.grad is None for n, p in m.named_parameters() if not n.startswith('blocks.'))
+    dd.copy_keep_step(m, c, 0, x=X)
+    assert any((p.detach() != q).any() for p, q in zip(H['ps'], w0))         # projector and predictor step on their own optimiser
+    assert 'copy' not in m.__dict__['_jobj']                                    # the old centre-pull projector is not built
+
+
+def test_jepa_terms_rng_neutral():
+    """16 Dec: the copy JEPA (plain and predictor/queue) and the reader JEPA views leave torch's GLOBAL random stream untouched, so a
+    JEPA-on arm and its JEPA-off control run the same random trajectory; their own draws are reproducible per seed"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    txt = [b'Then Mary went down to London with the old Captain and his dog. The Rector of Lincoln College spoke to Anna about Paris.']
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    c.inf_copy_src = 'slots'; c.inf_copy_jepa = 0.3; c.inf_copy_var = 0.5; c.inf_copy_frame_w = 1.0; c.inf_copy_jepa_sig = 0.5
+    for pred in (0, 1):
+        c.inf_copy_jepa_pred = pred; c.inf_copy_jepa_queue = 64 * pred
+        torch.manual_seed(1); m = Model(c); m.train()
+        seqs, Ls, M, V = dd._slot_seqs(np.random.RandomState(3), 16, 128, txt, 0.5)
+        s0 = torch.get_rng_state()
+        for _ in range(3):
+            loss, cb, st, ex = dd._copy_obj(m, c, 0, seqs, Ls, M, V)
+            assert 'jepa' in st and ex
+            for p, g in zip(ex, torch.autograd.grad(loss, ex, allow_unused=True)): p.grad = g
+        assert torch.equal(s0, torch.get_rng_state()), f'pred {pred}: the JEPA drew from the global stream'
+    A = torch.randn(8, 64, generator=torch.Generator().manual_seed(5)); B = A + 0.1
+    s0 = torch.get_rng_state(); jl, er = dd._lejepa_views(m, 'para', A, B); jl2, _ = dd._lejepa_views(m, 'para', A, B)
+    assert jl is not None and torch.equal(s0, torch.get_rng_state())
+    m2 = Model(c); jl3, _ = dd._lejepa_views(m2, 'para', A, B); assert abs(float(jl3) - float(jl)) < 1e-5   # same seed -> same projector and directions
+
+
+def test_jepa_mv_reader_multiview():
+    """17 Dec inf_jepa_mv: 2 global + 3 local views per fact, centred states, SIGReg per view; RNG-neutral; gradient reaches the trunk
+    states; the projector steps on its own optimiser; off by default; the log line names it"""
+    import numpy as np, torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.inference import distill as dd
+    c0 = Config(); assert int(c0.inf_jepa_mv) == 0 and int(c0.inf_jepa_mv_center) == 1
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.seed = 0
+    c.inf_jepa_obj = 0.5; c.inf_jepa_mv = 1
+    torch.manual_seed(0); m = Model(c)
+    g = torch.Generator().manual_seed(3); shared = 8.0 * torch.randn(64, generator=g)
+    H = (torch.randn(12, 60, 64, generator=g) + shared).requires_grad_(True)       # states dominated by one shared direction
+    rows = [(r, [(5, 20, 8, 18), (30, 50, 34, 46)]) for r in range(12)]; items = [(b'x' * 55, b'y')] * 12
+    s_t, s_n = torch.get_rng_state(), np.random.get_state()[1].copy()
+    loss, er = dd._jepa_mv(m, c, H, rows, items)
+    assert loss is not None and torch.isfinite(loss) and er == er
+    assert torch.equal(s_t, torch.get_rng_state()) and np.array_equal(s_n, np.random.get_state()[1])
+    (gH,) = torch.autograd.grad(loss, H, retain_graph=True); assert float(gH.abs().sum()) > 0
+    pj = m.__dict__['_jobj']['mv'][0]; w0 = [p.detach().clone() for p in pj.parameters()]
+    for p, gp in zip(pj.parameters(), torch.autograd.grad(loss, list(pj.parameters()))): p.grad = gp
+    dd._jepa_mv(m, c, H.detach(), rows, items); assert any((p.detach() != q).any() for p, q in zip(pj.parameters(), w0))
+    c.inf_jepa_mv_center = 0; m2 = Model(c); _, er_raw = dd._jepa_mv(m2, c, H.detach(), rows, items)
+    c.inf_jepa_mv_center = 1; m3 = Model(c); _, er_cen = dd._jepa_mv(m3, c, H.detach(), rows, items)
+    assert er_cen > er_raw, (er_cen, er_raw)                                      # centring removes the shared direction
+    D = {'jobj': [('mv', 1.0, 3.0), ('mv', 0.5, 4.0)]}; assert 'MULTI-VIEW' in dd._jobj_line(D)

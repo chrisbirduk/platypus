@@ -340,7 +340,7 @@ def muon_prep(model,cfg):
         bf_.mul_(mu_).add_(g_); u_=g_+mu_*bf_
         if ud_ is not None: u_=u_+ud_
         P_=model.__dict__.get('_kf_P',{}).get(id(p_))
-        z_=_kf_apply(P_,u_) if P_ is not None else u_
+        z_=_kf_apply(P_,u_) if (P_ is not None and not getattr(cfg,'pmuon_outside',0)) else u_   # 16 Dec pmuon_outside: whiten ONCE, after Newton-Schulz (P polar(u) P)
         PJ_=None
         if PJ_ is not None:                                             # DISJOINT SUBSPACES: Muon inside the free input subspace only
             o_=_proj_apply(PJ_,_ns5(_proj_apply(PJ_,u_)))

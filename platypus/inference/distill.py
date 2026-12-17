@@ -744,6 +744,149 @@ def _copy_seqs(rs, bs, L0, pool=None, mix=0.0):
 
 
 _COPY_ALPHA = np.frombuffer(b'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ   ', dtype=np.uint8)
+_SLOT_SYL = [b'zor', b'vak', b'mel', b'brin', b'tas', b'quo', b'fen', b'dril', b'kas', b'lum', b'ost', b'yer', b'pim', b'rux', b'sel', b'tov']
+_SLOT_WORD = __import__('re').compile(rb'[A-Za-z]{3,}')
+
+
+def _fresh_name(rs, n):
+    """16 Dec kra145b: a slot name of n RANDOM letters (capitalised). Was built from a 16-syllable inventory, which (a) the trunk can learn, so a
+    name cost about 1.3-1.5 bits a byte with no copying at all and the warm-up's stop (below 1.0) passed after 200-350 steps with no copier
+    formed (random-string copy still 9.0 bits at visit 1), and (b) shared its syllables with the readouts' fresh names (IN-CONTEXT COPYING,
+    the swap rows), so training on it made those readouts' controls cheaper. Random letters cost about 4.7 bits a byte unless copied."""
+    s = bytes(rs.randint(97, 123, max(1, n)).astype(np.uint8))
+    return s[:1].upper() + s[1:]
+
+
+def _slot_seqs(rs, bs, L0, pool, var=0.0):
+    """16 Dec kra145 SLOT COPY (inf_copy_src 'slots'): windows 'S | S2.' with S a REAL-TEXT span whose capitalised words (or, if none, one word
+    of 3+ letters) are replaced by fresh made-up names of the same length - the SLOTS (a span with no word becomes one name). S2 = S (exact
+    rows: the names can only be copied) or, for a share var of rows (VARIATION rows), S with other fresh names (same frame, new fillers).
+    Returns (seqs, Ls, M slot mask (bs, Ls), V variation flags (bs,))."""
+    Ls = int(rs.randint(12, max(13, min(48, (L0 - 6) // 2)) + 1))
+    pool = [b for b in (pool or []) if len(b) > Ls]
+    seqs = []; M = np.zeros((bs, Ls), np.float32); V = np.zeros(bs, bool)
+    for i in range(bs):
+        st = None; pick = []
+        if pool:
+            b = pool[rs.randint(len(pool))]; s0 = int(rs.randint(0, len(b) - Ls + 1)); st = bytearray(b[s0:s0 + Ls])
+            ws = list(_SLOT_WORD.finditer(bytes(st)))
+            pick = [m for m in ws if 65 <= st[m.start()] <= 90] or ([ws[rs.randint(len(ws))]] if ws else [])
+            if not pick: st = None
+        if st is None:
+            st = bytearray(_fresh_name(rs, Ls)); st2 = bytearray(st); M[i, :] = 1
+        else:
+            st2 = bytearray(st)
+            for m in pick:
+                a, e = m.start(), m.end(); nm = _fresh_name(rs, e - a); st[a:e] = nm; st2[a:e] = nm; M[i, a:e] = 1
+            if var > 0 and i > 0 and rs.rand() < var:                     # kra145b: row 0 always exact, so the copy bits are never empty
+                V[i] = True
+                for m in pick:
+                    a, e = m.start(), m.end(); st2[a:e] = _fresh_name(rs, e - a)
+        seqs.append(bytes(st) + b' | ' + bytes(st2) + b'.')
+    return seqs, Ls, M, V
+
+
+def _copy_obj(model, cfg, ts, seqs, Ls, M=None, V=None):
+    """the copy loss of one batch. Plain rows (M None): cross-entropy on every byte of the second copy. kra145 slot rows: byte loss on the
+    SLOT bytes of exact rows only (where copying is the right thing: a fresh name can only be copied), inf_copy_frame_w x the byte loss on the
+    frame bytes, and (inf_copy_jepa) LeJEPA views: the mean trunk state over the first copy's frame bytes and over the second copy's (variation
+    rows: other names in the same frame) pulled together, SIGReg against collapse - the frame is matched in latent space, not byte by byte.
+    Returns (loss, copy bits (the measure the stop and guard use), stats, extra params needing grads)."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    X, _ = _ws_batch(model, seqs)
+    jw = float(getattr(cfg, 'inf_copy_jepa', 0.0) or 0.0) if M is not None else 0.0
+    if jw > 0: lg, H = _ws_hidden(model, lambda: _ws_run(model, X, int(ts), grad_=True))
+    else: lg = _ws_run(model, X, int(ts), grad_=True); H = None
+    tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
+    ce = F.cross_entropy(pr.reshape(-1, pr.shape[-1]), tg.reshape(-1), reduction='none').view(tg.shape)
+    if M is None:
+        loss = ce.mean(); return loss, float(loss.detach()) / math.log(2), {}, []
+    Mt = torch.as_tensor(M, device=ce.device, dtype=ce.dtype); ex = torch.as_tensor(~V, device=ce.device, dtype=ce.dtype)[:, None]
+    sw = Mt * ex; fw = (1 - Mt) * float(getattr(cfg, 'inf_copy_frame_w', 0.0) or 0.0); w = sw + fw
+    loss = (ce * w).sum() / w.sum().clamp(min=1e-6)
+    cb = float((ce.detach() * sw).sum() / sw.sum().clamp(min=1)) / math.log(2)
+    st = dict(frame=float((ce.detach() * (1 - Mt)).sum() / (1 - Mt).sum().clamp(min=1)) / math.log(2), var=float(V.mean()), slot=float(M.mean()))
+    extra = []
+    if jw > 0 and H is not None:
+        # kra145b: VARIATION rows only - there the two views are the same frame with different names in the slots, so matching them asks the
+        # frame's code to ignore the fillers (the structure). On exact rows both views are the same bytes, which only taught the second copy's
+        # states to ignore the first copy in the context (the opposite of copying).
+        fr = 1 - Mt; ok = (fr.sum(1) > 0) & torch.as_tensor(V, device=fr.device)
+        if int(ok.sum()) >= 4:
+            den = fr.sum(1, keepdim=True).clamp(min=1)
+            A = (H[:, :Ls].float() * fr[..., None]).sum(1) / den; B = (H[:, Ls + 3:2 * Ls + 3].float() * fr[..., None]).sum(1) / den
+            lam_ = float(getattr(cfg, 'inf_copy_jepa_sig', 0.05) or 0.05)
+            if int(getattr(cfg, 'inf_copy_jepa_pred', 0) or 0) or int(getattr(cfg, 'inf_copy_jepa_queue', 0) or 0):
+                jl, er, extra_ = _copy_jepa_pq(model, cfg, A[ok], B[ok], lam_)
+            else:
+                jl, er = _lejepa_views(model, 'copy', A[ok], B[ok], lam=lam_); extra_ = list(model.__dict__['_jobj']['copy'][0].parameters()) if jl is not None else []
+            if jl is not None:
+                loss = loss + jw * jl; extra = extra_; st['jepa'] = float(jl.detach()); st['er'] = er; st['pq'] = int(getattr(cfg, 'inf_copy_jepa_pred', 0) or 0)
+    return loss, cb, st, extra
+
+
+def _jrng(model, key, dev):
+    """16 Dec RNG-NEUTRAL JEPA terms: a private generator per JEPA key (seeded from cfg.seed and the key), so the projectors' initialisation
+    and SIGReg's random directions never draw from torch's GLOBAL random stream. Before this, turning a JEPA term on shifted every later
+    random draw in training (dream sampling etc.), so a JEPA-on arm and its JEPA-off control ran different random trajectories and the
+    JEPA's effect could not be told apart from seed noise."""
+    import zlib
+    G = model.__dict__.setdefault('_jrng', {})
+    if key not in G:
+        g = torch.Generator(device='cpu'); g.manual_seed((int(getattr(model.cfg, 'seed', 0)) * 1000003 + zlib.crc32(key.encode())) % (2 ** 63)); G[key] = g
+    return G[key]
+
+
+def _jinit(model, key, dev, build):
+    """build() under a forked RNG seeded from the key's private generator: same initialisation every run, global stream untouched"""
+    g = _jrng(model, key, dev); sd = int(torch.randint(0, 2 ** 62, (1,), generator=g))
+    devs = [dev.index if dev.index is not None else torch.cuda.current_device()] if dev.type == 'cuda' else []
+    with torch.random.fork_rng(devices=devs):
+        torch.manual_seed(sd); return build()
+
+
+def _copy_jepa_pq(model, cfg, A, B, lam):
+    """16 Dec kra146 FRAME JEPA, LeWorldModel form: a projector pj (trunk state -> 64-d code) and a PREDICTOR pq (first copy's frame code ->
+    second copy's), MSE with gradients through both sides (no EMA target: SIGReg prevents collapse); inf_copy_jepa_queue keeps the last Q codes
+    (detached) and SIGReg tests the current codes together with them, so the Gaussian test sees hundreds of codes instead of ~16 (with ~8 pairs
+    a batch the plain version sat at effective rank ~2.4). Both nets kept off the model, own AdamW stepped at the next call.
+    Returns (loss, effective rank over the queue, params needing grads)."""
+    from platypus.inference.jepa import _sigreg_le
+    if A.shape[0] < 2: return None, float('nan'), []
+    hs = model.__dict__.setdefault('_jobj', {}); d = A.shape[-1]; dim = 64
+    if 'copyp' not in hs:
+        pj, pq = _jinit(model, 'copyp', A.device, lambda: (torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.GELU(), torch.nn.Linear(256, dim)).to(A.device),
+                                                           torch.nn.Sequential(torch.nn.Linear(dim, 256), torch.nn.GELU(), torch.nn.Linear(256, dim)).to(A.device)))
+        ps_ = list(pj.parameters()) + list(pq.parameters())
+        hs['copyp'] = dict(pj=pj, pq=pq, ps=ps_, op=torch.optim.AdamW(ps_, 1e-3), Q=None)
+    H = hs['copyp']; pj, pq = H['pj'], H['pq']
+    if any(p_.grad is not None for p_ in H['ps']): H['op'].step(); H['op'].zero_grad(set_to_none=True)
+    za, zb = pj(A.float()), pj(B.float())
+    if int(getattr(cfg, 'inf_copy_jepa_pred', 0) or 0): pl = ((pq(za) - zb) ** 2).sum(-1).mean()
+    else: c = (za + zb) / 2; pl = ((za - c) ** 2).sum(-1).mean() + ((zb - c) ** 2).sum(-1).mean()
+    Z = torch.cat([za, zb]); qn = int(getattr(cfg, 'inf_copy_jepa_queue', 0) or 0)
+    Zs = torch.cat([Z, H['Q']]) if (qn > 0 and H['Q'] is not None) else Z
+    sig = _sigreg_le(Zs, ns_=1024, gen_=_jrng(model, 'copyp', A.device))
+    if qn > 0: H['Q'] = torch.cat([Z.detach(), H['Q']])[:qn] if H['Q'] is not None else Z.detach()[:qn]
+    with torch.no_grad():
+        Zr = Zs.detach(); Zc = Zr - Zr.mean(0); ev = torch.linalg.eigvalsh(Zc.T @ Zc / max(1, Zr.shape[0] - 1)).clamp(min=0)
+        er = float(ev.sum() ** 2 / (ev ** 2).sum().clamp(min=1e-12))
+    return (1 - lam) * pl + lam * sig, er, list(H['ps'])
+
+
+def _copy_batch(rs, bs, L0, pool, cfg, src):
+    """(seqs, Ls, M, V) for the configured copy source (M, V None unless 'slots')"""
+    if src == 'slots' and pool: return _slot_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_var', 0.0) or 0.0))
+    seqs, Ls = _copy_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_mix', 0.5)) if src == 'mix' else 0.0)
+    return seqs, Ls, None, None
+
+
+def _slot_line(S, fw=0.0):
+    if not S: return ''
+    h = S[-50:]; f = lambda k: float(np.nanmean([s.get(k, float('nan')) for s in h])) if any(k in s for s in h) else float('nan')
+    out = f" | SLOT COPY (kra145): names {f('slot'):.2f} of span bytes, variation rows {f('var'):.2f}, frame bytes {f('frame'):.3f} bits (byte loss x {fw:g})"
+    if any('jepa' in s for s in h): out += f", FRAME JEPA{' (predictor)' if any(s.get('pq') for s in h) else ''} loss {float(np.mean([s['jepa'] for s in S[:50] if 'jepa' in s])):.3f} -> {f('jepa'):.3f}, code effective rank {f('er'):.1f} of 64"
+    return out
 
 
 def _copy_params(model, cfg):
@@ -773,7 +916,7 @@ def copy_warmup(model, cfg, ts, get=None):
     L0 = int(cfg_seq_(model)); rs = np.random.RandomState(int(cfg.seed) + 4242); bs = int(getattr(cfg, 'inf_copy_warm_bs', 16))
     stop = float(getattr(cfg, 'inf_copy_warm_stop', 1.0)); t0 = time.time()
     src = str(getattr(cfg, 'inf_copy_src', 'random')); pool = []
-    if src in ('text', 'mix') and get is not None:
+    if src in ('text', 'mix', 'slots') and get is not None:
         for _ in range(8):
             try: pool += _copy_pool_from(get()[0])
             except Exception: break
@@ -785,16 +928,15 @@ def copy_warmup(model, cfg, ts, get=None):
     op = torch.optim.Adam(ps, lr=lr0); lr_ = lr0                                 #   more than inf_copy_warm_guard bits over the first 10 steps (or a
     fz = [p_ for p_ in model.parameters() if p_.requires_grad and not any(p_ is q_ for q_ in ps)]   #   non-finite loss) restores the weights, quarters the lr
     hist = []; step = 0; f0 = None; L_init = None                                #   and starts again (twice at most; then the warm-up is skipped)
+    SS = []
     for step in range(1, n + 1):
-        seqs, Ls = _copy_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_mix', 0.5)) if src == 'mix' else 0.0)
-        X, _ = _ws_batch(model, seqs)
-        lg = _ws_run(model, X, int(ts), grad_=True)
-        tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
-        loss = F.cross_entropy(pr.reshape(-1, pr.shape[-1]), tg.reshape(-1))
-        op.zero_grad(set_to_none=True); gs = torch.autograd.grad(loss, ps, allow_unused=True)
-        for p_, g_ in zip(ps, gs): p_.grad = g_
+        seqs, Ls, M, V = _copy_batch(rs, bs, L0, pool, cfg, src)
+        loss, lb, st_, extra = _copy_obj(model, cfg, ts, seqs, Ls, M, V)
+        if st_: SS.append(st_)
+        op.zero_grad(set_to_none=True); gs = torch.autograd.grad(loss, ps + extra, allow_unused=True)
+        for p_, g_ in zip(ps + extra, gs): p_.grad = g_
         torch.nn.utils.clip_grad_norm_(ps, 1.0); op.step()
-        lb = float(loss.detach()) / math.log(2); hist.append(lb)
+        hist.append(lb)
         if L_init is None: L_init = lb                                           # reference: the loss of the ORIGINAL weights (first step of the
         if len(hist) == 10: f0 = min(L_init, float(np.median(hist)))             #   first attempt), or this attempt's first 10 steps if lower
         bad = not math.isfinite(lb) or (f0 is not None and len(hist) % 25 == 0 and float(np.mean(hist[-25:])) > f0 + rise)
@@ -818,11 +960,11 @@ def copy_warmup(model, cfg, ts, get=None):
         try: _copy_protect_setup(model, cfg, ts, ps, rs, bs, L0, pool, src)
         except Exception as e_: print(f"  [COPY PROTECT] setup failed ({type(e_).__name__}: {e_})"[:240], flush=True)
     f50 = float(np.mean(hist[:50])) if hist else float('nan'); l50 = float(np.mean(hist[-50:])) if hist else float('nan')
-    model.__dict__['_copy_warm'] = (step, f50, l50); model.__dict__['_copy_warm_hist'] = list(hist)
-    print(f"  [COPY WARM-UP | before visit 1] (inf_copy_warm {n}) {step} steps of windows holding {('a REAL-TEXT span or (' + format(float(getattr(cfg, 'inf_copy_mix', 0.5)), '.2f') + ' of rows) random letters' if src == 'mix' else 'a REAL-TEXT span') if pool else 'a random string'} twice (6-48 {'bytes, pool ' + str(len(pool)) + ' rows' if pool else 'letters'}, loss on the "
+    model.__dict__['_copy_warm'] = (step, f50, l50); model.__dict__['_copy_warm_hist'] = list(hist); model.__dict__['_copy_warm_slots'] = SS
+    print(f"  [COPY WARM-UP | before visit 1] (inf_copy_warm {n}) {step} steps of windows holding {('a REAL-TEXT span with its names replaced by fresh SLOT names (byte loss on the names of exact rows only)' if src == 'slots' and pool else '')}{(('a REAL-TEXT span or (' + format(float(getattr(cfg, 'inf_copy_mix', 0.5)), '.2f') + ' of rows) random letters' if src == 'mix' else 'a REAL-TEXT span') if pool else 'a random string') if not (src == 'slots' and pool) else ''} twice ({'12' if src == 'slots' and pool else '6'}-48 {'bytes, pool ' + str(len(pool)) + ' rows' if pool else 'letters'}, loss on the "
           f"second copy only, own Adam, params {str(getattr(cfg, 'inf_copy_params', 'all'))}: {sum(p_.numel() for p_ in ps)}): SECOND COPY {f50:.3f} (first 50) -> {l50:.3f} bits a byte (last 50); "
           f"{'STOPPED EARLY (copying formed, below ' + format(stop, '.2f') + ')' if step < n and l50 < stop else 'ran to the cap (copying not formed)' if l50 >= stop else 'reached the cap'} | lr {lr0:g}"
-          f"{(' | GUARD: ' + '; '.join(('weights RESTORED (no gain)' if g[0] == 'restored' else 'step ' + str(g[0]) + ' lr ' + format(g[1], 'g') + ' loss rose to ' + format(g[2], '.2f') + ' -> restored, lr / 4') for g in guard)) if guard else ''} | {time.time() - t0:.0f}s", flush=True)
+          f"{(' | GUARD: ' + '; '.join(('weights RESTORED (no gain)' if g[0] == 'restored' else 'step ' + str(g[0]) + ' lr ' + format(g[1], 'g') + ' loss rose to ' + format(g[2], '.2f') + ' -> restored, lr / 4') for g in guard)) if guard else ''} | {time.time() - t0:.0f}s{_slot_line(SS, float(getattr(cfg, 'inf_copy_frame_w', 0.0) or 0.0))}", flush=True)
     return model.__dict__['_copy_warm']
 
 
@@ -877,21 +1019,18 @@ def copy_keep_step(model, cfg, ts, x=None):
     from platypus.inference.closed_form import _ws_batch, _ws_run
     from platypus.inference.jepa import cfg_seq_
     L0 = int(cfg_seq_(model)); rs = K['rs']; bs = int(getattr(cfg, 'inf_copy_keep_bs', 8))
-    src = str(getattr(cfg, 'inf_copy_src', 'random')); pool = _copy_pool_from(x) if src in ('text', 'mix') else None
-    seqs, Ls = _copy_seqs(rs, bs, L0, pool, float(getattr(cfg, 'inf_copy_mix', 0.5)) if src == 'mix' else 0.0); K['src'] = (src if pool else 'random')
-    X, _ = _ws_batch(model, seqs)
-    lg = _ws_run(model, X, int(ts), grad_=True)
-    tg = X[:, Ls + 3:2 * Ls + 3]; pr = lg[:, Ls + 2:2 * Ls + 2]
-    loss = F.cross_entropy(pr.reshape(-1, pr.shape[-1]), tg.reshape(-1))
-    lb = float(loss.detach()) / math.log(2)
+    src = str(getattr(cfg, 'inf_copy_src', 'random')); pool = _copy_pool_from(x) if src in ('text', 'mix', 'slots') else None
+    seqs, Ls, M, V = _copy_batch(rs, bs, L0, pool, cfg, src); K['src'] = (src if pool else 'random')
+    loss, lb, st_, extra = _copy_obj(model, cfg, ts, seqs, Ls, M, V)
+    if st_: K.setdefault('slots', []).append(st_)
     if not math.isfinite(lb) or lb > float(getattr(cfg, 'inf_copy_keep_max', 12.0)):   # kra128b GUARD: a diverged copy loss adds no gradient
         K['skipped'] = K.get('skipped', 0) + 1; return
     ps = _copy_params(model, cfg)
     if str(getattr(cfg, 'inf_copy_params', 'all')) == 'all': (w * loss).backward()
     else:
-        for p_, g_ in zip(ps, torch.autograd.grad(w * loss, ps, allow_unused=True)):
+        for p_, g_ in zip(ps + extra, torch.autograd.grad(w * loss, ps + extra, allow_unused=True)):
             if g_ is not None: p_.grad = g_ if p_.grad is None else p_.grad + g_
-    K['hist'].append(float(loss.detach()) / math.log(2))
+    K['hist'].append(lb)
 
 
 def copy_keep_report(model, cfg, vis):
@@ -899,8 +1038,8 @@ def copy_keep_report(model, cfg, vis):
     if not K or not K['hist']: return
     h = K['hist']; f = float(np.mean(h[:50])); l = float(np.mean(h[-50:]))
     print(f"  [COPY KEEP | visit {vis}] (inf_copy_keep {float(getattr(cfg, 'inf_copy_keep', 0)):g}, every {int(getattr(cfg, 'inf_copy_keep_every', 4))} steps) "
-          f"{len(h)} copy batches ({K.get('src', 'random')}) this visit added to the real steps ({K.get('skipped', 0)} skipped, loss over the guard): SECOND COPY {f:.3f} (first 50) -> {l:.3f} bits a byte (last 50)", flush=True)
-    K['hist'] = []
+          f"{len(h)} copy batches ({K.get('src', 'random')}) this visit added to the real steps ({K.get('skipped', 0)} skipped, loss over the guard): SECOND COPY {f:.3f} (first 50) -> {l:.3f} bits a byte (last 50){_slot_line(K.get('slots'), float(getattr(cfg, 'inf_copy_frame_w', 0.0) or 0.0))}", flush=True)
+    K['hist'] = []; K['slots'] = []
 
 
 def _dt_items(ents, rs, n):
@@ -3310,7 +3449,7 @@ def _spread_line(D, vis):
     if not sp: return f"  [STATE SPREAD, HIDDEN COLLAPSE | visit {vis + 1}] no snapshots last visit"
     f_ = lambda t: f"rank {t[0]:.0f} exc {t[1]:.3f} -> after norm rank {t[2]:.0f} exc {t[3]:.3f}"
     s_ = " | ".join(f"block {i}: FIRST {f_(a)}; LAST {f_(b)}" for i, (a, b) in enumerate(zip(sp[0][1], sp[-1][1])))
-    c_ = (f" || CROSS-WORDING HEAD CODES before -> after L2 norm: FIRST rank {hc[0][0]:.0f} exc {hc[0][1]:.3f} -> rank {hc[0][2]:.0f} exc {hc[0][3]:.3f}; "
+    c_ = (f" || CROSS-WORDING HEAD CODES (pooled over the last steps, up to 512 codes) before -> after L2 norm: FIRST rank {hc[0][0]:.0f} exc {hc[0][1]:.3f} -> rank {hc[0][2]:.0f} exc {hc[0][3]:.3f}; "
           f"LAST rank {hc[-1][0]:.0f} exc {hc[-1][1]:.3f} -> rank {hc[-1][2]:.0f} exc {hc[-1][3]:.3f}") if hc else ""
     return (f"  [STATE SPREAD, HIDDEN COLLAPSE | visit {vis + 1}] (inf_spread_readout, after SADL) {len(sp)} snapshots of the question rows' trunk states at each "
             f"block's input, BEFORE its normalization -> after (effective rank of the centred states; excitation 1 = isotropic, near 0 = collapsed; a falling rank "
@@ -3344,9 +3483,9 @@ def _jobj_line(D):
     j = (D or {}).get('jobj') or []
     if not j: return ""
     out = []
-    for k in ('para', 'qd'):
+    for k in ('para', 'qd', 'mv'):
         v = [x for x in j if x[0] == k]
-        if v: out.append(f"{'two wordings of one fact' if k == 'para' else 'question ~ declaration'} ({len(v)} steps) loss {np.mean([x[1] for x in v[:50]]):.3f} -> {np.mean([x[1] for x in v[-50:]]):.3f}, "
+        if v: out.append(f"{dict(para='two wordings of one fact', qd='question ~ declaration', mv='MULTI-VIEW (2 global + 3 local views, centred states)')[k]} ({len(v)} steps) loss {np.mean([x[1] for x in v[:50]]):.3f} -> {np.mean([x[1] for x in v[-50:]]):.3f}, "
                          f"code effective rank {np.nanmean([x[2] for x in v[:50]]):.1f} -> {np.nanmean([x[2] for x in v[-50:]]):.1f} of 64")
     return " || ONE JEPA OBJECTIVE (inf_jepa_obj, LeJEPA: centre of the views + SIGReg): " + " | ".join(out)
 
@@ -3359,15 +3498,55 @@ def _lejepa_views(model, key, A, B, lam=0.05, dim=64):
     if A.shape[0] < 4: return None, float('nan')
     hs = model.__dict__.setdefault('_jobj', {}); d = A.shape[-1]
     if key not in hs:
-        pj = torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.GELU(), torch.nn.Linear(256, dim)).to(A.device)
+        pj = _jinit(model, key, A.device, lambda: torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.GELU(), torch.nn.Linear(256, dim)).to(A.device))
         hs[key] = (pj, torch.optim.AdamW(pj.parameters(), 1e-3))
     pj, op = hs[key]
     if any(p_.grad is not None for p_ in pj.parameters()): op.step(); op.zero_grad(set_to_none=True)
     za, zb = pj(A.float()), pj(B.float()); c = (za + zb) / 2
     pred = ((za - c) ** 2).sum(-1).mean() + ((zb - c) ** 2).sum(-1).mean()
-    Z = torch.cat([za, zb]); sig = _sigreg_le(Z)
+    Z = torch.cat([za, zb]); sig = _sigreg_le(Z, gen_=_jrng(model, key, A.device))
     with torch.no_grad():
         Zc = Z - Z.mean(0); ev = torch.linalg.eigvalsh(Zc.T @ Zc / max(1, Z.shape[0] - 1)).clamp(min=0); er = float(ev.sum() ** 2 / (ev ** 2).sum().clamp(min=1e-12))
+    return (1 - lam) * pred + lam * sig, er
+
+
+def _jepa_mv(model, cfg, H, rows, items):
+    """17 Dec MULTI-VIEW READER JEPA (inf_jepa_mv): LeJEPA with several genuinely different views of one fact (LeJEPA: 2 global + local views,
+    every view predicts the centre of the global views; SIGReg averaged over views). Per open-book row: GLOBAL = mean trunk state over the
+    relation bytes of the source statement (in the context) and of the question+answer statement; LOCAL = the question's state where it predicts
+    the answer, and a random half-span crop of each relation span. The states are centred and standardised over the step (inf_jepa_mv_center;
+    the plain version sat on states 87% one shared direction and collapsed to rank 1-2). RNG-neutral: crops from a private RandomState, the
+    projector and SIGReg directions from the key's private generator. Returns (loss, effective rank of the codes)."""
+    from platypus.inference.jepa import _sigreg_le
+    G = model.__dict__.get('_jmv_rs')
+    if G is None: G = model.__dict__['_jmv_rs'] = np.random.RandomState(int(getattr(model.cfg, 'seed', 0)) + 9091)
+    T = H.shape[1]; V = []
+    for r, sts in rows:
+        if len(sts) < 2: continue
+        s0, s1 = sts[0], sts[1]; p0 = len(items[r][0]) - 1
+        if s0[3] > T or s1[3] > T or s0[3] <= s0[2] or s1[3] <= s1[2] or p0 >= T: continue
+        def crop(a, b):
+            L = b - a; w = max(2, L // 2)
+            if L <= w: return H[r, a:b].float().mean(0)
+            o = a + int(G.randint(0, L - w + 1)); return H[r, o:o + w].float().mean(0)
+        V.append(torch.stack([H[r, s0[2]:s0[3]].float().mean(0), H[r, s1[2]:s1[3]].float().mean(0), H[r, p0].float(), crop(s0[2], s0[3]), crop(s1[2], s1[3])]))
+    if len(V) < 4: return None, float('nan')
+    X = torch.stack(V)                                                           # (facts, 5 views, d)
+    if int(getattr(cfg, 'inf_jepa_mv_center', 1)):
+        fl = X.reshape(-1, X.shape[-1]); mu = fl.mean(0).detach(); sd = fl.std(0).detach().clamp(min=1e-4); X = (X - mu) / sd
+    hs = model.__dict__.setdefault('_jobj', {}); d = X.shape[-1]
+    if 'mv' not in hs:
+        pj = _jinit(model, 'mv', X.device, lambda: torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.GELU(), torch.nn.Linear(256, 64)).to(X.device))
+        hs['mv'] = (pj, torch.optim.AdamW(pj.parameters(), 1e-3))
+    pj, op = hs['mv']
+    if any(p_.grad is not None for p_ in pj.parameters()): op.step(); op.zero_grad(set_to_none=True)
+    Z = pj(X); c = Z[:, :2].mean(1, keepdim=True)
+    pred = ((Z - c) ** 2).sum(-1).mean()
+    g = _jrng(model, 'mv', X.device); lam = float(getattr(cfg, 'inf_jepa_mv_sig', 0.05))
+    sig = torch.stack([_sigreg_le(Z[:, v], ns_=1024, gen_=g) for v in range(Z.shape[1])]).mean()
+    with torch.no_grad():
+        Zr = Z.detach().reshape(-1, Z.shape[-1]); Zc = Zr - Zr.mean(0); ev = torch.linalg.eigvalsh(Zc.T @ Zc / max(1, Zr.shape[0] - 1)).clamp(min=0)
+        er = float(ev.sum() ** 2 / (ev ** 2).sum().clamp(min=1e-12))
     return (1 - lam) * pred + lam * sig, er
 
 
@@ -3405,8 +3584,11 @@ def _xinv_loss(model, D, H, rows):
     op = model.__dict__['_xinv_opt']
     if any(p_.grad is not None for p_ in hd.parameters()): op.step(); op.zero_grad(set_to_none=True)   # last step's gradients
     Hf = H.float(); craw = hd['c'](torch.stack([Hf[r, st[2]:st[3]].mean(0) for r, _, st in S])); code = F.normalize(craw, dim=-1)
-    if D.pop('spread_due', False) and craw.shape[0] >= 8:
-        with torch.no_grad(): D.setdefault('spread_code', []).append(_spread_stats(craw.detach()) + _spread_stats(code.detach()))
+    pool = D.setdefault('spread_pool', []); pool.append(craw.detach().float().cpu()); del pool[:-48]   # 15 Dec: the head's codes POOLED over recent steps
+    if D.pop('spread_due', False):                                             #   (one step holds ~12 statements: rank <= 11 and excitation ~0 by construction)
+        Zp = torch.cat(pool)[-512:]
+        if Zp.shape[0] >= 128:
+            with torch.no_grad(): D.setdefault('spread_code', []).append(_spread_stats(Zp) + _spread_stats(F.normalize(Zp, dim=-1)))
     graw = hd['g'](torch.stack([torch.cat([Hf[r, st[0]], Hf[r, st[1]]]) for r, _, st in S])); g = F.normalize(graw, dim=-1)
     tgt = torch.tensor([next((j for j, (r2, k2, _) in enumerate(S) if r2 == r and k2 != k), -100) for r, k, _ in S], device=H.device)
     if int((tgt >= 0).sum()) < 4: return None
@@ -3565,7 +3747,10 @@ def distill_wake_loss(model, cfg):
             lx = _xinv_loss(model, D, Hq, sorted(xsp.items()))
             if lx is not None: loss = loss + xw * lx
             jw9 = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0)
-            if jw9 > 0:                                                        # kra139 ONE JEPA OBJECTIVE, view kind 1: two wordings of one fact
+            if jw9 > 0 and int(getattr(cfg, 'inf_jepa_mv', 0) or 0):         # 17 Dec MULTI-VIEW READER JEPA (replaces 'para' and 'qd')
+                lj9, er9 = _jepa_mv(model, cfg, Hq, sorted(xsp.items()), items)
+                if lj9 is not None: loss = loss + jw9 * lj9; D.setdefault('jobj', []).append(('mv', float(lj9.detach()), er9))
+            elif jw9 > 0:                                                      # kra139 ONE JEPA OBJECTIVE, view kind 1: two wordings of one fact
                 A9, B9 = _para_views(Hq, sorted(xsp.items()))
                 if A9 is not None:
                     lj9, er9 = _lejepa_views(model, 'para', A9, B9)
@@ -3577,7 +3762,7 @@ def distill_wake_loss(model, cfg):
             Xs, Ms = _ws_batch(model, ss); lgs = _ws_run(model, Xs, sl, grad_=True); T9 = lgs.shape[1]; ms = Ms[:, 1:T9 + 1].float()
             cs = F.cross_entropy(lgs.reshape(-1, lgs.shape[-1]).float(), Xs[:, 1:T9 + 1].reshape(-1), reduction='none').view(ms.shape)
             lr_ = (cs * ms).sum() / ms.sum().clamp(min=1); loss = loss + float(getattr(cfg, 'inf_distill_replay_w', 1.0)) * lr_; D['rl'].append(float(lr_.detach()))
-        jw = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0) if D.get('decl') else 0.0
+        jw = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0) if (D.get('decl') and not int(getattr(cfg, 'inf_jepa_mv', 0) or 0)) else 0.0
         if (aw > 0 or jw > 0) and Hq is not None:                             # VIEW ALIGNMENT: the question's state where it predicts the answer ~ the
             dec = [D['decl'].get(it[3]) for it in items]                       #   declaration's state where it predicts it (taught facts only)
             ix = [j for j, d_ in enumerate(dec) if d_ is not None and len(items[j][0]) - 1 < Hq.shape[1]]
