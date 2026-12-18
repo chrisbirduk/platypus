@@ -306,6 +306,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 if step==0: hj_det_reset(0)
                 else: hj_detect_step(model,cfg,step-1)
         x,y=get()
+        if _HJ['on'] and _HJ.get('det_on'): _HJ['want']=int(x.shape[0])                   # KEY SWITCH DETECTOR: capture the main forward's real rows
         if _HJ['on']:                                                                     # HIERARCHICAL KEY: reservoir of real windows; first fit
             hj_collect(model,cfg,x,dom_id)
             if step==int(cfg.hj_warm) and _HJ['fits']==0: hj_fit(model,cfg,f" | visit {int(getattr(model,'_visit',0) or 0)+1} step {step}")

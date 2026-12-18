@@ -256,8 +256,9 @@ def hj_key(b,hn,P=None,mu=None,c=None,ns_=None):
         return e2/w_[None,:,None]+c
     K_,_,_=_hj_kernel(T,a,y.device)
     z=torch.einsum('ts,bsk->btk',K_,y)+c
-    if _HJ.get('det_on') and bi==_HJ.get('nb',0)-1 and torch.is_grad_enabled() and cap_ is None and T>=8:   # SWITCH DETECTOR: this step's real rows,
-        n_=ns_ if (ns_ is not None and 0<ns_<=Bn) else Bn; _HJ['live']=z[:n_,T//2:].mean((0,1)).detach()          #   deepest block, second half of the window
+    w_=int(_HJ.get('want',0) or 0)
+    if w_>0 and _HJ.get('det_on') and bi==_HJ.get('nb',0)-1 and torch.is_grad_enabled() and cap_ is None and T>=8 and Bn>=w_:   # SWITCH DETECTOR: the
+        _HJ['live']=z[:w_,T//2:].mean((0,1)).detach(); _HJ['want']=0      #   step's MAIN forward only (its first rows are the real batch; later forwards
     return z
 def hj_collect(model,cfg,x,dom):
     """Reservoir (hj_res) of raw real training windows across the run; their domains are kept for the readout and the forward pass."""
