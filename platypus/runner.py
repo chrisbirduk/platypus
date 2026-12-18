@@ -143,6 +143,7 @@ def run(cfg):
         if int(cfg.film_k)<=0: print('  [hierarchical key] inf_hjepa needs film_k > 0: OFF')
         else:
             for i_,b_ in enumerate(model.blocks): b_._hj_i=i_
+            _HJ.update(nb=len(model.blocks),det_on=bool(int(getattr(cfg,'hj_detect',0))),true_sw=None)
             for k_ in ('cd_graph','samp_graph'):
                 if getattr(cfg,k_,False): setattr(cfg,k_,False)
             print(f"  [hierarchical key] on (inf_hjepa {int(cfg.inf_hjepa)}: {'the key replaces the domain label code' if int(cfg.inf_hjepa)==1 else 'key + label code'}; "
@@ -266,8 +267,12 @@ def run(cfg):
             for k_ in _lk: setattr(cfg,k_,_lsv[k_] if _full else 0)
             print(f"  [LEAN READOUTS | visit {vi+1}] (inf_lean_every {_lev}) {'FULL diagnostics this visit' if _full else 'lean visit: off ' + ', '.join(k_ for k_ in _lk if _lsv[k_])}",flush=True)
         _eo=False
-        ts,_b0=infer_slot(model,cfg,train_of(t,pass_i),t,vi) if cfg.infer_ctx else (t,[])
-        _gv=_ReplayGet(train_of(t,pass_i),_b0,cfg.infer_batches) if cfg.infer_ctx else train_of(t,pass_i)
+        _src9=train_of(t,pass_i); _swf9=float(getattr(cfg,'hj_switch_frac',0.0) or 0.0)
+        if _swf9>0 and vi>0:                                                 # kra150 UNANNOUNCED SWITCH: the visit continues the previous domain first
+            from platypus.slots import _SwitchGet
+            _src9=_SwitchGet(train_of(schedule[vi-1],(vi-1)//NDOM),_src9,(int(cfg.infer_batches) if cfg.infer_ctx else 0)+int(_swf9*int(cfg.steps_per_task)),_lab(cfg,schedule[vi-1]),_lab(cfg,t))
+        ts,_b0=infer_slot(model,cfg,_src9,t,vi) if cfg.infer_ctx else (t,[])
+        _gv=_ReplayGet(_src9,_b0,cfg.infer_batches) if cfg.infer_ctx else _src9
         _tsp_=_t2s.get(t) if cfg.infer_ctx else None                        # FIX (review): the slot before this visit's routing (for 'before relearning')
         if cfg.infer_ctx and not _eo: _t2s[t]=ts
         shist_=model.__dict__.setdefault('_slot_hist',[]) if cfg.infer_ctx else None

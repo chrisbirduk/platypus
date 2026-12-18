@@ -1578,3 +1578,29 @@ def test_kra149_hierarchical_key():
     finally:
         PR._HJ.update(on=0, P={}, mu={}, c={}, st={}, win=[], wdom=[], seen=0, fits=0, rec=False, cap=None)
         PR._FILM['codes'] = None
+
+
+def test_kra150_switch_detector_and_unannounced_switch():
+    """hj_detect: a stable key stream gives no detection; a shift is detected within a few steps. _SwitchGet: the first n batches come
+    from the old stream, then the new one, and the step of the switch is recorded."""
+    import torch
+    from types import SimpleNamespace
+    from platypus import protection as PR
+    from platypus.slots import _SwitchGet
+    cfg = SimpleNamespace(hj_det_thr=6.0, hj_det_run=3, hj_det_min=30)
+    g = torch.Generator().manual_seed(0)
+    sv = {k: PR._HJ.get(k) for k in ('seg', 'det', 'dmax', 'live', 'true_sw', 'step')}
+    try:
+        PR._HJ['true_sw'] = None; PR.hj_det_reset(0)
+        for st in range(200):
+            PR._HJ['live'] = torch.randn(16, generator=g) * 0.3; PR.hj_detect_step(None, cfg, st)
+        assert PR._HJ['det'] == []                                                          # stable: no false alarm
+        PR._HJ['true_sw'] = 100; PR.hj_det_reset(0)
+        for st in range(200):
+            PR._HJ['live'] = torch.randn(16, generator=g) * 0.3 + (2.0 if st >= 100 else 0.0); PR.hj_detect_step(None, cfg, st)
+        assert PR._HJ['det'] and 100 <= PR._HJ['det'][0] <= 105                            # shift: found within a few steps
+        a = iter(range(1000)); b = iter(range(5000, 6000))
+        PR._HJ['step'] = 7; sg = _SwitchGet(lambda: next(a), lambda: next(b), 3, 'A', 'B')
+        assert [sg(), sg(), sg()] == [0, 1, 2] and sg() == 5000 and PR._HJ['true_sw'] == 7 and PR._HJ['sw_to'] == 'B'
+    finally:
+        PR._HJ.update(sv)

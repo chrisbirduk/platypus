@@ -1228,6 +1228,14 @@ class Config:
     hj_fut=32                       #   ... vs mean of the next hj_fut states (at most a quarter of the window)
     hj_ridge=0.001                  #   ridge on the CCA covariances (x their mean diagonal)
     hj_remap=1                      #   map every refitted key onto the previous key coordinates (least squares on the reservoir)
+    hj_detect=0                     # 18 Dec kra150 BOUNDARY-FREE stage A (needs inf_hjepa): 1 = KEY SWITCH DETECTOR readout - each step's key (deepest
+                                    #   block, real rows) against the running mean / spread since the last change; flagged above hj_det_thr for
+                                    #   hj_det_run steps in a row, after hj_det_min steps of reference (the model is unchanged)
+    hj_det_thr=6.0
+    hj_det_run=3
+    hj_det_min=30
+    hj_switch_frac=0.0              #   >0: UNANNOUNCED SWITCHES (test environment): every visit after the first starts by continuing the PREVIOUS
+                                    #   visit's domain for this share of its steps (routing sees that text), then switches without notice
     film_k=0                        # >0: SIMILARITY-SHAPED FiLM CONTROLLER (needs pu_k > 0 for the row tags): each domain has a code e_d (film_k numbers);
     film_aff=True                   #   a NEW domain's code starts as the affinity-weighted mix of the old codes (softmax(-bits / film_tau) of the old heads on
     film_tau=0.25                   #   its first batch) - related domains start with shared modulation; False: random code (control)

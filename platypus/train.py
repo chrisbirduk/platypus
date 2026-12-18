@@ -23,6 +23,9 @@ from platypus.protection import (
     aff_weights,
     head_center_,
     hj_collect,
+    hj_det_reset,
+    hj_detect_report,
+    hj_detect_step,
     hj_fit,
     kf_build,
     kf_live_warmup,
@@ -297,6 +300,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             _ds_on=bool(cfg.dstep and n_old>0 and cfg.dream_bank and (not cfg.dstep_pass1 or float(model.__dict__.get('_real_w',1.0))>0))
             model.__dict__['_dsm']=1.0; _ds_t=0.0
             if _ds_on: xh_,yh_=get(); model.__dict__['_dsH']=(xh_,yh_); model.__dict__['_dsS']=[]; model.__dict__['_dsM']=[]; model.__dict__['_dsJ']=[]
+        if _HJ['on']:
+            _HJ['step']=step
+            if _HJ.get('det_on'):                                                         # KEY SWITCH DETECTOR: the previous step's key
+                if step==0: hj_det_reset(0)
+                else: hj_detect_step(model,cfg,step-1)
         x,y=get()
         if _HJ['on']:                                                                     # HIERARCHICAL KEY: reservoir of real windows; first fit
             hj_collect(model,cfg,x,dom_id)
@@ -1041,6 +1049,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             P_,E_,_=model.__dict__.pop('_ema')
             for p_,e_ in zip(P_,E_):
                 if p_.shape==e_.shape: p_.copy_(e_)
+    if _HJ['on'] and _HJ.get('det_on'): hj_detect_report(model,cfg,int(getattr(model,'_visit',0) or 0))
     if _HJ['on']: hj_fit(model,cfg,f" | end of visit {int(getattr(model,'_visit',0) or 0)+1}")   # HIERARCHICAL KEY: refit on the visit's final weights
     if getattr(model,'_ng_cur',None) is not None:                     # ROW PROTECTION: this domain's usage shares join the old usage
         for c_,o_ in zip(model._ng_cur,model._ng_old):

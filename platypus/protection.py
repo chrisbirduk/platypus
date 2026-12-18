@@ -194,7 +194,7 @@ def film_mod(b,hn,ns_=None):
     if C is None or getattr(b,'film_g',None) is None: return hn
     hj_=int(_HJ['on'])
     if hj_:                                                                  # HIERARCHICAL JEPA KEY (inf_hjepa): the FiLM code from the slow code
-        z_=hj_key(b,hn)                                                      #   of this block's own states (causal), not from the domain label
+        z_=hj_key(b,hn,ns_=ns_)                                              #   of this block's own states (causal), not from the domain label
         if z_ is not None:
             gk_=z_@b.film_g.t().float(); ok_=z_@b.film_b.t().float()
             if hj_==1: return hn*(1.0+gk_.to(hn.dtype))+ok_.to(hn.dtype)
@@ -214,6 +214,7 @@ def film_mod(b,hn,ns_=None):
     if hj_==2 and z_ is not None: g_=g_+gk_; o_=o_+ok_                       # inf_hjepa 2: label code + key
     return hn*(1.0+g_.to(hn.dtype))+o_.to(hn.dtype)
 
+
 # ---------------- HIERARCHICAL JEPA KEY (inf_hjepa, 18 Dec kra149) ----------------
 # Level 2 of a two-level JEPA: the slow (predictable) part of each block's states, found in closed form. CCA between the mean of
 # the last hj_past states and the mean of the next hj_fut states (a whitened linear JEPA = CCA between the two views) gives
@@ -225,7 +226,7 @@ def film_mod(b,hn,ns_=None):
 # coordinates by least squares on the same windows (the FiLM weights keep their meaning). Readouts: canonical correlations,
 # how well the keys separate the domains (readout only: the windows' domains are kept for this report and to run the windows
 # through the label-keyed private parts, which phase 1 keeps), the remap fit, and the key norm.
-_HJ={'on':0,'P':{},'mu':{},'c':{},'a':0.0625,'rec':False,'st':{},'win':[],'wdom':[],'seen':0,'K':{},'cap':None,'fits':0}
+_HJ={'det_on':False,'nb':0,'on':0,'P':{},'mu':{},'c':{},'a':0.0625,'rec':False,'st':{},'win':[],'wdom':[],'seen':0,'K':{},'cap':None,'fits':0}
 def _hj_kernel(T,a,device):
     """(T x T) causal two-stage exponential average with bias correction: z = D K D K y, K[t,s] = a (1-a)^(t-s), D = 1 / (1-(1-a)^(t+1))."""
     k_=(T,float(a),str(device)); K_=_HJ['K'].get(k_)
@@ -235,7 +236,7 @@ def _hj_kernel(T,a,device):
         w_=1.0-(1.0-a)**(t_+1.0); D_=torch.diag(1.0/w_)
         K_=(D_@Kr@D_@Kr).float().to(device); _HJ['K'][k_]=(K_,Kr.float().to(device),w_.float().to(device)); K_=_HJ['K'][k_]
     return K_
-def hj_key(b,hn,P=None,mu=None,c=None):
+def hj_key(b,hn,P=None,mu=None,c=None,ns_=None):
     """The key of block b for every position of hn (B, T, d) -> (B, T, k), or None before the first fit. In the recurrent sampler
     (_HJ['rec']) the two averages are carried from step to step (in-place, per block)."""
     bi=getattr(b,'_hj_i',None)
@@ -254,7 +255,10 @@ def hj_key(b,hn,P=None,mu=None,c=None):
         _HJ['st'][bi]=(e1[:,-1].clone(),torch.full((Bn,1),float(w_[-1]),device=y.device),e2[:,-1].clone())
         return e2/w_[None,:,None]+c
     K_,_,_=_hj_kernel(T,a,y.device)
-    return torch.einsum('ts,bsk->btk',K_,y)+c
+    z=torch.einsum('ts,bsk->btk',K_,y)+c
+    if _HJ.get('det_on') and bi==_HJ.get('nb',0)-1 and torch.is_grad_enabled() and cap_ is None and T>=8:   # SWITCH DETECTOR: this step's real rows,
+        n_=ns_ if (ns_ is not None and 0<ns_<=Bn) else Bn; _HJ['live']=z[:n_,T//2:].mean((0,1)).detach()          #   deepest block, second half of the window
+    return z
 def hj_collect(model,cfg,x,dom):
     """Reservoir (hj_res) of raw real training windows across the run; their domains are kept for the readout and the forward pass."""
     n_=int(cfg.hj_res); xs_=x.detach()[:2].cpu()
@@ -328,6 +332,40 @@ def hj_fit(model,cfg,tag=''):
     _HJ.pop('boot',None); _HJ['fits']+=1
     print(f"  [HIERARCHICAL KEY{tag}] fit {_HJ['fits']} on {len(_HJ['win'])} windows ({len(set(Dm.tolist()))} domains among them; past {L0}, future {W}, k {k_}, "
           f"rate {_HJ['a']:.3f}, mode {'key replaces the label code' if int(cfg.inf_hjepa)==1 else 'key + label code'}) || "+" || ".join(rep),flush=True)
+
+# ---------------- KEY SWITCH DETECTOR (hj_detect, 18 Dec kra150) ----------------
+# Boundary-free stage A: each training step's key (deepest block, the real rows' second half-windows, averaged) is compared with the
+# running mean and spread of the keys since the last change (Welford, per dimension); a change is flagged when the mean squared
+# standardised distance exceeds hj_det_thr for hj_det_run steps in a row (after hj_det_min steps of reference). hj_detect 1: readout
+# only (the model is unchanged). The test environment hj_switch_frac makes the switches unannounced (see runner).
+def hj_det_reset(step=0):
+    _HJ['seg']={'n':0,'m':None,'s2':None,'run':0,'t0':int(step)}; _HJ['det']=[]; _HJ['dmax']=[0.0,0.0]; _HJ.pop('live',None)
+def hj_detect_step(model,cfg,step):
+    u=_HJ.pop('live',None)
+    if u is None: return
+    u=u.float().cpu(); G=_HJ.get('seg')
+    if G is None: hj_det_reset(step); G=_HJ['seg']
+    sw=_HJ.get('true_sw'); after=sw is not None and step>=sw
+    if G['n']>=int(cfg.hj_det_min):
+        v_=(G['s2']/max(1,G['n']-1)); v_=v_.clamp(min=float(v_.mean())*0.05+1e-6)
+        d_=float(((u-G['m'])**2/v_).mean()); i_=1 if after else 0; _HJ['dmax'][i_]=max(_HJ['dmax'][i_],d_)
+        if d_>float(cfg.hj_det_thr):
+            G['run']+=1
+            if G['run']>=int(cfg.hj_det_run):
+                _HJ['det'].append(int(step)-int(cfg.hj_det_run)+1); G.update(n=0,m=None,s2=None,run=0,t0=int(step))
+        else: G['run']=0
+    if G['m'] is None: G['m']=u.clone(); G['s2']=torch.zeros_like(u); G['n']=1
+    else:
+        G['n']+=1; dl=u-G['m']; G['m']+=dl/G['n']; G['s2']+=dl*(u-G['m'])
+def hj_detect_report(model,cfg,vi):
+    sw=_HJ.get('true_sw'); D=list(_HJ.get('det',[])); dm=_HJ.get('dmax',[0.0,0.0])
+    if sw is not None:
+        hit=[d_ for d_ in D if d_>=sw]; fa=[d_ for d_ in D if d_<sw]
+        print(f"  [KEY SWITCH DETECTOR | visit {vi+1}] UNANNOUNCED switch at step {sw} ({_HJ.get('sw_from','?')} -> {_HJ.get('sw_to','?')}) | detected at {D if D else 'never'} | "
+              f"delay {(hit[0]-sw) if hit else 'missed'} steps | false alarms before it {len(fa)} | largest distance before {dm[0]:.2f} / after {dm[1]:.2f} (threshold {float(cfg.hj_det_thr):.1f})",flush=True)
+    else:
+        print(f"  [KEY SWITCH DETECTOR | visit {vi+1}] no switch inside this visit | detections (false alarms) {len(D)}{' at '+str(D) if D else ''} | largest distance {dm[0]:.2f} (threshold {float(cfg.hj_det_thr):.1f})",flush=True)
+    _HJ['true_sw']=None
 
 def kf_store(model,d):
     cur_=model.__dict__.pop('_kf_cur',None)
