@@ -1,4 +1,5 @@
 """Replay and stream sources, slot scoring and slot (domain) inference."""
+import re
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -134,8 +135,15 @@ def slot_ref(model,cfg,b_,s):
         bp_,m_=_slot_score(model,[a for a,_ in b_],[c for _,c in b_],s)
         model.__dict__.setdefault('_slot_ref',{})[s]=bp_; model.__dict__.setdefault('_slot_proto',{})[s]=m_.detach(); return
     model.__dict__.setdefault('_slot_ref',{})[s]=_slot_bpc(model,[a for a,_ in b_],[c for _,c in b_],s)
-def _ema_params(model):
-    P=list(model.parameters())
+_EMA_MIX=re.compile(r'^blocks\.\d+\.(Wk|Wv|Wout|gate|beta)\b')
+def _ema_params(model,scope='all'):
+    """Weights the tail average covers. scope 'all' (default): every weight and the private n-gram tables; 'mix': only the
+    sequence-mixing (reading) weights of the blocks (Wk, Wv, Wout, gate, beta), the path in-context copying runs through;
+    'nomix': everything except those (the control)."""
+    if scope in ('mix','nomix'):
+        P=[p_ for n_,p_ in model.named_parameters() if bool(_EMA_MIX.match(n_))==(scope=='mix')]
+        if scope=='mix': return P
+    else: P=list(model.parameters())
     for k_ in ('_ngp','_ngpi'):
         T=model.__dict__.get(k_)
         if T: P+=[E.weight for d in sorted(T) for E in T[d]]

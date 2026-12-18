@@ -1530,3 +1530,17 @@ def test_kra147_separator_edge_test():
     s0, r0 = run(0); s1, r1 = run(1)
     assert 'R' in s0 and not r0, (s0, r0)                                         # the failure: a capital learned as a separator
     assert 'R' not in s1 and 'R' in r1 and {' ', ',', '.'} <= s1, (s1, r1)        # refused; punctuation and space kept
+
+
+def test_kra148_ema_scope_mix():
+    """ema_scope: 'mix' averages only the blocks' sequence-mixing weights, 'nomix' the rest; 'all' (default) is unchanged."""
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus.slots import _ema_params
+    c = Config(); c.d_model = 64; c.n_layers = 2; m = Model(c)
+    assert c.ema_scope == 'all'
+    a, mx, nm = (_ema_params(m, s) for s in ('all', 'mix', 'nomix'))
+    assert len(a) == len(list(m.parameters())) and _ema_params(m) == a
+    names = {id(p): n for n, p in m.named_parameters()}
+    assert mx and all(names[id(p)].split('.')[2] in ('Wk', 'Wv', 'Wout', 'gate', 'beta') for p in mx)
+    assert {id(p) for p in mx}.isdisjoint({id(p) for p in nm}) and len(mx) + len(nm) == len(a)

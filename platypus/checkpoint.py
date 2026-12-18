@@ -144,6 +144,20 @@ class _Pickler(pickle.Pickler):
                 return torch_pid(obj)
         super().__setattr__(name, value)
 
+    def __init_subclass__(cls, **kw):
+        """FIX 18 Dec (torch 2.15): torch.save now defines persistent_id as a METHOD of its own Pickler subclass instead of
+        assigning it, so the __setattr__ hook above never ran: live objects were pickled by value and modules failed
+        ("cannot pickle 'module' object", no checkpoint saved). Wrap the subclass's method with the same reference logic."""
+        super().__init_subclass__(**kw)
+        pid_ = cls.__dict__.get('persistent_id')
+        if callable(pid_):
+            def persistent_id(self, obj, _pid=pid_):
+                k_ = _REFS['save'].get(id(obj))
+                if k_ is not None: return (_TAG,) + k_
+                if isinstance(obj, types.ModuleType): return (_TAG, 'module', obj.__name__)
+                return _pid(self, obj)
+            cls.persistent_id = persistent_id
+
     def reducer_override(self, obj):
         return _ck_reduce(obj)
 

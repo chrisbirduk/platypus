@@ -251,7 +251,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         if step==0:
             _XDG['cur']=dom_id
             model.__dict__['_dmom']={}
-            P_=_ema_params(model); model.__dict__['_ema']=(P_,[p_.detach().clone() for p_ in P_],1.0-1.0/max(2.0,cfg.ema_tail*((_L))))
+            P_=_ema_params(model,getattr(cfg,'ema_scope','all')); model.__dict__['_ema']=(P_,[p_.detach().clone() for p_ in P_],1.0-1.0/max(2.0,cfg.ema_tail*((_L))))
             model.__dict__['_selh']=[]; model.__dict__['_selk']=0
             model.__dict__.pop('_gcache',None); model.__dict__['_vstart']=None; model.__dict__.pop('_lwfG',None)   # fresh per visit
             object.__setattr__(model,'_live_dom',dom_id)
