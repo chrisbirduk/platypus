@@ -18,6 +18,7 @@ from platypus.gating import (
 from platypus.protection import (
     _DP2,
     _FILM,
+    _HJ,
     _STF,
     probe_post,
     probe_pre,
@@ -137,6 +138,16 @@ def run(cfg):
     proj_setup(model, cfg)
     _XDG.update(on=cfg.xdg>0,keep=1.0,seed=int(cfg.seed),masks={},cur=None,rows=None,tagon=(cfg.pu_k>0 or cfg.cgate>0 or cfg.film_k>0))
     _FILM['codes']=getattr(model,'film_codes',None) if int(cfg.film_k)>0 else None   # film_k 0: FiLM off
+    _HJ.update(on=int(getattr(cfg,'inf_hjepa',0)) if int(cfg.film_k)>0 else 0,a=float(getattr(cfg,'hj_alpha',0.0625)),P={},mu={},c={},st={},win=[],wdom=[],seen=0,fits=0,rec=False,cap=None)
+    if int(getattr(cfg,'inf_hjepa',0)):                                # HIERARCHICAL JEPA KEY: python-side state per block -> no CUDA graphs
+        if int(cfg.film_k)<=0: print('  [hierarchical key] inf_hjepa needs film_k > 0: OFF')
+        else:
+            for i_,b_ in enumerate(model.blocks): b_._hj_i=i_
+            for k_ in ('cd_graph','samp_graph'):
+                if getattr(cfg,k_,False): setattr(cfg,k_,False)
+            print(f"  [hierarchical key] on (inf_hjepa {int(cfg.inf_hjepa)}: {'the key replaces the domain label code' if int(cfg.inf_hjepa)==1 else 'key + label code'}; "
+                  f"k {int(cfg.film_k)}, rate {float(cfg.hj_alpha):.3f}, past {int(cfg.hj_past)} / future {int(cfg.hj_fut)}, first fit at step {int(cfg.hj_warm)}, "
+                  f"{int(cfg.hj_res)} windows; CUDA graphs off)")
     _DP2['on']=int(cfg.dp_steps)>=2
     if cfg.pu_k>0: print(f"  [private trunk units] {cfg.pu_k} private MLP units per domain in every block")
     for i_,b in enumerate(model.blocks): b.__dict__['_xdg_i']=i_

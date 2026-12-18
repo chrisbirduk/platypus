@@ -192,6 +192,13 @@ def aff_weights(model,cfg,x,y,olds,tau):
 def film_mod(b,hn,ns_=None):
     C=_FILM.get('codes')
     if C is None or getattr(b,'film_g',None) is None: return hn
+    hj_=int(_HJ['on'])
+    if hj_:                                                                  # HIERARCHICAL JEPA KEY (inf_hjepa): the FiLM code from the slow code
+        z_=hj_key(b,hn)                                                      #   of this block's own states (causal), not from the domain label
+        if z_ is not None:
+            gk_=z_@b.film_g.t().float(); ok_=z_@b.film_b.t().float()
+            if hj_==1: return hn*(1.0+gk_.to(hn.dtype))+ok_.to(hn.dtype)
+        elif hj_==1: return hn                                               # before the first fit: no modulation (no label either)
     tag=_XDG['rows'] if _XDG['rows'] is not None else _XDG['cur']
     if tag is None: return hn
     if isinstance(tag,(list,tuple)):
@@ -204,7 +211,124 @@ def film_mod(b,hn,ns_=None):
         c_=C[ix]; g_=(c_@b.film_g.t())[:,None,:]; o_=(c_@b.film_b.t())[:,None,:]
     else:
         c_=C[tag]; g_=c_@b.film_g.t(); o_=c_@b.film_b.t()
+    if hj_==2 and z_ is not None: g_=g_+gk_; o_=o_+ok_                       # inf_hjepa 2: label code + key
     return hn*(1.0+g_.to(hn.dtype))+o_.to(hn.dtype)
+
+# ---------------- HIERARCHICAL JEPA KEY (inf_hjepa, 18 Dec kra149) ----------------
+# Level 2 of a two-level JEPA: the slow (predictable) part of each block's states, found in closed form. CCA between the mean of
+# the last hj_past states and the mean of the next hj_fut states (a whitened linear JEPA = CCA between the two views) gives
+# film_k directions P (d x k) per block; the key at position t is a causal two-stage exponential average (rate hj_alpha) of
+# (h - mu) P over the positions up to t, scaled to unit variance. It replaces (inf_hjepa 1) or is added to (2) the domain label
+# code as the FiLM input of that block's MLP; the key is detached (the FiLM weights learn, the key is closed-form).
+# REFIT: after hj_warm steps of the first visit and at every visit end, on a reservoir of hj_res raw training windows recomputed
+# with the current weights (keys recomputed from stored text, not frozen); with hj_remap the new key is mapped onto the old key
+# coordinates by least squares on the same windows (the FiLM weights keep their meaning). Readouts: canonical correlations,
+# how well the keys separate the domains (readout only: the windows' domains are kept for this report and to run the windows
+# through the label-keyed private parts, which phase 1 keeps), the remap fit, and the key norm.
+_HJ={'on':0,'P':{},'mu':{},'c':{},'a':0.0625,'rec':False,'st':{},'win':[],'wdom':[],'seen':0,'K':{},'cap':None,'fits':0}
+def _hj_kernel(T,a,device):
+    """(T x T) causal two-stage exponential average with bias correction: z = D K D K y, K[t,s] = a (1-a)^(t-s), D = 1 / (1-(1-a)^(t+1))."""
+    k_=(T,float(a),str(device)); K_=_HJ['K'].get(k_)
+    if K_ is None:
+        t_=torch.arange(T,dtype=torch.float64); d_=(t_[:,None]-t_[None,:])
+        Kr=torch.where(d_>=0,a*(1.0-a)**d_.clamp(min=0),torch.zeros((),dtype=torch.float64))
+        w_=1.0-(1.0-a)**(t_+1.0); D_=torch.diag(1.0/w_)
+        K_=(D_@Kr@D_@Kr).float().to(device); _HJ['K'][k_]=(K_,Kr.float().to(device),w_.float().to(device)); K_=_HJ['K'][k_]
+    return K_
+def hj_key(b,hn,P=None,mu=None,c=None):
+    """The key of block b for every position of hn (B, T, d) -> (B, T, k), or None before the first fit. In the recurrent sampler
+    (_HJ['rec']) the two averages are carried from step to step (in-place, per block)."""
+    bi=getattr(b,'_hj_i',None)
+    if P is None: P=_HJ['P'].get(bi); mu=_HJ['mu'].get(bi); c=_HJ['c'].get(bi)
+    if P is None: return None
+    cap_=_HJ['cap']
+    if cap_ is not None: cap_.setdefault(bi,[]).append(hn.detach().float())
+    y=(hn.detach().float()-mu)@P; Bn,T,_=y.shape; a=_HJ['a']
+    if _HJ['rec']:
+        st=_HJ['st'].get(bi)
+        if T==1 and st is not None and st[0].shape[0]==Bn:
+            e1,w,e2=st; e1.mul_(1.0-a).add_(y[:,0],alpha=a); w.mul_(1.0-a).add_(a); e2.mul_(1.0-a).add_(e1/w,alpha=a)
+            return ((e2/w)+c)[:,None,:]
+        K_,Kr,w_=_hj_kernel(T,a,y.device)
+        e1=torch.einsum('ts,bsk->btk',Kr,y); m1=e1/w_[None,:,None]; e2=torch.einsum('ts,bsk->btk',Kr,m1)
+        _HJ['st'][bi]=(e1[:,-1].clone(),torch.full((Bn,1),float(w_[-1]),device=y.device),e2[:,-1].clone())
+        return e2/w_[None,:,None]+c
+    K_,_,_=_hj_kernel(T,a,y.device)
+    return torch.einsum('ts,bsk->btk',K_,y)+c
+def hj_collect(model,cfg,x,dom):
+    """Reservoir (hj_res) of raw real training windows across the run; their domains are kept for the readout and the forward pass."""
+    n_=int(cfg.hj_res); xs_=x.detach()[:2].cpu()
+    for r_ in xs_:
+        _HJ['seen']+=1
+        if len(_HJ['win'])<n_: _HJ['win'].append(r_.clone()); _HJ['wdom'].append(int(dom))
+        else:
+            j_=int(torch.randint(_HJ['seen'],(1,)).item())
+            if j_<n_: _HJ['win'][j_]=r_.clone(); _HJ['wdom'][j_]=int(dom)
+@torch.no_grad()
+def hj_fit(model,cfg,tag=''):
+    """Refit every block's key on the reservoir (closed-form CCA), remap onto the old key coordinates, print the readout."""
+    from platypus.conduit import _carry_save,_carry_load
+    from platypus.layers import _CARRY
+    if len(_HJ['win'])<16: return
+    k_=int(cfg.film_k); L0=int(cfg.hj_past); dev=model.embed.weight.device
+    for i_,b_ in enumerate(model.blocks): b_._hj_i=i_
+    X=torch.stack(_HJ['win']).to(dev); Dm=torch.tensor(_HJ['wdom']).to(dev); T=X.shape[1]; W=max(2,min(int(cfg.hj_fut),T//4))
+    if T<L0+W+2: print(f"  [hierarchical key{tag}] windows too short ({T}) for past {L0} + future {W}: no fit"); return
+    was_=model.training; model.eval(); fs_=model.feat_scale.clone(); sv_=_carry_save(); _CARRY.update(on=False,st={},new={})
+    cur0_=_XDG['cur']; rec0_=_HJ['rec']; _HJ['rec']=False; H={}
+    try:
+        for d_ in sorted(set(Dm.tolist())):
+            ix_=(Dm==d_).nonzero().flatten()
+            for j0 in range(0,len(ix_),32):
+                _HJ['cap']={}; _XDG['cur']=int(d_)
+                model(X[ix_[j0:j0+32]],int(d_))
+                for bi,L_ in _HJ['cap'].items(): H.setdefault(bi,[]).append((ix_[j0:j0+32],L_[0]))
+                _HJ['cap']=None
+    finally:
+        _HJ['cap']=None; _XDG['cur']=cur0_; _HJ['rec']=rec0_; model.feat_scale.copy_(fs_); _carry_load(sv_); model.train(was_)
+    if not H and _HJ.get('boot'): _HJ.pop('boot',None); print(f"  [hierarchical key{tag}] no block states captured (FiLM off?): no fit"); return
+    if not H:                                                             # no capture: the key is not running yet (first fit)
+        for i_,b_ in enumerate(model.blocks):
+            _HJ['P'][i_]=torch.zeros(b_.film_g.shape[0],k_,device=dev); _HJ['mu'][i_]=torch.zeros(b_.film_g.shape[0],device=dev); _HJ['c'][i_]=torch.zeros(k_,device=dev)
+        _HJ['boot']=True; return hj_fit(model,cfg,tag)
+    rep=[]; g_=torch.Generator().manual_seed(1234+_HJ['fits'])
+    for bi in sorted(H):
+        order_=torch.cat([a_ for a_,_ in H[bi]]); Hs=torch.cat([h_ for _,h_ in H[bi]])[torch.argsort(order_)]   # (N, T, d) in reservoir order
+        N,_,d=Hs.shape; ts=torch.arange(L0-1,T-W)
+        npk=min(32,len(ts)); pick=ts[torch.stack([torch.randperm(len(ts),generator=g_)[:npk] for _ in range(N)])].to(dev)   # up to 32 positions a window
+        cs=torch.cumsum(torch.cat([torch.zeros(N,1,d,device=dev),Hs],1),1)
+        rows=torch.arange(N,device=dev)[:,None]
+        past=(cs[rows,pick+1]-cs[rows,pick+1-L0])/L0; fut=(cs[rows,pick+1+W]-cs[rows,pick+1])/W
+        Xp=past.reshape(-1,d).double(); Yf=fut.reshape(-1,d).double(); mu=Hs.reshape(-1,d).mean(0)
+        Xc=Xp-Xp.mean(0); Yc=Yf-Yf.mean(0); n_=Xc.shape[0]; rg=float(cfg.hj_ridge)
+        Cxx=Xc.T@Xc/n_; Cyy=Yc.T@Yc/n_; Cxy=Xc.T@Yc/n_
+        def isq(C):
+            e,V=torch.linalg.eigh(C+rg*torch.eye(d,dtype=C.dtype,device=C.device)*float(C.diagonal().mean())); return V@torch.diag(e.clamp(min=1e-12)**-0.5)@V.T
+        Sx=isq(Cxx); U,sv,_=torch.linalg.svd(Sx@Cxy@isq(Cyy))
+        Pn=(Sx@U[:,:k_]).float()
+        zn=torch.einsum('ts,bsk->btk',_hj_kernel(T,_HJ['a'],dev)[0],(Hs-mu)@Pn)
+        sd=zn.reshape(-1,k_).std(0).clamp(min=1e-6); Pn=Pn/sd; zn=zn/sd; cn=torch.zeros(k_,device=dev)
+        r2=float('nan')
+        if int(cfg.hj_remap) and bi in _HJ['P'] and not _HJ.get('boot'):
+            zo=hj_key(model.blocks[bi],Hs,_HJ['P'][bi],_HJ['mu'][bi],_HJ['c'][bi])
+            A_=torch.cat([zn.reshape(-1,k_),torch.ones(N*T,1,device=dev)],1).double(); Zo=zo.reshape(-1,k_).double()
+            M_=torch.linalg.lstsq(A_,Zo).solution; Pn=(Pn.double()@M_[:k_]).float(); cn=M_[k_].float()
+            zn=(zn.reshape(-1,k_).double()@M_[:k_]+M_[k_]).float().reshape(N,T,k_)
+            r2=1.0-float(((zn.reshape(-1,k_)-zo.reshape(-1,k_))**2).sum()/((zo.reshape(-1,k_)-zo.reshape(-1,k_).mean(0))**2).sum().clamp(min=1e-12))
+        _HJ['P'][bi]=Pn; _HJ['mu'][bi]=mu; _HJ['c'][bi]=cn
+        _HJ.setdefault('r2',{})[bi]=r2
+        zm=zn[:,T//2:].mean(1).double(); doms=sorted(set(Dm.tolist())); acc=float('nan')     # READOUT: nearest domain centroid, two halves
+        if len(doms)>1:
+            hA=torch.arange(N,device=dev)%2==0; hits=0; tot=0
+            for tr_,te_ in ((hA,~hA),(~hA,hA)):
+                cen=torch.stack([zm[tr_&(Dm==d_)].mean(0) if bool((tr_&(Dm==d_)).any()) else torch.full((k_,),1e9,dtype=zm.dtype,device=zm.device) for d_ in doms])
+                pr=torch.cdist(zm[te_],cen).argmin(1); hits+=int((torch.tensor(doms,device=dev)[pr]==Dm[te_]).sum()); tot+=int(te_.sum())
+            acc=hits/max(1,tot)
+        rep.append(f"b{bi}: canon corr {' '.join(f'{float(v):.2f}' for v in sv[:4])} | domain from the key {acc:.2f} (chance {1/max(1,len(doms)):.2f}) | remap R2 {r2:.2f} | key norm {float(zn.reshape(-1,k_).norm(dim=1).mean()):.2f}")
+    _HJ.pop('boot',None); _HJ['fits']+=1
+    print(f"  [HIERARCHICAL KEY{tag}] fit {_HJ['fits']} on {len(_HJ['win'])} windows ({len(set(Dm.tolist()))} domains among them; past {L0}, future {W}, k {k_}, "
+          f"rate {_HJ['a']:.3f}, mode {'key replaces the label code' if int(cfg.inf_hjepa)==1 else 'key + label code'}) || "+" || ".join(rep),flush=True)
+
 def kf_store(model,d):
     cur_=model.__dict__.pop('_kf_cur',None)
     if not cur_: return

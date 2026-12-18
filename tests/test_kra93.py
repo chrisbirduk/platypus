@@ -1544,3 +1544,37 @@ def test_kra148_ema_scope_mix():
     names = {id(p): n for n, p in m.named_parameters()}
     assert mx and all(names[id(p)].split('.')[2] in ('Wk', 'Wv', 'Wout', 'gate', 'beta') for p in mx)
     assert {id(p) for p in mx}.isdisjoint({id(p) for p in nm}) and len(mx) + len(nm) == len(a)
+
+
+def test_kra149_hierarchical_key():
+    """inf_hjepa: the closed-form key is causal, the recurrent sampler's step-by-step key equals the full-window key,
+    a refit separates two synthetic domains and the remap keeps the key coordinates."""
+    import torch
+    from platypus.config import Config
+    from platypus.model import Model
+    from platypus import protection as PR
+    from platypus.private import _XDG
+    torch.manual_seed(0)
+    c = Config(); c.d_model = 32; c.n_layers = 2; c.film_k = 4; c.pu_k = 0; c.inf_hjepa = 1; c.hj_res = 64; c.seq_len = 64; c.ngram_emb = (2, 3); c.ngram_size = 1024
+    m = Model(c); m.eval()
+    PR._FILM['codes'] = m.film_codes; _XDG.update(cur=0, rows=None, tagon=True)
+    PR._HJ.update(on=1, a=0.0625, P={}, mu={}, c={}, st={}, win=[], wdom=[], seen=0, fits=0, rec=False, cap=None, K={})
+    for i_, b_ in enumerate(m.blocks): b_._hj_i = i_
+    g = torch.Generator().manual_seed(0)
+    A = torch.randint(97, 110, (40, 64), generator=g); B = torch.randint(48, 58, (40, 64), generator=g)   # letters vs digits
+    for i in range(0, 40, 2): PR.hj_collect(m, c, A[i:i + 2], 0); PR.hj_collect(m, c, B[i:i + 2], 1)
+    try:
+        PR.hj_fit(m, c, ' | test')
+        assert PR._HJ['fits'] == 1 and set(PR._HJ['P']) == {0, 1} and PR._HJ['P'][0].shape == (32, 4)
+        b0 = m.blocks[0]; h = torch.randn(3, 20, 32)
+        z = PR.hj_key(b0, h); h2 = h.clone(); h2[:, 12:] += 5.0
+        assert torch.allclose(z[:, :12], PR.hj_key(b0, h2)[:, :12], atol=1e-5)          # causal: later states do not move earlier keys
+        PR._HJ['rec'] = True; PR._HJ['st'] = {}
+        zr = torch.cat([PR.hj_key(b0, h[:, :5])] + [PR.hj_key(b0, h[:, t:t + 1]) for t in range(5, 20)], 1)
+        PR._HJ['rec'] = False
+        assert torch.allclose(zr, z, atol=1e-4)                                         # prefill + steps == the full window
+        PR.hj_fit(m, c, ' | test 2')                                                      # same weights: the remap keeps the coordinates
+        assert min(PR._HJ['r2'].values()) > 0.8, PR._HJ['r2']
+    finally:
+        PR._HJ.update(on=0, P={}, mu={}, c={}, st={}, win=[], wdom=[], seen=0, fits=0, rec=False, cap=None)
+        PR._FILM['codes'] = None

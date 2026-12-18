@@ -1219,6 +1219,15 @@ class Config:
     sim_diag=False                  # CROSS-DOMAIN SIMILARITY DIAGNOSTIC: every seen domain is evaluated after EVERY visit ('[allbpc]' lines: the measured
     sim_rows=64
     borrow_aff=0.0                  # >0: AFFINITY-WEIGHTED BORROWING - at each visit start the old heads score the first real batch; old domain d's borrowing
+    inf_hjepa=0                     # 18 Dec kra149 HIERARCHICAL JEPA KEY (needs film_k > 0): 1 = the FiLM code of every block comes from the closed-form slow code
+                                    #   of that block's own states (causal, label-free) instead of the domain label; 2 = key + label code; 0 = label (off)
+    hj_warm=100                     #   first fit after this many steps of the first visit; refit at every visit end
+    hj_res=256                      #   reservoir of raw training windows the key is refitted on (recomputed with the current weights)
+    hj_alpha=0.0625                 #   rate of the causal two-stage exponential average that turns the slow features into the key
+    hj_past=16                      #   CCA views: mean of the last hj_past states ...
+    hj_fut=32                       #   ... vs mean of the next hj_fut states (at most a quarter of the window)
+    hj_ridge=0.001                  #   ridge on the CCA covariances (x their mean diagonal)
+    hj_remap=1                      #   map every refitted key onto the previous key coordinates (least squares on the reservoir)
     film_k=0                        # >0: SIMILARITY-SHAPED FiLM CONTROLLER (needs pu_k > 0 for the row tags): each domain has a code e_d (film_k numbers);
     film_aff=True                   #   a NEW domain's code starts as the affinity-weighted mix of the old codes (softmax(-bits / film_tau) of the old heads on
     film_tau=0.25                   #   its first batch) - related domains start with shared modulation; False: random code (control)

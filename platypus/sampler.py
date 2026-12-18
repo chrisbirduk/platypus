@@ -3,7 +3,7 @@ import contextlib
 import torch
 import torch.nn.functional as F
 from platypus.protection import (
-    _DP2, _FILM, film_mod,
+    _DP2, _FILM, _HJ, film_mod,
 )
 from platypus.private import (
     _XDG, ngp_vec, pu_term, xdg_apply,
@@ -358,8 +358,9 @@ def rec_sample(TT, role, doms, T, temp, gen, tgt_T=None, start=10, prompt=None):
         for i in range(1,n_+1):
             if i==n_ or doms[i]!=doms[i0]: gr_.append((int(doms[i0]),slice(i0,i))); i0=i
         _XDG['groups']=(n_,gr_); _XDG['rows_ix']=torch.tensor([int(d) for d in doms],device=TT.model.embed.weight.device)
+    hj0_=(_HJ['rec'],_HJ['st']); _HJ['rec']=bool(_HJ['on']); _HJ['st']={}          # HIERARCHICAL KEY: carried step to step in this sampler
     try: return _rec_sample(TT, role, doms, T, temp, gen, tgt_T, start, prompt)
-    finally: _XDG['rows'],_XDG['groups'],_XDG['rows_ix']=sv_
+    finally: _XDG['rows'],_XDG['groups'],_XDG['rows_ix']=sv_; _HJ['rec'],_HJ['st']=hj0_
 def _rec_sample(TT, role, doms, T, temp, gen, tgt_T=None, start=10, prompt=None):
     """RECURRENT DREAM SAMPLER: rows = old domains (one head per row, rows grouped by domain), all generated together from teacher
     `role`, one token at a time with the recurrent mixer state (O(T) instead of O(T^2)). Same sampling as dream_sample (one multinomial

@@ -16,11 +16,14 @@ from platypus.gating import (
     _RAMP,
 )
 from platypus.protection import (
+    _HJ,
     _KF,
     _STF,
     _kl_topk,
     aff_weights,
     head_center_,
+    hj_collect,
+    hj_fit,
     kf_build,
     kf_live_warmup,
     kf_main_on,
@@ -295,6 +298,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             model.__dict__['_dsm']=1.0; _ds_t=0.0
             if _ds_on: xh_,yh_=get(); model.__dict__['_dsH']=(xh_,yh_); model.__dict__['_dsS']=[]; model.__dict__['_dsM']=[]; model.__dict__['_dsJ']=[]
         x,y=get()
+        if _HJ['on']:                                                                     # HIERARCHICAL KEY: reservoir of real windows; first fit
+            hj_collect(model,cfg,x,dom_id)
+            if step==int(cfg.hj_warm) and _HJ['fits']==0: hj_fit(model,cfg,f" | visit {int(getattr(model,'_visit',0) or 0)+1} step {step}")
         if cfg.inf_on and (float(model.__dict__.get('_real_w',1.0))>0 or int(getattr(cfg,'cd_store_text',0))): inf_store_add(model,cfg,x,int(model.__dict__.get('_cur_dom',dom_id)))   # cg20 store (cg26z cd_store_text: the store - the hippocampus - also reads the text in closed-loop passes; the trunk still learns only from verified replays)
         if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:                       # 15 Dec kra138 CONSISTENT RENAMING (after the store write: the store keeps the original)
             from platypus.inference.rtread import rt_rename
@@ -1035,6 +1041,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             P_,E_,_=model.__dict__.pop('_ema')
             for p_,e_ in zip(P_,E_):
                 if p_.shape==e_.shape: p_.copy_(e_)
+    if _HJ['on']: hj_fit(model,cfg,f" | end of visit {int(getattr(model,'_visit',0) or 0)+1}")   # HIERARCHICAL KEY: refit on the visit's final weights
     if getattr(model,'_ng_cur',None) is not None:                     # ROW PROTECTION: this domain's usage shares join the old usage
         for c_,o_ in zip(model._ng_cur,model._ng_old):
             if float(c_.sum())>0: o_+=c_/c_.sum()
