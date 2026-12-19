@@ -111,6 +111,11 @@ def infer_slot_rep(model,cfg,get,t_true,vi):
         #   apart but 0.69 bits worse -> wrong); replayed on cg9 GPU routing: 10/10 slots-full revisits right (was 8/10), CPU 5/5 (was 4/5)
         kind='revisit (slots full, '+('prototype clear' if clear_ else 'prototype tie-break' if close_ else 'lowest BPC')+')'
         if s_!=cand: gap=sc[s_]-R.get(s_,sc[s_])
+    elif float(getattr(cfg,'infer_contrast',0.0) or 0.0)>0 and len(sc)>1:   # 19 Dec kra156 CONTRAST RULE (slots free): revisit the lowest-BPC slot when it beats the
+        lo3_=sorted(sc.values()); lead_=lo3_[1]-lo3_[0]                       #   next best by at least infer_contrast bits, else a new slot. No prototype veto (the
+        if lead_>=float(cfg.infer_contrast): s_=cand; kind=f'revisit (contrast lead {lead_:.2f} bits)'   #   newest slot's prototype is nearest to any text) and no gap to
+        else: s_=len(S); S.append(s_); kind=f'new (contrast lead {lead_:.2f} bits)'                       #   the slot's own reference (forgetting raises it). Stress test:
+                                                                              #   revisits led by 0.34-0.94 bits, a new domain by 0.04
     elif bg9_>=2 and G9_:                                                   # BYTE-PAIR RULE (no cap needed): revisit the slot whose profile saves the most bits over
         gb9_=max(G9_,key=G9_.get)                                             #   the pooled profile, if it saves at least infer_bigram_tau bits per pair; else a new slot
         if G9_[gb9_]>=float(getattr(cfg,'infer_bigram_tau',0.3)): s_=gb9_; kind=f'revisit (byte-pair profile, {G9_[gb9_]:.2f} bits)'

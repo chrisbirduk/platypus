@@ -215,6 +215,7 @@ class Config:
     infer_delta_new=0.0             # cg13c: revisit threshold used ONLY while slots are still free (0 = use infer_delta). cg13b visit 3: PubMed +0.290
                                     #   with agreeing prototypes merged into Wikipedia's slot under 0.3. All logged free-slot decisions: correct revisits
                                     #   gap <= 0.105, new domains >= 0.22 (FreeLaw 0.22-0.235, PubMed 0.243-0.29, StackE 0.40-0.45) -> 0.16 sits between
+    infer_contrast=0.0              # 19 Dec kra156 CONTRAST RULE (slots free): revisit the lowest-BPC slot if it beats the next best by >= this many bits, else new
     pass_shuffle=False              # passes after the first visit the domains in a fresh random order (seeded): routing cannot rely on the order
     ctx_carry=False                 # CONTINUOUS CONTEXT: every batch row is a lane that reads its part of the shard in order, and each block's delta-rule
     ctx_lanes=False                 #   control: the same lanes (consecutive segments) without carrying the memory

@@ -49,11 +49,18 @@ def run(model, cfg, train_of, names, vi_next):
         ch = {}
         for x in r: ch[x[0]] = ch.get(x[0], 0) + 1
         gaps = [x[2] for x in r if isinstance(x[2], (int, float))]
+        leads = []                                                           # lead of the best slot over the next (bits), every trial
+        for x in r:
+            m_ = re.search(r'\| BPC (s[^|]*)', x[4])
+            if m_:
+                v_ = sorted(float(t.split(':')[1]) for t in m_.group(1).split())
+                if len(v_) > 1: leads.append(v_[1] - v_[0])
         dist = re.search(r'distances ([^|]*)', r[-1][4]); bpc = re.search(r'\| BPC (s[^|]*)', r[-1][4])
         okv = [x[3] for x in r if x[3] is not None]
         print(f"  [ROUTER STRESS | {case}] " + (f"right {np.mean(okv):.2f} | " if okv else "") + "choices " +
               ', '.join(f"{('NEW' if k >= len(S0) else 'slot ' + str(k))} x{v}" for k, v in sorted(ch.items())) +
               f" | kinds {sorted(set(x[1] for x in r))} | gap to the chosen slot's reference {np.mean(gaps) if gaps else float('nan'):+.3f}"
+              f" | best slot's lead over the next {np.mean(leads) if leads else float('nan'):.2f} bits (min {min(leads) if leads else float('nan'):.2f})"
               f" | last trial: distances {dist.group(1).strip() if dist else '-'} | BPC {bpc.group(1).strip() if bpc else '-'}", flush=True)
     for d in seen:
         trial(f"REVISIT: {names[d][:8]} (own slot {t2s[d]})", src[d], d, lambda s_, k, d=d: s_ == t2s[d])
