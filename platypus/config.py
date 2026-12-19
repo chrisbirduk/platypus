@@ -359,7 +359,7 @@ class Config:
                                     #   context change (visit start, or a switch the key detector flags: the average restarts at the current
                                     #   weights). 1 = grow from ema_adapt_min to the cap (ema_tail x visit) over ema_adapt_span of the visit
                                     #   (plastic first); 2 = shrink from the cap to ema_adapt_min (protective first, plastic once settled)
-    ema_adapt_min=8.0
+    ema_adapt_min=8.0               #   the shortest horizon in steps; a value below 1 = that fraction of the visit (kra130 GPU: 0.032 = 8 of 248 local steps)
     ema_adapt_span=0.5
     ema_adapt_dlo=0.5               #   ema_adapt 3 (needs inf_hjepa and hj_detect): horizon from the cap (surprise >= dhi) down to
     ema_adapt_dhi=3.0               #   ema_adapt_min (surprise <= dlo); inf_hjepa 3 = the key observed only (FiLM keeps the label)

@@ -981,7 +981,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 P_,E_,d_=model._ema
                 _ea_=int(getattr(cfg,'ema_adapt',0) or 0)
                 if _ea_:                                                           # kra151 ADAPTIVE TAIL: the horizon follows the time since the last
-                    _cap_=max(2.0,cfg.ema_tail*_L); _hm_=float(cfg.ema_adapt_min)  #   context change (visit start or a key-detected switch)
+                    _cap_=max(2.0,cfg.ema_tail*_L); _hm_=float(cfg.ema_adapt_min); _hm_=_hm_*_L if 0<_hm_<1 else _hm_  #   context change (visit start or a key-detected switch); min < 1 = a fraction of the visit (kra130)
                     _ts_=max(0,step-int(model.__dict__.get('_ema_t0',0)))
                     _sp_=float(cfg.ema_adapt_span)*(float(_HJ.get('szsc',1.0) or 1.0) if (int(getattr(cfg,'ema_adapt_size',0) or 0) and _ea_ in (1,2)) else 1.0)
                     _fr_=min(1.0,_ts_/max(1.0,_sp_*_L))                         #   kra152: the span scaled by the size of the change (ema_adapt_size)
