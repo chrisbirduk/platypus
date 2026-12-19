@@ -255,6 +255,9 @@ def run(cfg):
             _t2s=model.__dict__.setdefault('_t2s',{}); _t_run=time.perf_counter()-_ckp['wall_run']; _ck_from=_ckp['visit']
             print(f"  [checkpoint] resumed after visit {_ck_from} of {len(schedule)} from {_ckp['path']} ({_ckp.get('ids_remapped',0)} containers with id() keys remapped)",flush=True)
             del _ckp,L_,LS_
+            if os.environ.get('PLATYPUS_ROUTER_STRESS'):                     # 19 Dec kra156: router stress test on the resumed model, then exit
+                from platypus.router_stress import run as _rstress
+                _rstress(model,cfg,train_of,PILE_DOMAINS,_ck_from+1); sys.stdout.flush(); os._exit(0)
     for vi,t in enumerate(schedule):                     # v = visit (position in the stream), t = domain (head) being trained
         if vi<=_ck_from: continue                         # CHECKPOINTS: visits done before the resume
         pass_i=vi//NDOM; seen_d=sorted(set(schedule[:vi+1]))
