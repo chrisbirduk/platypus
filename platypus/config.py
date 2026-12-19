@@ -381,6 +381,8 @@ class Config:
     ema_slow_h2=1000.0
     ema_slow_w2=0.5
     ema_slow_pull=0.0
+    ema_slow_warm=400.0             #   kra131: for the first N TRAINING STEPS of the run the channels follow the live weights with no pull (from scratch the
+                                    #   early average is mostly the random start; GPU kra131 A without it: visit-1 Gutenberg 1.972 vs 1.885)
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features
