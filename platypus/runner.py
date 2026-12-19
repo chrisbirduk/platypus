@@ -146,7 +146,7 @@ def run(cfg):
             _HJ.update(nb=len(model.blocks),det_on=bool(int(getattr(cfg,'hj_detect',0))),true_sw=None)
             for k_ in ('cd_graph','samp_graph'):
                 if getattr(cfg,k_,False): setattr(cfg,k_,False)
-            print(f"  [hierarchical key] on (inf_hjepa {int(cfg.inf_hjepa)}: {'the key replaces the domain label code' if int(cfg.inf_hjepa)==1 else 'key + label code'}; "
+            print(f"  [hierarchical key] on (inf_hjepa {int(cfg.inf_hjepa)}: {({1:'the key replaces the domain label code',2:'key + label code',3:'key observed only, FiLM keeps the label'}).get(int(cfg.inf_hjepa),'?')}; "
                   f"k {int(cfg.film_k)}, rate {float(cfg.hj_alpha):.3f}, past {int(cfg.hj_past)} / future {int(cfg.hj_fut)}, first fit at step {int(cfg.hj_warm)}, "
                   f"{int(cfg.hj_res)} windows; CUDA graphs off)")
     _DP2['on']=int(cfg.dp_steps)>=2

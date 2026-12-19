@@ -361,6 +361,8 @@ class Config:
                                     #   (plastic first); 2 = shrink from the cap to ema_adapt_min (protective first, plastic once settled)
     ema_adapt_min=8.0
     ema_adapt_span=0.5
+    ema_adapt_dlo=0.5               #   ema_adapt 3 (needs inf_hjepa and hj_detect): horizon from the cap (surprise >= dhi) down to
+    ema_adapt_dhi=3.0               #   ema_adapt_min (surprise <= dlo); inf_hjepa 3 = the key observed only (FiLM keeps the label)
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features
@@ -1226,7 +1228,7 @@ class Config:
     sim_rows=64
     borrow_aff=0.0                  # >0: AFFINITY-WEIGHTED BORROWING - at each visit start the old heads score the first real batch; old domain d's borrowing
     inf_hjepa=0                     # 18 Dec kra149 HIERARCHICAL JEPA KEY (needs film_k > 0): 1 = the FiLM code of every block comes from the closed-form slow code
-                                    #   of that block's own states (causal, label-free) instead of the domain label; 2 = key + label code; 0 = label (off)
+                                    #   of that block's own states (causal, label-free) instead of the domain label; 2 = key + label code; 3 = key fitted and observed only (FiLM keeps the label); 0 = label (off)
     hj_warm=100                     #   first fit after this many steps of the first visit; refit at every visit end
     hj_res=256                      #   reservoir of raw training windows the key is refitted on (recomputed with the current weights)
     hj_alpha=0.0625                 #   rate of the causal two-stage exponential average that turns the slow features into the key

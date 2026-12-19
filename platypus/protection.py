@@ -198,6 +198,7 @@ def film_mod(b,hn,ns_=None):
         if z_ is not None:
             gk_=z_@b.film_g.t().float(); ok_=z_@b.film_b.t().float()
             if hj_==1: return hn*(1.0+gk_.to(hn.dtype))+ok_.to(hn.dtype)
+            if hj_==3: z_=None                                               # inf_hjepa 3: OBSERVE ONLY (the key is fitted and watched; FiLM keeps the label)
         elif hj_==1: return hn                                               # before the first fit: no modulation (no label either)
     tag=_XDG['rows'] if _XDG['rows'] is not None else _XDG['cur']
     if tag is None: return hn
@@ -332,7 +333,7 @@ def hj_fit(model,cfg,tag=''):
         rep.append(f"b{bi}: canon corr {' '.join(f'{float(v):.2f}' for v in sv[:4])} | domain from the key {acc:.2f} (chance {1/max(1,len(doms)):.2f}) | remap R2 {r2:.2f} | key norm {float(zn.reshape(-1,k_).norm(dim=1).mean()):.2f}")
     _HJ.pop('boot',None); _HJ['fits']+=1
     print(f"  [HIERARCHICAL KEY{tag}] fit {_HJ['fits']} on {len(_HJ['win'])} windows ({len(set(Dm.tolist()))} domains among them; past {L0}, future {W}, k {k_}, "
-          f"rate {_HJ['a']:.3f}, mode {'key replaces the label code' if int(cfg.inf_hjepa)==1 else 'key + label code'}) || "+" || ".join(rep),flush=True)
+          f"rate {_HJ['a']:.3f}, mode {({1:'key replaces the label code',2:'key + label code',3:'key observed only'}).get(int(cfg.inf_hjepa),'?')}) || "+" || ".join(rep),flush=True)
 
 # ---------------- KEY SWITCH DETECTOR (hj_detect, 18 Dec kra150) ----------------
 # Boundary-free stage A: each training step's key (deepest block, the real rows' second half-windows, averaged) is compared with the
@@ -340,7 +341,7 @@ def hj_fit(model,cfg,tag=''):
 # standardised distance exceeds hj_det_thr for hj_det_run steps in a row (after hj_det_min steps of reference). hj_detect 1: readout
 # only (the model is unchanged). The test environment hj_switch_frac makes the switches unannounced (see runner).
 def hj_det_reset(step=0):
-    _HJ['seg']={'n':0,'m':None,'s2':None,'run':0,'t0':int(step)}; _HJ['det']=[]; _HJ['dmax']=[0.0,0.0]; _HJ.pop('live',None)
+    _HJ['dsm']=None; _HJ['seg']={'n':0,'m':None,'s2':None,'run':0,'t0':int(step)}; _HJ['det']=[]; _HJ['dmax']=[0.0,0.0]; _HJ.pop('live',None)
 def hj_detect_step(model,cfg,step):
     u=_HJ.pop('live',None)
     if u is None: return
@@ -350,6 +351,7 @@ def hj_detect_step(model,cfg,step):
     if G['n']>=int(cfg.hj_det_min):
         v_=(G['s2']/max(1,G['n']-1)); v_=v_.clamp(min=float(v_.mean())*0.05+1e-6)
         d_=float(((u-G['m'])**2/v_).mean()); i_=1 if after else 0; _HJ['dmax'][i_]=max(_HJ['dmax'][i_],d_)
+        _HJ['dsm']=d_ if _HJ.get('dsm') is None else 0.9*_HJ['dsm']+0.1*d_     # smoothed surprise (adaptive tail, ema_adapt 3)
         if d_>float(cfg.hj_det_thr):
             G['run']+=1
             if G['run']>=int(cfg.hj_det_run):
