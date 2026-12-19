@@ -185,6 +185,8 @@ def slow_update(model,cfg,k=1):
     pr=float(cfg.ema_slow_pull) if float(cfg.ema_slow_pull)>0 else 1.0/(max(1e-6,float(cfg.ema_pull_rel) or 2.2)*h1)
     pw=1.0-(1.0-min(1.0,pr))**k; chain=int(cfg.ema_slow)==2
     E1=_SLOW.setdefault('E1',{}); E2=_SLOW.setdefault('E2',{}); n_=0
+    imp=int(getattr(cfg,'ema_slow_imp',0) or 0); G=_SLOW.setdefault('G',{}); OM=_SLOW.get('OM',{})   # kra133 IMPORTANCE-WEIGHTED PULL
+    ipow=float(getattr(cfg,'ema_slow_imp_pow',1.0) or 1.0); iflo=float(getattr(cfg,'ema_slow_imp_floor',0.0) or 0.0)
     _SLOW['t']=_SLOW.get('t',0)+int(k); warm=_SLOW['t']<=float(getattr(cfg,'ema_slow_warm',0.0) or 0.0)   # WARM-UP (training steps): the channels
     if warm: w2=0.0                                                    #   the slow channel follows the live weights and the pull targets the
                                                                        #   medium channel only (which always averages) - nothing to protect yet
@@ -196,7 +198,15 @@ def slow_update(model,cfg,k=1):
             e1.lerp_(p_.detach(),a1)
             if warm: e2.copy_(p_.detach())
             else: e2.lerp_(e1 if chain else p_.detach(),a2)
-            if pw>0: p_.data.lerp_(e1*(1.0-w2)+e2*w2,pw)
+            if imp and p_.grad is not None and p_.grad.shape==p_.shape:        # kra133: this visit's importance = running mean of grad^2 (horizon h1)
+                g2=p_.grad.detach().float()**2; gi=G.get(nm)
+                if gi is None or gi.shape!=p_.shape: G[nm]=g2.clone()
+                else: gi.lerp_(g2,a1)
+            om=OM.get(nm) if imp else None
+            if pw>0 and om is not None and om.shape==p_.shape and w2>0:     # kra133: the AVERAGING part (medium channel) is uniform; the PROTECTIVE
+                if w2<1.0: p_.data.lerp_(e1,pw*(1.0-w2))                      #   part (slow channel) is scaled per weight by its importance to the
+                p_.data.add_((e2-p_.data)*(pw*w2*om).clamp_(max=1.0).to(p_.dtype))   #   earlier visits (mean scale 1: the same total pull, moved
+            elif pw>0: p_.data.lerp_(e1*(1.0-w2)+e2*w2,pw)                   #   onto the weights that matter to old domains)
             n_+=1
     _SLOW['n']=_SLOW.get('n',0)+1
     return n_
@@ -209,6 +219,22 @@ def slow_visit_end(model,cfg):
             for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all')):
                 if nm in E1 and E1[nm].shape==p_.shape: p_.data.copy_(E1[nm])
     with torch.no_grad(): _SLOW['ref']={nm:p_.detach().clone() for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all'))}
+    if int(getattr(cfg,'ema_slow_imp',0) or 0): slow_consolidate_importance(cfg)
+def slow_consolidate_importance(cfg):
+    """kra133: at each sleep this visit's importance (grad^2, normalised to mean 1 per tensor so every visit counts equally) is added to the
+    consolidated importance; the pull scale per weight is that sum ^ ema_slow_imp_pow, renormalised to mean 1 per tensor, floored at
+    ema_slow_imp_floor (then renormalised again). Synaptic-tagging / Synaptic-Intelligence style: protect what mattered before, free the rest."""
+    G=_SLOW.get('G',{}); S_=_SLOW.setdefault('OS',{}); OM=_SLOW.setdefault('OM',{})
+    ipow=float(getattr(cfg,'ema_slow_imp_pow',1.0) or 1.0); iflo=float(getattr(cfg,'ema_slow_imp_floor',0.0) or 0.0); top=[]
+    with torch.no_grad():
+        for nm,g in G.items():
+            gn=g/g.mean().clamp_min(1e-30)
+            S_[nm]=gn if nm not in S_ or S_[nm].shape!=g.shape else S_[nm]+gn
+            sc=S_[nm]**ipow; sc=sc/sc.mean().clamp_min(1e-30)
+            if iflo>0: sc=sc.clamp_min(iflo); sc=sc/sc.mean().clamp_min(1e-30)
+            OM[nm]=sc; top.append(float((sc>4).float().mean()))
+    _SLOW['G']={}; _SLOW['vis_imp']=_SLOW.get('vis_imp',0)+1
+    _SLOW['imp_rep']=(len(OM),(sum(top)/max(1,len(top))))
 def slow_visit_start(model,cfg):
     """Rebase: both channels move by the weights' net change since the last visit end (sleep, refits), so that change is not pulled back."""
     R=_SLOW.pop('ref',None)
@@ -232,7 +258,9 @@ def slow_report(model,cfg,vis,rb):
             num1+=float((p_.detach()-e1).norm())**2; num2+=float((p_.detach()-e2).norm())**2; den+=float(p_.detach().norm())**2
     print(f"  [SLOW CHANNELS | visit {vis+1}] mode {({1:'parallel',2:'chain'}).get(int(cfg.ema_slow),'?')} | horizons {float(cfg.ema_slow_h1):.0f} / {float(cfg.ema_slow_h2):.0f} steps, "
           f"slow weight in the pull {float(cfg.ema_slow_w2):.2f}, warm-up {float(getattr(cfg,'ema_slow_warm',0.0) or 0.0):.0f} steps (done {_SLOW.get('t',0)}{', still warming: slow channel off, pull to the medium channel' if _SLOW.get('t',0)<=float(getattr(cfg,'ema_slow_warm',0.0) or 0.0) else ''}) | live weights' relative distance to the medium channel {(num1/max(1e-12,den))**0.5:.4f}, "
-          f"to the slow channel {(num2/max(1e-12,den))**0.5:.4f} | updates so far {_SLOW.get('n',0)} | rebase at this visit start (net change outside training) {rb:.4f}",flush=True)
+          f"to the slow channel {(num2/max(1e-12,den))**0.5:.4f} | updates so far {_SLOW.get('n',0)} | rebase at this visit start (net change outside training) {rb:.4f}"
+          + (f" | IMPORTANCE-WEIGHTED PULL (pow {float(getattr(cfg,'ema_slow_imp_pow',1.0)):.1f}, floor {float(getattr(cfg,'ema_slow_imp_floor',0.0)):.2f}): {_SLOW.get('vis_imp',0)} visits consolidated, "
+             f"{_SLOW['imp_rep'][0]} tensors, share of weights pulled over 4x the mean {_SLOW['imp_rep'][1]:.3f}" if int(getattr(cfg,'ema_slow_imp',0) or 0) and _SLOW.get('imp_rep') else ''),flush=True)
 def _ngp_step_0(model,cfg,lr):
     O3=model.__dict__.get('_ngpi_opt')
     if O3 is not None:

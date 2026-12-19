@@ -1709,3 +1709,31 @@ def test_kra131_slow_warmup_and_rest():
         assert torch.equal(m.weight.detach(), SL._SLOW['E1']['weight'])
     finally:
         SL._SLOW.clear(); SL._SLOW.update(sv)
+
+
+def test_kra133_importance_weighted_pull():
+    """ema_slow_imp: grad^2 is gathered during the visit and consolidated at the sleep; on the next visit the slow channel's pull is scaled per
+    weight by that importance (mean 1 per tensor), so weights that mattered before are pulled back harder and unimportant ones move freely."""
+    import torch
+    from types import SimpleNamespace
+    from platypus import slots as SL
+    sv = dict(SL._SLOW)
+    try:
+        SL._SLOW.clear(); torch.manual_seed(0); m = torch.nn.Linear(4, 4, bias=False)
+        cfg = SimpleNamespace(ema_slow=1, ema_slow_h1=10.0, ema_slow_h2=100.0, ema_slow_w2=1.0, ema_slow_pull=0.2, ema_pull_rel=2.2, ema_scope='all',
+                              ema_slow_warm=0.0, ema_slow_rest=0, ema_slow_imp=1, ema_slow_imp_pow=1.0, ema_slow_imp_floor=0.0)
+        g = torch.zeros(4, 4); g[0] = 1.0                                              # visit 1: only row 0 matters
+        for _ in range(5):
+            m.weight.grad = g.clone(); SL.slow_update(m, cfg, 1)
+        SL.slow_visit_end(m, cfg)
+        om = SL._SLOW['OM']['weight']
+        assert abs(float(om.mean()) - 1.0) < 1e-5 and float(om[0].min()) > 3.9 and float(om[1:].abs().max()) < 1e-6
+        SL.slow_visit_start(m, cfg)
+        e2 = SL._SLOW['E2']['weight'].clone()
+        with torch.no_grad(): m.weight.add_(1.0)                                       # visit 2 training moves every weight
+        m.weight.grad = None; SL.slow_update(m, cfg, 1)
+        d = (m.weight.detach() - e2)
+        assert float(d[0].mean()) < 0.5 and float(d[1:].mean()) > 0.95                 # row 0 pulled back hard, the rest left free
+        assert SL._SLOW['G'] == {} or 'weight' not in SL._SLOW['G']                    # no grad this step: nothing gathered
+    finally:
+        SL._SLOW.clear(); SL._SLOW.update(sv)

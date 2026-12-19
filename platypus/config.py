@@ -385,6 +385,12 @@ class Config:
                                     #   on live weights 1.964-1.972 vs 1.885 averaged)
     ema_slow_warm=400.0             #   kra131: for the first N TRAINING STEPS of the run the channels follow the live weights with no pull (from scratch the
                                     #   early average is mostly the random start; GPU kra131 A without it: visit-1 Gutenberg 1.972 vs 1.885)
+    ema_slow_imp=0                  # 19 Dec kra133 IMPORTANCE-WEIGHTED PULL (with ema_slow): the slow channel's pull scaled per weight by its consolidated
+                                    #   importance to earlier visits (grad^2, each visit normalised to mean 1, summed; mean scale 1 per tensor); the
+                                    #   medium channel's averaging pull stays uniform. GPU kra131: a uniform pull protected Gutenberg (-0.149) but cost
+                                    #   every new domain about 0.03-0.07 (mean +0.022)
+    ema_slow_imp_pow=1.0            #   sharpening of the importance before renormalising
+    ema_slow_imp_floor=0.0          #   lowest pull scale (then renormalised)
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features
