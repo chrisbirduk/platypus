@@ -355,6 +355,12 @@ class Config:
     guard=False                     # EARLY DRIFT GUARD (needs bank_hold >= guard_rows): in the first guard_span of a visit, every guard_every (fractions of
     stream=False                    # NO VISIT BOUNDARIES (implies infer_ctx): one byte stream; the model is never told where a domain ends. It watches its
     ema_tail=0.0                    # >0: TAIL AVERAGING - an exponential moving average of all weights (private rows included) with horizon
+    ema_adapt=0                     # 19 Dec kra151 ADAPTIVE TAIL (needs ema_tail > 0): the averaging horizon follows the time since the last
+                                    #   context change (visit start, or a switch the key detector flags: the average restarts at the current
+                                    #   weights). 1 = grow from ema_adapt_min to the cap (ema_tail x visit) over ema_adapt_span of the visit
+                                    #   (plastic first); 2 = shrink from the cap to ema_adapt_min (protective first, plastic once settled)
+    ema_adapt_min=8.0
+    ema_adapt_span=0.5
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features

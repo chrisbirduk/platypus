@@ -257,6 +257,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         if step==0:
             _XDG['cur']=dom_id
             model.__dict__['_dmom']={}
+            model.__dict__['_ema_t0']=0; model.__dict__['_ema_hlog']=[]; model.__dict__['_ema_restarts']=[]
             P_=_ema_params(model,getattr(cfg,'ema_scope','all')); model.__dict__['_ema']=(P_,[p_.detach().clone() for p_ in P_],1.0-1.0/max(2.0,cfg.ema_tail*((_L))))
             model.__dict__['_selh']=[]; model.__dict__['_selk']=0
             model.__dict__.pop('_gcache',None); model.__dict__['_vstart']=None; model.__dict__.pop('_lwfG',None)   # fresh per visit
@@ -304,7 +305,14 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             _HJ['step']=step
             if _HJ.get('det_on'):                                                         # KEY SWITCH DETECTOR: the previous step's key
                 if step==0: hj_det_reset(0)
-                else: hj_detect_step(model,cfg,step-1)
+                else:
+                    nd0_=len(_HJ.get('det',[])); hj_detect_step(model,cfg,step-1)
+                    if int(getattr(cfg,'ema_adapt',0) or 0) and len(_HJ.get('det',[]))>nd0_ and model.__dict__.get('_ema') is not None:   # ADAPTIVE TAIL:
+                        with torch.no_grad():                                      #   a detected switch restarts the average at the current weights
+                            P9_,E9_,_=model._ema
+                            for p9_,e9_ in zip(P9_,E9_):
+                                if p9_.shape==e9_.shape: e9_.copy_(p9_.detach())
+                        model.__dict__['_ema_t0']=step; model.__dict__.setdefault('_ema_restarts',[]).append(step)
         x,y=get()
         if _HJ['on'] and _HJ.get('det_on'): _HJ['want']=int(x.shape[0])                   # KEY SWITCH DETECTOR: capture the main forward's real rows
         if _HJ['on']:                                                                     # HIERARCHICAL KEY: reservoir of real windows; first fit
@@ -971,6 +979,13 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         if cfg.ema_tail>0 and model.__dict__.get('_ema') is not None and ((step+1)%_ek_==0 or step==_L-1):
             with torch.no_grad():
                 P_,E_,d_=model._ema
+                _ea_=int(getattr(cfg,'ema_adapt',0) or 0)
+                if _ea_:                                                           # kra151 ADAPTIVE TAIL: the horizon follows the time since the last
+                    _cap_=max(2.0,cfg.ema_tail*_L); _hm_=float(cfg.ema_adapt_min)  #   context change (visit start or a key-detected switch)
+                    _ts_=max(0,step-int(model.__dict__.get('_ema_t0',0)))
+                    _fr_=min(1.0,_ts_/max(1.0,float(cfg.ema_adapt_span)*_L))
+                    _h_=(_hm_+(_cap_-_hm_)*_fr_) if _ea_==1 else (_cap_-(_cap_-_hm_)*_fr_)   # 1 grow: plastic first; 2 shrink: protective first
+                    d_=1.0-1.0/max(2.0,_h_); _al_=model.__dict__.setdefault('_ema_hlog',[]); _al_.append(_h_)
                 pw_=((1.0-d_)/cfg.ema_pull_rel) if cfg.ema_pull_rel>0 else 0.0     # v9i: <= 0 -> tail averaging without the pull
                 if _ek_>1: d_=d_**_ek_; pw_=1.0-(1.0-pw_)**_ek_                 # k steps at once: same decay horizon
                 try: torch._foreach_lerp_(E_,[p_.detach() for p_ in P_],1.0-d_)      # one fused update (GPU: few kernels)
@@ -1045,6 +1060,10 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             print(msg)
         if orth_edge and step+1<_L: orth.begin(model, prior_buffer, (x,y), dom_id)
         _tmark(model,cfg,step,'rest')
+    if int(getattr(cfg,'ema_adapt',0) or 0) and model.__dict__.get('_ema_hlog'):
+        hl_=model.__dict__['_ema_hlog']; q_=lambda f: hl_[min(len(hl_)-1,int(f*len(hl_)))]
+        print(f"  [ADAPTIVE TAIL | visit {int(getattr(model,'_visit',0) or 0)+1}] mode {'grow (plastic first)' if int(cfg.ema_adapt)==1 else 'shrink (protective first)'} | horizon (steps) at 0/25/50/75/100% of the visit: "
+              f"{q_(0):.0f} / {q_(0.25):.0f} / {q_(0.5):.0f} / {q_(0.75):.0f} / {hl_[-1]:.0f} (cap {cfg.ema_tail*_L:.0f}) | restarts at detected switches {model.__dict__.get('_ema_restarts',[])}",flush=True)
     if cfg.ema_tail>0 and model.__dict__.get('_ema') is not None:     # TAIL AVERAGING: the visit ends on the averaged weights
         with torch.no_grad():
             P_,E_,_=model.__dict__.pop('_ema')
