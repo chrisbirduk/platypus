@@ -2064,13 +2064,23 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
         opt = torch.optim.Adam(list(P.parameters()) + list(Pe.parameters()), lr=1e-3)
         Xi = torch.tensor([ix[e['A']] for e in fs], device=dev); Ri = torch.tensor([rx[e['r']] for e in fs], device=dev); Yi = torch.tensor([ix[e['ans']] for e in fs], device=dev)
         EN = E[:len(names)]
-        for st in range(n_st):
-            b = torch.randint(0, len(fs), (min(256, len(fs)),), generator=g).to(dev)
-            z = F.normalize(P(torch.cat([E[Xi[b]], Pe(Ri[b])], -1)), dim=-1)
-            loss = F.cross_entropy(z @ EN.t() / 0.05, Yi[b]); opt.zero_grad(); loss.backward(); opt.step()
         objs = {}
         for e in fs + hf: objs.setdefault(e['r'], set()).add(ix[e['ans']])
         objs = {r: torch.tensor(sorted(v), device=dev) for r, v in objs.items()}
+        narrow = int(getattr(cfg, 'inf_rollout_narrow_train', 0))                    # 19 Dec kra154: train on the same narrowed candidates as the test
+        if narrow:
+            Mk = torch.full((len(rels), len(names)), float('-inf'), device=dev)
+            for r, c in objs.items(): Mk[rx[r], c] = 0.0
+        n_max = max(n_st, int(getattr(cfg, 'inf_rollout_max', 0))); stop = float(getattr(cfg, 'inf_rollout_stop', 0.0)); ema_l = None; st = 0
+        for st in range(n_max):                                                      # kra154: at least n_st steps, then until the loss is low (cap n_max)
+            b = torch.randint(0, len(fs), (min(256, len(fs)),), generator=g).to(dev)
+            z = F.normalize(P(torch.cat([E[Xi[b]], Pe(Ri[b])], -1)), dim=-1)
+            lg = z @ EN.t() / 0.05
+            if narrow: lg = lg + Mk[Ri[b]]
+            loss = F.cross_entropy(lg, Yi[b]); opt.zero_grad(); loss.backward(); opt.step()
+            ema_l = float(loss.detach()) if ema_l is None else 0.9 * ema_l + 0.1 * float(loss.detach())
+            if st + 1 >= n_st and stop > 0 and ema_l < stop: break
+        n_done = st + 1
         def hop(a, r, k=1):                                                   # -> [(candidate index, prob)] top k among r's recorded answers
             c = objs.get(r)
             if c is None or len(c) == 0: return []
@@ -2078,6 +2088,10 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
                 z = F.normalize(P(torch.cat([E[a][None], Pe(torch.tensor([rx[r]], device=dev))], -1))[0], dim=-1)
                 pr = torch.softmax((E[c] @ z) / 0.05, 0); v, i = pr.topk(min(k, len(c)))
             return [(int(c[j]), float(p)) for p, j in zip(v.tolist(), i.tolist())]
+        def acc1(rows):                                                       # kra154: one-hop accuracy among the relation's recorded answers
+            ok = [h[0][0] == ix[e['ans']] for e in rows for h in [hop(ix[e['A']], e['r'], 1)] if h]
+            return f"{np.mean(ok):.2f} (n {len(ok)})" if ok else "n/a"
+        one_hop = f"ONE HOP right: taught {acc1(fs[:400])} | held back {acc1([e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx][:400])}"
         def roll(a, r1, r2):                                                 # greedy path and a 3-bridge marginal
             b1 = hop(a, r1, 3)
             if not b1: return None
@@ -2087,7 +2101,8 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
             for bi, pb in b1:
                 for ci, pc in hop(bi, r2, 3): mg[ci] = mg.get(ci, 0.0) + pb * pc
             cm = max(mg.items(), key=lambda t: t[1]) if mg else (c1[0][0], 0.0)
-            return b1[0][0], c1[0][0], b1[0][1] * c1[0][1], cm[0], cm[1]
+            mgn = b1[0][1] - (b1[1][1] if len(b1) > 1 else 0.0)              # kra154: first-hop margin over the runner-up
+            return b1[0][0], c1[0][0], b1[0][1] * c1[0][1], cm[0], cm[1], mgn
         prev = {rw[3] for pool in D['bysl'].values() for rw in pool} if D and D.get('bysl') else {repr(e['key']) for e in fs}
         live = set()
         for c in S_.get('conc', []):
@@ -2097,7 +2112,7 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
         for e in tf: byA.setdefault(e['A'], []).append(e)
         test = [(e1, e2) for e1 in tf for e2 in byA.get(e1['ans'], []) if e1['A'] != e2['ans'] and (e1['A'], e2['ans']) not in live and (e1['A'], e2['ans']) not in direct][:300]
         if not test:
-            print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, P trained on {len(fs)} taught one-hop facts, loss {float(loss):.2f} || no test chains yet", flush=True); return
+            print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, P trained on {len(fs)} taught one-hop facts ({n_done} steps, loss {float(loss.detach()):.2f}) || {one_hop} || no test chains yet", flush=True); return
         R = [(a, b, roll(ix[a['A']], a['r'], b['r'])) for a, b in test]
         R = [(a, b, x) for a, b, x in R if x is not None]
         snap = np.mean([x[0] == ix[a['ans']] for a, b, x in R]) if R else float('nan')
@@ -2109,8 +2124,9 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
                 out.append(f"gate {t:.2f}: answers {len(ans) / max(1, len(rows)):.2f}, right when answering {np.mean(ans) if ans else float('nan'):.2f}")
             return " | ".join(out)
         tg = float(getattr(cfg, 'inf_rollout_gate', 0.25))
+        tm = float(getattr(cfg, 'inf_rollout_margin', 0.0))
         def at_gate(rows):
-            ans = [x[1] == ix[b['ans']] for a, b, x in rows if x[2] >= tg]
+            ans = [x[1] == ix[b['ans']] for a, b, x in rows if x[2] >= tg and x[5] >= tm]
             return f"answers {len(ans) / max(1, len(rows)):.2f}, right when answering {np.mean(ans) if ans else float('nan'):.2f} (n {len(rows)})"
         pu = [r for r in R if r[0]['A'] in P9]; ot = [r for r in R if r[0]['A'] not in P9]
         nrq = []                                                               # never-read composites: grandchild = child o child, overseen = supervised o supervised
@@ -2120,10 +2136,10 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
             r0 = next((r for r in rels if bs and bs in str(r)), None)
             if r0 is not None: nrq.append((l, r0))
         nrr = [roll(ix[l], r0, r0) for l, r0 in nrq[:150]]; nrr = [x for x in nrr if x is not None]
-        nr_open = np.mean([x[2] >= tg for x in nrr]) if nrr else float('nan')
-        print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, {len(rels)} relations; P trained on {len(fs)} taught one-hop facts only ({n_st} steps, loss {float(loss.detach()):.2f}); "
-              f"candidates narrowed to each relation's recorded answers || CHAINS with no conclusion: FIRST SNAP exact bridge {snap:.2f} (n {len(R)}) || "
-              f"GREEDY {curve(R)} || 3-BRIDGE MARGINAL {curve(R, True)} || AT THE GATE {tg:.2f}: all {at_gate(R)} | PURE families {at_gate(pu) if pu else 'n/a'} | "
+        nr_open = np.mean([x[2] >= tg and x[5] >= tm for x in nrr]) if nrr else float('nan')
+        print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, {len(rels)} relations; P trained on {len(fs)} taught one-hop facts only ({n_done} steps, loss {float(loss.detach()):.2f}, training {'narrowed' if narrow else 'over all names'}); "
+              f"candidates narrowed to each relation's recorded answers || {one_hop} || CHAINS with no conclusion: FIRST SNAP exact bridge {snap:.2f} (n {len(R)}) || "
+              f"GREEDY {curve(R)} || 3-BRIDGE MARGINAL {curve(R, True)} || AT THE GATE {tg:.2f} (first-hop margin >= {tm:.2f}): all {at_gate(R)} | PURE families {at_gate(pu) if pu else 'n/a'} | "
               f"other families {at_gate(ot) if ot else 'n/a'} || NEVER-READ families (unvisited domains, n {len(nrr)}): gate open {nr_open:.2f}", flush=True)
     except Exception as e:
         _fail('inference.distill:rollout'); print(f"  [ROLLOUT ROUTE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)

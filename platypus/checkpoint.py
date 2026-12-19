@@ -498,7 +498,10 @@ def ck_restore(payload, cfg, model):
         c_ = getattr(mods.get(mn_), n_, None)
         if c_ is not None:
             for a_, b_ in d_.items(): setattr(c_, a_, b_)
-    vars(cfg).clear(); vars(cfg).update(payload['cfg'])
+    keep_ = [x_ for x_ in os.environ.get('PLATYPUS_CKPT_KEEP_OPTS', '').split(',') if x_]   # 19 Dec kra154: readout-only options (by prefix) taken from the live run
+    live_ = {k_: v_ for k_, v_ in vars(cfg).items() if any(k_.startswith(x_) for x_ in keep_)}
+    vars(cfg).clear(); vars(cfg).update(payload['cfg']); vars(cfg).update(live_)
+    if live_: print(f"  [checkpoint] kept {len(live_)} live options by prefix {keep_}", flush=True)
     vars(model).clear(); vars(model).update(payload['model'])
     _set_rng(payload['rng'])
 

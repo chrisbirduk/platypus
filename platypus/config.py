@@ -562,6 +562,10 @@ class Config:
     inf_rollout=0                   #   19 Dec kra153 ROLLOUT ROUTE (evaluated each sleep, nothing written): one-hop predictor over the trunk's name codes, two hops by
                                     #     rollout with snapping to each relation's recorded answers, answering only above inf_rollout_gate (N = training steps)
     inf_rollout_gate=0.25
+    inf_rollout_max=0               #   19 Dec kra154: train P for at least inf_rollout steps, then until the loss EMA < inf_rollout_stop, at most this many
+    inf_rollout_stop=0.0
+    inf_rollout_narrow_train=0      #   kra154: train P over each relation's recorded answers (as the test), not all names
+    inf_rollout_margin=0.0          #   kra154: also require the first hop's margin over the runner-up
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'
