@@ -2092,6 +2092,9 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
             ok = [h[0][0] == ix[e['ans']] for e in rows for h in [hop(ix[e['A']], e['r'], 1)] if h]
             return f"{np.mean(ok):.2f} (n {len(ok)})" if ok else "n/a"
         one_hop = f"ONE HOP right: taught {acc1(fs[:400])} | held back {acc1([e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx][:400])}"
+        if int(getattr(cfg, 'inf_rollout_ctx', 0)):                                 # kra157 (its own failure does not stop the rollout readout)
+            try: _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, n_max, stop, vis)
+            except Exception as e7: _fail('inference.distill:rollout_ctx'); print(f"  [GENERALISATION DIAGNOSTIC] unavailable ({type(e7).__name__}: {e7})"[:240], flush=True)
         subj = {}                                                             # kra155: names recorded as subjects of each relation (as the candidates are its recorded answers)
         for e in fs: subj.setdefault(e['r'], set()).add(ix[e['A']])
         sg = int(getattr(cfg, 'inf_rollout_subj', 0))
@@ -2148,6 +2151,109 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
               f"other families {at_gate(ot) if ot else 'n/a'} || NEVER-READ families (unvisited domains, n {len(nrr)}): gate open {nr_open:.2f}{f' (subject check on; without it {nr_open0:.2f})' if sg else ''}", flush=True)
     except Exception as e:
         _fail('inference.distill:rollout'); print(f"  [ROLLOUT ROUTE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+
+
+def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, n_max, stop, vis):
+    """GENERALISATION DIAGNOSTIC (19 Dec kra157; inf_rollout_ctx = read sentences per name; readout only, nothing written). Why is one-hop on
+    HELD-BACK facts (read in text, never taught to the predictor) at chance? Either the information is not in the codes the predictor reads,
+    or the operator memorises. Codes per name: NAME (the rollout's 'About NAME.' code), AT (trunk last-block states at the name's bytes in up
+    to K stored read sentences that mention it: causal, so only what precedes and the name itself), AFTER (states over the rest of each such
+    sentence: what was read after the name), NAME+AFTER (both). Operators: MLP (as the rollout) and ROTATION (a shared linear projection to
+    the name-code space, then each relation turns each pair of dimensions by its own angle - composable and invertible by construction).
+    Same training as the rollout (taught facts, each relation's recorded answers). Reports taught / held back right, held back with the
+    reading codes SHUFFLED among names (if it stays up, the gain is not from the name's own reading), and held back split by whether the
+    fact's own source sentence is among the name's sampled sentences."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    import re
+    K = int(getattr(cfg, 'inf_rollout_ctx', 0)); dev = E.device; N = len(names); d = E.shape[1]
+    it9 = S_.get('it', []); nset = {n.encode('latin-1', 'replace'): n for n in names}; mx = max(len(n.split()) for n in names)
+    rs = np.random.RandomState(int(cfg.seed) + 7171 + vis); occ = {}
+    for i9, x9 in enumerate(it9):
+        if x9.get('k') == 'inf' or int(x9.get('dep', 0) or 0) > 0: continue
+        b9 = x9['s']
+        b9 = bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray)) else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9))
+        b9 = b9[:240]; W9 = [(m.start(), m.end()) for m in re.finditer(rb"[A-Za-z0-9][A-Za-z0-9'-]*", b9)]
+        for k in range(len(W9)):
+            for w in range(1, mx + 1):
+                if k + w > len(W9): break
+                t = b9[W9[k][0]:W9[k + w - 1][1]]
+                if t in nset: occ.setdefault(ix[nset[t]], []).append((i9, W9[k][0], W9[k + w - 1][1]))
+    pick = {a: [o[j] for j in sorted(rs.choice(len(o), min(K, len(o)), replace=False))] for a, o in occ.items()}
+    sids = sorted({o[0] for v in pick.values() for o in v}); sx = {s: j for j, s in enumerate(sids)}
+    def sb(i9):
+        b9 = it9[i9]['s']
+        return (bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray)) else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9)))[:240]
+    cap = {}; h9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+    need = {}
+    for a, v in pick.items():
+        for (i9, s0, s1) in v: need.setdefault(i9, []).append((a, s0, s1))
+    AT = torch.zeros(N, d, device=dev); AF = torch.zeros(N, d, device=dev); nA = torch.zeros(N, device=dev)
+    try:
+        for j0 in range(0, len(sids), 64):
+            ch = sids[j0:j0 + 64]; bb = [sb(i9) for i9 in ch]; X, M = _ws_batch(model, bb)
+            with torch.no_grad(): _ws_run(model, X, 0)
+            h = cap['h'].float(); Lh = h.shape[1]
+            for j, i9 in enumerate(ch):
+                Le = min(len(bb[j]) - 1, Lh)
+                for (a, s0, s1) in need.get(i9, []):
+                    if a >= N or s1 > Le: continue
+                    AT[a] += h[j, s0:s1].mean(0)
+                    AF[a] += h[j, s1:Le].mean(0) if Le > s1 else h[j, s1 - 1]
+                    nA[a] += 1
+    finally: h9.remove()
+    has = nA > 0
+    def nz(C):
+        C = C / nA.clamp(min=1)[:, None]
+        if has.any(): C = torch.where(has[:, None], C - C[has].mean(0), torch.zeros_like(C))
+        return F.normalize(C, dim=-1)
+    AT, AF = nz(AT), nz(AF); EN = E[:N]
+    codes = {'NAME': EN, 'AT': AT, 'AFTER': AF, 'NAME+AFTER': torch.cat([EN, AF], -1)}
+    Mk = torch.full((len(rels), N), float('-inf'), device=dev)
+    for r, c in objs.items(): Mk[rx[r], c] = 0.0
+    Xi = torch.tensor([ix[e['A']] for e in fs], device=dev); Ri = torch.tensor([rx[e['r']] for e in fs], device=dev); Yi = torch.tensor([ix[e['ans']] for e in fs], device=dev)
+    hv = [e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['A']] < N][:400]
+    src_in = [any(o[0] in set(e.get('src') or ()) for o in pick.get(ix[e['A']], [])) for e in hv]
+    def train(C, kind):
+        g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 7272 + vis); torch.manual_seed(int(cfg.seed) + 7373 + vis); di = C.shape[1]
+        if kind == 'MLP':
+            P = torch.nn.Sequential(torch.nn.Linear(di + d, 512), torch.nn.GELU(), torch.nn.Linear(512, d)).to(dev); Pe = torch.nn.Embedding(len(rels), d).to(dev)
+            ps = list(P.parameters()) + list(Pe.parameters())
+            def fwd(x, r): return P(torch.cat([x, Pe(r)], -1))
+        else:
+            Wp = torch.nn.Linear(di, d, bias=False).to(dev); th = torch.nn.Parameter(torch.zeros(len(rels), d // 2, device=dev).uniform_(-3.14, 3.14))
+            ps = list(Wp.parameters()) + [th]
+            def fwd(x, r):
+                z = Wp(x); z1, z2 = z[:, 0::2], z[:, 1::2]; c, s = torch.cos(th[r]), torch.sin(th[r])
+                return torch.stack([z1 * c - z2 * s, z1 * s + z2 * c], -1).flatten(1)
+        opt = torch.optim.Adam(ps, lr=1e-3); ema = None; st = 0
+        for st in range(n_max):
+            b = torch.randint(0, len(fs), (min(256, len(fs)),), generator=g).to(dev)
+            lg = F.normalize(fwd(C[Xi[b]], Ri[b]), dim=-1) @ EN.t() / 0.05 + Mk[Ri[b]]
+            loss = F.cross_entropy(lg, Yi[b]); opt.zero_grad(); loss.backward(); opt.step()
+            ema = float(loss.detach()) if ema is None else 0.9 * ema + 0.1 * float(loss.detach())
+            if st + 1 >= n_st and stop > 0 and ema < stop: break
+        def acc(rows, CC):
+            if not rows: return []
+            with torch.no_grad():
+                a = torch.tensor([ix[e['A']] for e in rows], device=dev); r = torch.tensor([rx[e['r']] for e in rows], device=dev)
+                lg = F.normalize(fwd(CC[a], r), dim=-1) @ EN.t() + Mk[r]
+                return (lg.argmax(-1).cpu() == torch.tensor([ix[e['ans']] for e in rows])).tolist()
+        return acc, st + 1, ema
+    perm = torch.from_numpy(np.random.RandomState(int(cfg.seed) + 7474 + vis).permutation(N)).to(dev)
+    def f2(v): return f"{np.mean(v):.2f}" if len(v) else "n/a"
+    out = []
+    for nm, C in codes.items():
+        for kind in ('MLP', 'ROT'):
+            try:
+                acc, ns, em = train(C, kind); ta = acc(fs[:400], C); hb = acc(hv, C)
+                sh = acc(hv, C[perm]) if nm != 'NAME' else []
+                hin = [x for x, q in zip(hb, src_in) if q]; hout = [x for x, q in zip(hb, src_in) if not q]
+                out.append(f"{nm} {kind}: taught {f2(ta)} | HELD BACK {f2(hb)}" + (f" (shuffled reading {f2(sh)}; own sentence sampled {f2(hin)} n {len(hin)} / not {f2(hout)} n {len(hout)})" if nm != 'NAME' else "") + f" [{ns} steps, loss {em:.2f}]")
+            except Exception as e9:
+                out.append(f"{nm} {kind}: failed ({type(e9).__name__}: {e9})"[:120])
+    ch_ = np.mean([1.0 / max(1, len(objs.get(e['r'], [1]))) for e in hv]) if hv else float('nan')
+    print(f"  [GENERALISATION DIAGNOSTIC | visit {vis + 1}] reading codes from up to {K} read sentences per name ({int(has.sum())} of {N} names found in {len(sids)} stored sentences; "
+          f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out), flush=True)
 
 
 def _name_codes(model, names):
