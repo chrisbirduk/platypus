@@ -1997,6 +1997,24 @@ def _dw_latent_chain(model, cfg, S_, S_slot, ents, held, D, vis):
                         v = [rank(pz(int((F.normalize(pz(ix[a['A']], rx[a['r']]), dim=-1) @ E.t()).argmax()), rx[b['r']]), ix[b['ans']], rs) for a, b in tt]
                     out.append(f"{nm9} {np.mean(v):.2f} (n {len(v)})")
             return (" || held-out chains, P twice: " + " | ".join(out)) if out else ""
+        def _extra():                                                          # 19 Dec: the first SNAP among every name (exact bridge), and
+            if not test: return ""                                             #   STRUCTURE TRANSFER - chains in PURE families (no composite planted
+            with torch.no_grad():                                              #   in the family: nothing there shows the composition)
+                sn = [int((F.normalize(pz(ix[a['A']], rx[a['r']]), dim=-1) @ E.t()).argmax()) == ix[a['ans']] for a, b in test[:256]]
+            o = f" || FIRST SNAP exact bridge among all {len(names)} names {np.mean(sn):.2f} (n {len(sn)})"
+            try:
+                from platypus.inference.probes import inf_rule_world
+                P9 = (inf_rule_world(cfg).get('pure') or set()) if float(getattr(cfg, 'inf_rule_world_pure', 0.0)) > 0 else set()
+            except Exception: P9 = set()
+            if P9:
+                tp = [(a, b) for a, b in test if a['A'] in P9]; to = [(a, b) for a, b in test if a['A'] not in P9]
+                def pt(tt):
+                    if not tt: return "n/a (n 0)"
+                    with torch.no_grad():
+                        v = [rank(pz(int((F.normalize(pz(ix[a['A']], rx[a['r']]), dim=-1) @ E.t()).argmax()), rx[b['r']]), ix[b['ans']], rs) for a, b in tt[:256]]
+                    return f"{np.mean(v):.2f} (n {len(v)})"
+                o += f" || STRUCTURE TRANSFER, P twice: PURE families (no composite planted) {pt(tp)} vs other families {pt(to)}"
+            return o
         pp = res.get('pp'); q = res.get('q')
         print(f"  [LATENT CHAINING | visit {vis + 1}] trunk name codes (last block, centred) for {len(names)} names, {len(rels)} relations; true C among 20 names (chance 0.05) || "
               f"P(e_A, r) -> e_B trained on {len(fs)} taught facts ({n_st} steps, loss {lp:.2f}): one-hop on them {one:.2f} | on never-taught facts {base:.2f} || "
@@ -2004,7 +2022,7 @@ def _dw_latent_chain(model, cfg, S_, S_slot, ents, held, D, vis):
               f"  [LATENT CHAINING | visit {vis + 1}] {len(names)} names, P one-hop {one:.2f} on taught facts, {base:.2f} never taught || no test chains", end="", flush=True)
         if pp:
             print((f" || Q(e_A, r1, r2) -> e_C trained on {len(trc)} chains the system concluded (loss {lq:.2f}): on them {q[0]:.2f} | on the unconcluded chains {q[1]:.2f} (n {q[2]})" if q else
-                   f" || Q: too few concluded chains ({len(trc)})") + split(None), flush=True)
+                   f" || Q: too few concluded chains ({len(trc)})") + split(None) + _extra(), flush=True)
         else: print("", flush=True)
     except Exception as e:
         _fail('inference.distill:lchain'); print(f"  [LATENT CHAINING] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
