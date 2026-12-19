@@ -372,6 +372,15 @@ class Config:
     ema_adapt_sref=0.0
     ema_adapt_slo=0.5
     ema_adapt_shi=2.0
+    ema_slow=0                      # 19 Dec kra131 SLOW CHANNELS (use with ema_tail 0): two continuous weight averages kept for the whole run - no
+                                    #   visit-end copy, no reset, horizons in steps. 1 = PARALLEL (both average the live weights), 2 = CHAIN
+                                    #   (the slow one averages the medium one). The live weights are pulled towards (1 - w2) E1 + w2 E2 at
+                                    #   ema_slow_pull per step (0 = 1 / (ema_pull_rel x ema_slow_h1)); changes made outside training steps
+                                    #   (sleep, refits) are accepted by a rebase of both channels at each visit start
+    ema_slow_h1=100.0
+    ema_slow_h2=1000.0
+    ema_slow_w2=0.5
+    ema_slow_pull=0.0
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features

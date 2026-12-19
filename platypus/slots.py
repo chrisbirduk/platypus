@@ -160,6 +160,69 @@ def _ema_params(model,scope='all'):
         T=model.__dict__.get(k_)
         if T: P+=[E.weight for d in sorted(T) for E in T[d]]
     return P
+# ---------------- kra131 SLOW CHANNELS (ema_slow, off by default) ----------------
+# Two continuous averages of the weights at different timescales, kept for the whole run (never reset, never copied into the model at a
+# visit end; horizons in STEPS, not fractions of a visit): E1 (ema_slow_h1, medium) and E2 (ema_slow_h2, slow). ema_slow 1 = PARALLEL (both
+# average the live weights; cortex and hippocampus encode in parallel, Kitamura et al. 2017); 2 = CHAIN (E2 averages E1; Benna & Fusi 2016).
+# The live weights are pulled each update towards (1 - w2) E1 + w2 E2. Changes made OUTSIDE the training steps (sleep, head refits,
+# distillation) are accepted: at the next visit start both channels shift by the weights' net move since the last visit end (rebase), so
+# the pull never undoes them. State lives in this module (checkpointed with the module globals).
+_SLOW={}
+def _ema_named(model,scope='all'):
+    """(name, tensor) pairs of the weights _ema_params covers, with names stable across visits (new private tables get new names)."""
+    if scope in ('mix','nomix'):
+        P=[(n_,p_) for n_,p_ in model.named_parameters() if bool(_EMA_MIX.match(n_))==(scope=='mix')]
+        if scope=='mix': return P
+    else: P=list(model.named_parameters())
+    for k_ in ('_ngp','_ngpi'):
+        T=model.__dict__.get(k_)
+        if T: P+=[(f"{k_}/{d}/{i}",E.weight) for d in sorted(T) for i,E in enumerate(T[d])]
+    return P
+def slow_update(model,cfg,k=1):
+    """One update of the slow channels and the pull (k steps at once, same horizons)."""
+    h1=max(2.0,float(cfg.ema_slow_h1)); h2=max(2.0,float(cfg.ema_slow_h2)); w2=float(cfg.ema_slow_w2)
+    a1=1.0-(1.0-1.0/h1)**k; a2=1.0-(1.0-1.0/h2)**k
+    pr=float(cfg.ema_slow_pull) if float(cfg.ema_slow_pull)>0 else 1.0/(max(1e-6,float(cfg.ema_pull_rel) or 2.2)*h1)
+    pw=1.0-(1.0-min(1.0,pr))**k; chain=int(cfg.ema_slow)==2
+    E1=_SLOW.setdefault('E1',{}); E2=_SLOW.setdefault('E2',{}); n_=0
+    with torch.no_grad():
+        for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all')):
+            e1=E1.get(nm); e2=E2.get(nm)
+            if e1 is None or e1.shape!=p_.shape or e1.device!=p_.device: e1=E1[nm]=p_.detach().clone()
+            if e2 is None or e2.shape!=p_.shape or e2.device!=p_.device: e2=E2[nm]=p_.detach().clone()
+            e1.lerp_(p_.detach(),a1)
+            e2.lerp_(e1 if chain else p_.detach(),a2)
+            if pw>0: p_.data.lerp_(e1*(1.0-w2)+e2*w2,pw)
+            n_+=1
+    _SLOW['n']=_SLOW.get('n',0)+1
+    return n_
+def slow_visit_end(model,cfg):
+    """Remember the weights at the visit end (the rebase reference)."""
+    with torch.no_grad(): _SLOW['ref']={nm:p_.detach().clone() for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all'))}
+def slow_visit_start(model,cfg):
+    """Rebase: both channels move by the weights' net change since the last visit end (sleep, refits), so that change is not pulled back."""
+    R=_SLOW.pop('ref',None)
+    if not R: return 0.0
+    tot=0.0; m_=0.0
+    with torch.no_grad():
+        for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all')):
+            r=R.get(nm)
+            if r is None or r.shape!=p_.shape: continue
+            d_=p_.detach()-r.to(p_.device)
+            for E in (_SLOW.get('E1',{}),_SLOW.get('E2',{})):
+                if nm in E and E[nm].shape==p_.shape: E[nm].add_(d_)
+            tot+=float(d_.norm())**2; m_+=float(p_.detach().norm())**2
+    return (tot/max(1e-12,m_))**0.5
+def slow_report(model,cfg,vis,rb):
+    num1=num2=den=0.0
+    with torch.no_grad():
+        for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all')):
+            e1=_SLOW.get('E1',{}).get(nm); e2=_SLOW.get('E2',{}).get(nm)
+            if e1 is None or e2 is None or e1.shape!=p_.shape: continue
+            num1+=float((p_.detach()-e1).norm())**2; num2+=float((p_.detach()-e2).norm())**2; den+=float(p_.detach().norm())**2
+    print(f"  [SLOW CHANNELS | visit {vis+1}] mode {({1:'parallel',2:'chain'}).get(int(cfg.ema_slow),'?')} | horizons {float(cfg.ema_slow_h1):.0f} / {float(cfg.ema_slow_h2):.0f} steps, "
+          f"slow weight in the pull {float(cfg.ema_slow_w2):.2f} | live weights' relative distance to the medium channel {(num1/max(1e-12,den))**0.5:.4f}, "
+          f"to the slow channel {(num2/max(1e-12,den))**0.5:.4f} | updates so far {_SLOW.get('n',0)} | rebase at this visit start (net change outside training) {rb:.4f}",flush=True)
 def _ngp_step_0(model,cfg,lr):
     O3=model.__dict__.get('_ngpi_opt')
     if O3 is not None:

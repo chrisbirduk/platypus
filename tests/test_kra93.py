@@ -1655,3 +1655,34 @@ def test_kra130_names_decode_latin1():
                     if re.search(r'\.decode\(\)', line): bad.append(f"{os.path.relpath(p, root)}:{i}")
     assert not bad, bad
     assert b'Ren\xe9'.decode('latin-1', 'replace') == 'Ren\u00e9'
+
+
+def test_kra131_slow_channels():
+    """ema_slow: parallel channels both track the live weights (medium faster than slow); chain = slow tracks medium; the pull moves
+    the weights towards (1 - w2) E1 + w2 E2; a visit-start rebase shifts both channels by the net change made outside training."""
+    import torch
+    from types import SimpleNamespace
+    from platypus import slots as SL
+    sv = dict(SL._SLOW)
+    try:
+        for mode in (1, 2):
+            SL._SLOW.clear(); torch.manual_seed(0); m = torch.nn.Linear(4, 4)
+            cfg = SimpleNamespace(ema_slow=mode, ema_slow_h1=10.0, ema_slow_h2=100.0, ema_slow_w2=0.5, ema_slow_pull=0.0, ema_pull_rel=2.2, ema_scope='all')
+            SL.slow_update(m, cfg, 1)                                                  # channels start at the weights
+            w0 = m.weight.detach().clone()
+            with torch.no_grad(): m.weight.add_(1.0)                                   # the weights jump (training)
+            for _ in range(20): SL.slow_update(m, cfg, 1)
+            e1 = SL._SLOW['E1']['weight']; e2 = SL._SLOW['E2']['weight']
+            assert (e1 - w0).mean() > (e2 - w0).mean() > 0                            # medium follows faster than slow
+            assert (m.weight - w0).mean() < 1.0                                       # pulled back towards the channels
+            gap1 = (m.weight - e1).detach().clone(); gap2 = (m.weight - e2).detach().clone()
+            SL.slow_visit_end(m, cfg)
+            with torch.no_grad(): m.weight.add_(0.3)                                   # a sleep change outside training
+            rb = SL.slow_visit_start(m, cfg)
+            assert rb > 0 and torch.allclose(m.weight - SL._SLOW['E1']['weight'], gap1, atol=1e-5) and torch.allclose(m.weight - SL._SLOW['E2']['weight'], gap2, atol=1e-5)
+        e1c = SL._SLOW['E1']['weight'].clone(); e2c = SL._SLOW['E2']['weight'].clone(); p = m.weight.detach().clone()
+        SL.slow_update(m, cfg, 1)                                                       # chain: E2 moves towards the (new) E1, not the weights
+        a2 = 1.0 / 100.0
+        assert torch.allclose(SL._SLOW['E2']['weight'], e2c + a2 * (SL._SLOW['E1']['weight'] - e2c), atol=1e-6)
+    finally:
+        SL._SLOW.clear(); SL._SLOW.update(sv)

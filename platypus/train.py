@@ -44,7 +44,7 @@ from platypus.private import (
     _SLP, _XDG, priv,
 )
 from platypus.slots import (
-    _ema_params, _rbg_add,
+    _ema_params, _rbg_add, slow_update, slow_visit_end, slow_visit_start, slow_report,
 )
 from platypus.layers import (
     _BPTT,
@@ -258,6 +258,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             _XDG['cur']=dom_id
             model.__dict__['_dmom']={}
             model.__dict__['_ema_t0']=0; model.__dict__['_ema_hlog']=[]; model.__dict__['_ema_restarts']=[]
+            if int(getattr(cfg,'ema_slow',0) or 0): model.__dict__['_slow_rb']=slow_visit_start(model,cfg)   # kra131 SLOW CHANNELS: rebase
             P_=_ema_params(model,getattr(cfg,'ema_scope','all')); model.__dict__['_ema']=(P_,[p_.detach().clone() for p_ in P_],1.0-1.0/max(2.0,cfg.ema_tail*((_L))))
             model.__dict__['_selh']=[]; model.__dict__['_selk']=0
             model.__dict__.pop('_gcache',None); model.__dict__['_vstart']=None; model.__dict__.pop('_lwfG',None)   # fresh per visit
@@ -976,6 +977,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             print(f"    [direct step] {len(S_)} checks | best step length median {np.median(S_):.2f}x the step taken (at the 2x cap {np.mean(S_>=2.0):.0%}, at the 0.5x cap {np.mean(S_<=0.5):.0%}) | "
                   f"lr multiplier at the end {M_[-1]:.2f} (mean over the visit {M_.mean():.2f}) | held-out objective change per checked step {J_.mean()/LOG2:+.5f} bits | {_ds_t:.0f}s")
         _ek_=max(1,int(cfg.ema_every))
+        if int(getattr(cfg,'ema_slow',0) or 0) and ((step+1)%_ek_==0 or step==_L-1): slow_update(model,cfg,_ek_ if (step+1)%_ek_==0 else (step+1)%_ek_)   # kra131
         if cfg.ema_tail>0 and model.__dict__.get('_ema') is not None and ((step+1)%_ek_==0 or step==_L-1):
             with torch.no_grad():
                 P_,E_,d_=model._ema
@@ -1076,6 +1078,8 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             P_,E_,_=model.__dict__.pop('_ema')
             for p_,e_ in zip(P_,E_):
                 if p_.shape==e_.shape: p_.copy_(e_)
+    if int(getattr(cfg,'ema_slow',0) or 0):                            # kra131 SLOW CHANNELS: readout + the rebase reference (no copy into the model)
+        slow_report(model,cfg,int(getattr(model,'_visit',0) or 0),float(model.__dict__.pop('_slow_rb',0.0) or 0.0)); slow_visit_end(model,cfg)
     if _HJ['on'] and _HJ.get('det_on'): hj_detect_report(model,cfg,int(getattr(model,'_visit',0) or 0))
     if _HJ['on']: hj_fit(model,cfg,f" | end of visit {int(getattr(model,'_visit',0) or 0)+1}")   # HIERARCHICAL KEY: refit on the visit's final weights
     if getattr(model,'_ng_cur',None) is not None:                     # ROW PROTECTION: this domain's usage shares join the old usage
