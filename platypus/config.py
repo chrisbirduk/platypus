@@ -566,6 +566,7 @@ class Config:
     inf_rollout_stop=0.0
     inf_rollout_narrow_train=0      #   kra154: train P over each relation's recorded answers (as the test), not all names
     inf_rollout_margin=0.0          #   kra154: also require the first hop's margin over the runner-up
+    inf_rollout_subj=0              #   19 Dec kra155: answer only when each hop starts from a name recorded as a subject of that relation (never-read names abstain)
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'

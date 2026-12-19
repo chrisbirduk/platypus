@@ -2092,6 +2092,9 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
             ok = [h[0][0] == ix[e['ans']] for e in rows for h in [hop(ix[e['A']], e['r'], 1)] if h]
             return f"{np.mean(ok):.2f} (n {len(ok)})" if ok else "n/a"
         one_hop = f"ONE HOP right: taught {acc1(fs[:400])} | held back {acc1([e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx][:400])}"
+        subj = {}                                                             # kra155: names recorded as subjects of each relation (as the candidates are its recorded answers)
+        for e in fs: subj.setdefault(e['r'], set()).add(ix[e['A']])
+        sg = int(getattr(cfg, 'inf_rollout_subj', 0))
         def roll(a, r1, r2):                                                 # greedy path and a 3-bridge marginal
             b1 = hop(a, r1, 3)
             if not b1: return None
@@ -2102,7 +2105,8 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
                 for ci, pc in hop(bi, r2, 3): mg[ci] = mg.get(ci, 0.0) + pb * pc
             cm = max(mg.items(), key=lambda t: t[1]) if mg else (c1[0][0], 0.0)
             mgn = b1[0][1] - (b1[1][1] if len(b1) > 1 else 0.0)              # kra154: first-hop margin over the runner-up
-            return b1[0][0], c1[0][0], b1[0][1] * c1[0][1], cm[0], cm[1], mgn
+            sok = (a in subj.get(r1, ())) and (b1[0][0] in subj.get(r2, ()))  # kra155: each hop starts from a name recorded as that relation's subject
+            return b1[0][0], c1[0][0], b1[0][1] * c1[0][1], cm[0], cm[1], mgn, sok
         prev = {rw[3] for pool in D['bysl'].values() for rw in pool} if D and D.get('bysl') else {repr(e['key']) for e in fs}
         live = set()
         for c in S_.get('conc', []):
@@ -2126,7 +2130,7 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
         tg = float(getattr(cfg, 'inf_rollout_gate', 0.25))
         tm = float(getattr(cfg, 'inf_rollout_margin', 0.0))
         def at_gate(rows):
-            ans = [x[1] == ix[b['ans']] for a, b, x in rows if x[2] >= tg and x[5] >= tm]
+            ans = [x[1] == ix[b['ans']] for a, b, x in rows if x[2] >= tg and x[5] >= tm and (x[6] or not sg)]
             return f"answers {len(ans) / max(1, len(rows)):.2f}, right when answering {np.mean(ans) if ans else float('nan'):.2f} (n {len(rows)})"
         pu = [r for r in R if r[0]['A'] in P9]; ot = [r for r in R if r[0]['A'] not in P9]
         nrq = []                                                               # never-read composites: grandchild = child o child, overseen = supervised o supervised
@@ -2136,11 +2140,12 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
             r0 = next((r for r in rels if bs and bs in str(r)), None)
             if r0 is not None: nrq.append((l, r0))
         nrr = [roll(ix[l], r0, r0) for l, r0 in nrq[:150]]; nrr = [x for x in nrr if x is not None]
-        nr_open = np.mean([x[2] >= tg and x[5] >= tm for x in nrr]) if nrr else float('nan')
+        nr_open0 = np.mean([x[2] >= tg and x[5] >= tm for x in nrr]) if nrr else float('nan')
+        nr_open = np.mean([x[2] >= tg and x[5] >= tm and (x[6] or not sg) for x in nrr]) if nrr else float('nan')
         print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, {len(rels)} relations; P trained on {len(fs)} taught one-hop facts only ({n_done} steps, loss {float(loss.detach()):.2f}, training {'narrowed' if narrow else 'over all names'}); "
               f"candidates narrowed to each relation's recorded answers || {one_hop} || CHAINS with no conclusion: FIRST SNAP exact bridge {snap:.2f} (n {len(R)}) || "
-              f"GREEDY {curve(R)} || 3-BRIDGE MARGINAL {curve(R, True)} || AT THE GATE {tg:.2f} (first-hop margin >= {tm:.2f}): all {at_gate(R)} | PURE families {at_gate(pu) if pu else 'n/a'} | "
-              f"other families {at_gate(ot) if ot else 'n/a'} || NEVER-READ families (unvisited domains, n {len(nrr)}): gate open {nr_open:.2f}", flush=True)
+              f"GREEDY {curve(R)} || 3-BRIDGE MARGINAL {curve(R, True)} || AT THE GATE {tg:.2f} (first-hop margin >= {tm:.2f}{', subjects recorded for each hop' if sg else ''}): all {at_gate(R)} | PURE families {at_gate(pu) if pu else 'n/a'} | "
+              f"other families {at_gate(ot) if ot else 'n/a'} || NEVER-READ families (unvisited domains, n {len(nrr)}): gate open {nr_open:.2f}{f' (subject check on; without it {nr_open0:.2f})' if sg else ''}", flush=True)
     except Exception as e:
         _fail('inference.distill:rollout'); print(f"  [ROLLOUT ROUTE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
 
