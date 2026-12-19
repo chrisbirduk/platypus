@@ -1667,7 +1667,7 @@ def test_kra131_slow_channels():
     try:
         for mode in (1, 2):
             SL._SLOW.clear(); torch.manual_seed(0); m = torch.nn.Linear(4, 4)
-            cfg = SimpleNamespace(ema_slow=mode, ema_slow_h1=10.0, ema_slow_h2=100.0, ema_slow_w2=0.5, ema_slow_pull=0.0, ema_pull_rel=2.2, ema_scope='all')
+            cfg = SimpleNamespace(ema_slow=mode, ema_slow_h1=10.0, ema_slow_h2=100.0, ema_slow_w2=0.5, ema_slow_pull=0.0, ema_pull_rel=2.2, ema_scope='all', ema_slow_rest=0)
             SL.slow_update(m, cfg, 1)                                                  # channels start at the weights
             w0 = m.weight.detach().clone()
             with torch.no_grad(): m.weight.add_(1.0)                                   # the weights jump (training)
@@ -1688,21 +1688,24 @@ def test_kra131_slow_channels():
         SL._SLOW.clear(); SL._SLOW.update(sv)
 
 
-def test_kra131_slow_warmup():
-    """ema_slow_warm: during the first N training steps the channels follow the live weights and there is no pull."""
+def test_kra131_slow_warmup_and_rest():
+    """ema_slow_warm: during the first N training steps the slow channel follows the live weights and the pull targets the medium channel
+    (which always averages); ema_slow_rest: at the visit end the weights rest on the medium channel."""
     import torch
     from types import SimpleNamespace
     from platypus import slots as SL
     sv = dict(SL._SLOW)
     try:
         SL._SLOW.clear(); torch.manual_seed(0); m = torch.nn.Linear(4, 4)
-        cfg = SimpleNamespace(ema_slow=1, ema_slow_h1=10.0, ema_slow_h2=100.0, ema_slow_w2=0.5, ema_slow_pull=0.0, ema_pull_rel=2.2, ema_scope='all', ema_slow_warm=8.0)
-        for _ in range(2):                                                             # 2 updates x 4 steps = 8 steps: still warming
-            with torch.no_grad(): m.weight.add_(1.0)
-            w = m.weight.detach().clone(); SL.slow_update(m, cfg, 4)
-            assert torch.equal(m.weight, w) and torch.equal(SL._SLOW['E2']['weight'], w)  # no pull; channels = live weights
+        cfg = SimpleNamespace(ema_slow=1, ema_slow_h1=10.0, ema_slow_h2=100.0, ema_slow_w2=0.5, ema_slow_pull=0.0, ema_pull_rel=2.2, ema_scope='all',
+                              ema_slow_warm=8.0, ema_slow_rest=1)
+        SL.slow_update(m, cfg, 4)
         with torch.no_grad(): m.weight.add_(1.0)
-        w = m.weight.detach().clone(); SL.slow_update(m, cfg, 4)                     # past the warm-up: pull back, channels lag
-        assert (m.weight < w).all() and (SL._SLOW['E2']['weight'] < w).all()
+        w = m.weight.detach().clone(); SL.slow_update(m, cfg, 4)                     # still warming (8 steps)
+        assert torch.equal(SL._SLOW['E2']['weight'], m.weight.detach()) or torch.allclose(SL._SLOW['E2']['weight'], w)   # slow = live
+        assert (SL._SLOW['E1']['weight'] < w).all()                                   # medium averages (lags)
+        assert (m.weight < w).all()                                                   # pulled towards the medium channel
+        SL.slow_visit_end(m, cfg)                                                     # rest on the medium channel
+        assert torch.equal(m.weight.detach(), SL._SLOW['E1']['weight'])
     finally:
         SL._SLOW.clear(); SL._SLOW.update(sv)

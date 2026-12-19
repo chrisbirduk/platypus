@@ -186,22 +186,28 @@ def slow_update(model,cfg,k=1):
     pw=1.0-(1.0-min(1.0,pr))**k; chain=int(cfg.ema_slow)==2
     E1=_SLOW.setdefault('E1',{}); E2=_SLOW.setdefault('E2',{}); n_=0
     _SLOW['t']=_SLOW.get('t',0)+int(k); warm=_SLOW['t']<=float(getattr(cfg,'ema_slow_warm',0.0) or 0.0)   # WARM-UP (training steps): the channels
-    if warm: pw=0.0                                                    #   follow the live weights, no pull - nothing to protect yet
+    if warm: w2=0.0                                                    #   the slow channel follows the live weights and the pull targets the
+                                                                       #   medium channel only (which always averages) - nothing to protect yet
     with torch.no_grad():
         for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all')):
             e1=E1.get(nm); e2=E2.get(nm)
             if e1 is None or e1.shape!=p_.shape or e1.device!=p_.device: e1=E1[nm]=p_.detach().clone()
             if e2 is None or e2.shape!=p_.shape or e2.device!=p_.device: e2=E2[nm]=p_.detach().clone()
-            if warm: e1.copy_(p_.detach()); e2.copy_(p_.detach())
-            else:
-                e1.lerp_(p_.detach(),a1)
-                e2.lerp_(e1 if chain else p_.detach(),a2)
+            e1.lerp_(p_.detach(),a1)
+            if warm: e2.copy_(p_.detach())
+            else: e2.lerp_(e1 if chain else p_.detach(),a2)
             if pw>0: p_.data.lerp_(e1*(1.0-w2)+e2*w2,pw)
             n_+=1
     _SLOW['n']=_SLOW.get('n',0)+1
     return n_
 def slow_visit_end(model,cfg):
-    """Remember the weights at the visit end (the rebase reference)."""
+    """REST: going to sleep, the model rests on the medium channel (ema_slow_rest; with a constant learning rate the live weights are noisy and
+    the average is worth about 0.08 BPC on GPU); then remember the weights (the rebase reference)."""
+    if int(getattr(cfg,'ema_slow_rest',1) or 0):
+        with torch.no_grad():
+            E1=_SLOW.get('E1',{})
+            for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all')):
+                if nm in E1 and E1[nm].shape==p_.shape: p_.data.copy_(E1[nm])
     with torch.no_grad(): _SLOW['ref']={nm:p_.detach().clone() for nm,p_ in _ema_named(model,getattr(cfg,'ema_scope','all'))}
 def slow_visit_start(model,cfg):
     """Rebase: both channels move by the weights' net change since the last visit end (sleep, refits), so that change is not pulled back."""
@@ -225,7 +231,7 @@ def slow_report(model,cfg,vis,rb):
             if e1 is None or e2 is None or e1.shape!=p_.shape: continue
             num1+=float((p_.detach()-e1).norm())**2; num2+=float((p_.detach()-e2).norm())**2; den+=float(p_.detach().norm())**2
     print(f"  [SLOW CHANNELS | visit {vis+1}] mode {({1:'parallel',2:'chain'}).get(int(cfg.ema_slow),'?')} | horizons {float(cfg.ema_slow_h1):.0f} / {float(cfg.ema_slow_h2):.0f} steps, "
-          f"slow weight in the pull {float(cfg.ema_slow_w2):.2f}, warm-up {float(getattr(cfg,'ema_slow_warm',0.0) or 0.0):.0f} steps (done {_SLOW.get('t',0)}{', still warming: no pull' if _SLOW.get('t',0)<=float(getattr(cfg,'ema_slow_warm',0.0) or 0.0) else ''}) | live weights' relative distance to the medium channel {(num1/max(1e-12,den))**0.5:.4f}, "
+          f"slow weight in the pull {float(cfg.ema_slow_w2):.2f}, warm-up {float(getattr(cfg,'ema_slow_warm',0.0) or 0.0):.0f} steps (done {_SLOW.get('t',0)}{', still warming: slow channel off, pull to the medium channel' if _SLOW.get('t',0)<=float(getattr(cfg,'ema_slow_warm',0.0) or 0.0) else ''}) | live weights' relative distance to the medium channel {(num1/max(1e-12,den))**0.5:.4f}, "
           f"to the slow channel {(num2/max(1e-12,den))**0.5:.4f} | updates so far {_SLOW.get('n',0)} | rebase at this visit start (net change outside training) {rb:.4f}",flush=True)
 def _ngp_step_0(model,cfg,lr):
     O3=model.__dict__.get('_ngpi_opt')

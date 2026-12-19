@@ -628,5 +628,7 @@
  "ema_slow_pull": 0.0,
  "_ema_slow_pull": "0 = 1 / (ema_pull_rel 2.2 x 100) per step, the same pull rate as the current tail at its cap",
  "ema_slow_warm": 400.0,
- "_ema_slow_warm": "no pull for the first 400 training steps (about one GPU visit): the channels follow the live weights until there is something to protect (first GPU run without it: visit-1 Gutenberg 1.972 vs 1.885)"
+ "_ema_slow_warm": "for the first 400 training steps the slow channel follows the live weights and the pull targets the medium channel only",
+ "ema_slow_rest": 1,
+ "_ema_slow_rest": "the model rests on the medium channel at each sleep (keeps the averaging gain of the old tail copy, about 0.08 BPC on GPU)"
 }

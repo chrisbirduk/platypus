@@ -381,6 +381,8 @@ class Config:
     ema_slow_h2=1000.0
     ema_slow_w2=0.5
     ema_slow_pull=0.0
+    ema_slow_rest=1                 #   kra131: going to sleep the model rests on the medium channel (the averaging gain the old tail's copy gave: GPU visit 1
+                                    #   on live weights 1.964-1.972 vs 1.885 averaged)
     ema_slow_warm=400.0             #   kra131: for the first N TRAINING STEPS of the run the channels follow the live weights with no pull (from scratch the
                                     #   early average is mostly the random start; GPU kra131 A without it: visit-1 Gutenberg 1.972 vs 1.885)
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
