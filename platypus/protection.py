@@ -341,6 +341,9 @@ def hj_fit(model,cfg,tag=''):
 # standardised distance exceeds hj_det_thr for hj_det_run steps in a row (after hj_det_min steps of reference). hj_detect 1: readout
 # only (the model is unchanged). The test environment hj_switch_frac makes the switches unannounced (see runner).
 def hj_det_reset(step=0):
+    G0=_HJ.get('seg')                                                       # kra152: keep the ending context's reference to size the change
+    _HJ['prev']=((G0['m'].clone(),G0['s2']/max(1,G0['n']-1)) if (G0 is not None and G0.get('m') is not None and G0.get('n',0)>=10) else None)
+    _HJ['szacc']=[]; _HJ['szsc']=1.0; _HJ['szlog']=[]
     _HJ['dsm']=None; _HJ['seg']={'n':0,'m':None,'s2':None,'run':0,'t0':int(step)}; _HJ['det']=[]; _HJ['dmax']=[0.0,0.0]; _HJ.pop('live',None)
 def hj_detect_step(model,cfg,step):
     u=_HJ.pop('live',None)
@@ -348,18 +351,32 @@ def hj_detect_step(model,cfg,step):
     u=u.float().cpu(); G=_HJ.get('seg')
     if G is None: hj_det_reset(step); G=_HJ['seg']
     sw=_HJ.get('true_sw'); after=sw is not None and step>=sw
+    if _HJ.get('prev') is not None:                                         # kra152: size of the change at a visit start (vs the last context)
+        m0_,v0_=_HJ['prev']; v0_=v0_.clamp(min=float(v0_.mean())*0.05+1e-6)
+        _HJ.setdefault('szacc',[]).append(float(((u-m0_)**2/v0_).mean()))
+        if len(_HJ['szacc'])>=int(getattr(cfg,'ema_adapt_sn',8) or 8):
+            _HJ['prev']=None; hj_set_size(cfg,sum(_HJ['szacc'])/len(_HJ['szacc']),'visit start',step)
     if G['n']>=int(cfg.hj_det_min):
         v_=(G['s2']/max(1,G['n']-1)); v_=v_.clamp(min=float(v_.mean())*0.05+1e-6)
         d_=float(((u-G['m'])**2/v_).mean()); i_=1 if after else 0; _HJ['dmax'][i_]=max(_HJ['dmax'][i_],d_)
         _HJ['dsm']=d_ if _HJ.get('dsm') is None else 0.9*_HJ['dsm']+0.1*d_     # smoothed surprise (adaptive tail, ema_adapt 3)
         if d_>float(cfg.hj_det_thr):
-            G['run']+=1
+            G['run']+=1; G.setdefault('rd',[]).append(d_)
             if G['run']>=int(cfg.hj_det_run):
-                _HJ['det'].append(int(step)-int(cfg.hj_det_run)+1); G.update(n=0,m=None,s2=None,run=0,t0=int(step))
-        else: G['run']=0
+                _HJ['det'].append(int(step)-int(cfg.hj_det_run)+1); rd_=G.get('rd') or [d_]; G.update(n=0,m=None,s2=None,run=0,t0=int(step),rd=[])
+                _HJ['prev']=None; hj_set_size(cfg,sum(rd_)/len(rd_),'detected',_HJ['det'][-1])
+        else: G['run']=0; G['rd']=[]
     if G['m'] is None: G['m']=u.clone(); G['s2']=torch.zeros_like(u); G['n']=1
     else:
         G['n']+=1; dl=u-G['m']; G['m']+=dl/G['n']; G['s2']+=dl*(u-G['m'])
+def hj_set_size(cfg,sz,src,step):
+    """kra152 SWITCH-SIZED PROTECTION: the measured size of a context change sets the adaptive tail's span multiplier _HJ['szsc']
+    (clip(size / ref, slo, shi); ref = ema_adapt_sref, or the mean of the earlier sizes in this run - the first change gets x1)."""
+    H_=_HJ.setdefault('szh',[]); sref_=float(getattr(cfg,'ema_adapt_sref',0.0) or 0.0)
+    ref_=sref_ if sref_>0 else (sum(H_)/len(H_) if H_ else float(sz))
+    sc_=min(float(getattr(cfg,'ema_adapt_shi',2.0)),max(float(getattr(cfg,'ema_adapt_slo',0.5)),float(sz)/max(1e-6,ref_)))
+    H_.append(float(sz)); _HJ['szsc']=sc_; _HJ.setdefault('szlog',[]).append((src,int(step),float(sz),float(ref_),sc_))
+    return sc_
 def hj_detect_report(model,cfg,vi):
     sw=_HJ.get('true_sw'); D=list(_HJ.get('det',[])); dm=_HJ.get('dmax',[0.0,0.0])
     if sw is not None:

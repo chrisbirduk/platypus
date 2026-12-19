@@ -983,7 +983,8 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 if _ea_:                                                           # kra151 ADAPTIVE TAIL: the horizon follows the time since the last
                     _cap_=max(2.0,cfg.ema_tail*_L); _hm_=float(cfg.ema_adapt_min)  #   context change (visit start or a key-detected switch)
                     _ts_=max(0,step-int(model.__dict__.get('_ema_t0',0)))
-                    _fr_=min(1.0,_ts_/max(1.0,float(cfg.ema_adapt_span)*_L))
+                    _sp_=float(cfg.ema_adapt_span)*(float(_HJ.get('szsc',1.0) or 1.0) if (int(getattr(cfg,'ema_adapt_size',0) or 0) and _ea_ in (1,2)) else 1.0)
+                    _fr_=min(1.0,_ts_/max(1.0,_sp_*_L))                         #   kra152: the span scaled by the size of the change (ema_adapt_size)
                     _h_=(_hm_+(_cap_-_hm_)*_fr_) if _ea_==1 else (_cap_-(_cap_-_hm_)*_fr_)   # 1 grow: plastic first; 2 shrink: protective first
                     if _ea_==3:                                                    # 3 SURPRISE-GATED: the key's smoothed distance from the context's running
                         ds_=_HJ.get('dsm')                                         #   reference (detector): surprising text -> long horizon (protect),
@@ -1067,7 +1068,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if int(getattr(cfg,'ema_adapt',0) or 0) and model.__dict__.get('_ema_hlog'):
         hl_=model.__dict__['_ema_hlog']; q_=lambda f: hl_[min(len(hl_)-1,int(f*len(hl_)))]
         print(f"  [ADAPTIVE TAIL | visit {int(getattr(model,'_visit',0) or 0)+1}] mode {({1:'grow (plastic first)',2:'shrink (protective first)',3:'surprise-gated by the key'}).get(int(cfg.ema_adapt),'?')} | horizon (steps) at 0/25/50/75/100% of the visit: "
-              f"{q_(0):.0f} / {q_(0.25):.0f} / {q_(0.5):.0f} / {q_(0.75):.0f} / {hl_[-1]:.0f} (cap {cfg.ema_tail*_L:.0f}) | restarts at detected switches {model.__dict__.get('_ema_restarts',[])}",flush=True)
+              f"{q_(0):.0f} / {q_(0.25):.0f} / {q_(0.5):.0f} / {q_(0.75):.0f} / {hl_[-1]:.0f} (cap {cfg.ema_tail*_L:.0f}) | restarts at detected switches {model.__dict__.get('_ema_restarts',[])}"
+              +((" | SWITCH-SIZED SPAN: "+("; ".join(f"{s_} (step {t_}) size {z_:.2f} vs ref {r_:.2f} -> span x{c_:.2f}" for s_,t_,z_,r_,c_ in _HJ.get('szlog',[])) or "no size measured (span x1)"))
+                if int(getattr(cfg,'ema_adapt_size',0) or 0) else ""),flush=True)
     if cfg.ema_tail>0 and model.__dict__.get('_ema') is not None:     # TAIL AVERAGING: the visit ends on the averaged weights
         with torch.no_grad():
             P_,E_,_=model.__dict__.pop('_ema')

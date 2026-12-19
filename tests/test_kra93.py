@@ -1604,3 +1604,38 @@ def test_kra150_switch_detector_and_unannounced_switch():
         assert [sg(), sg(), sg()] == [0, 1, 2] and sg() == 5000 and PR._HJ['true_sw'] == 7 and PR._HJ['sw_to'] == 'B'
     finally:
         PR._HJ.update(sv)
+
+
+def test_kra152_switch_sized_protection():
+    """ema_adapt_size: at a visit start the change is sized against the ending context's reference (first ema_adapt_sn keys); at a
+    detected switch by the triggering run. The first change gets x1; later ones size / mean of earlier sizes, clipped to [slo, shi]."""
+    import torch
+    from types import SimpleNamespace
+    from platypus import protection as PR
+    cfg = SimpleNamespace(hj_det_thr=6.0, hj_det_run=3, hj_det_min=30, ema_adapt_sn=8, ema_adapt_sref=0.0, ema_adapt_slo=0.5, ema_adapt_shi=2.0)
+    g = torch.Generator().manual_seed(0)
+    ks = ('seg', 'det', 'dmax', 'live', 'true_sw', 'step', 'dsm', 'prev', 'szacc', 'szsc', 'szlog', 'szh')
+    sv = {k: PR._HJ.get(k) for k in ks}
+    def feed(n, shift, st0=0):
+        for st in range(st0, st0 + n):
+            PR._HJ['live'] = torch.randn(16, generator=g) * 0.3 + shift; PR.hj_detect_step(None, cfg, st)
+    try:
+        PR._HJ['true_sw'] = None; PR._HJ['seg'] = None; PR._HJ['szh'] = []
+        PR.hj_det_reset(0); assert PR._HJ['prev'] is None                          # no earlier context: nothing to size against
+        feed(60, 0.0); assert PR._HJ['szlog'] == [] and PR._HJ['szsc'] == 1.0
+        PR.hj_det_reset(0); assert PR._HJ['prev'] is not None                      # visit start: the ending context kept
+        feed(7, 2.0); assert PR._HJ['szlog'] == []                                 # not sized until ema_adapt_sn keys
+        feed(53, 2.0, 7)
+        src, st, sz1, ref, sc = PR._HJ['szlog'][0]
+        assert src == 'visit start' and sz1 > 6.0 and sc == 1.0                    # first change: x1
+        PR.hj_det_reset(0); feed(60, 2.3)                                          # a small change
+        sz2, sc2 = PR._HJ['szlog'][0][2], PR._HJ['szsc']
+        assert sz2 < sz1 and 0.5 <= sc2 < 1.0
+        PR.hj_det_reset(0); feed(60, 8.0)                                          # a large change: clipped at shi
+        assert PR._HJ['szsc'] == 2.0
+        PR.hj_det_reset(0); feed(60, 8.0); feed(40, 2.0, 60)                       # mid-visit switch: detected and sized
+        L = PR._HJ['szlog']
+        assert [s for s, *_ in L] == ['visit start', 'detected'] and 60 <= L[1][1] <= 65 and L[1][2] > cfg.hj_det_thr
+        assert PR._HJ['seg'].get('rd') == [] or PR._HJ['seg'].get('rd') is None or len(PR._HJ['seg']['rd']) < 3
+    finally:
+        PR._HJ.update(sv)

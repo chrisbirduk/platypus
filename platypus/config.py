@@ -363,6 +363,15 @@ class Config:
     ema_adapt_span=0.5
     ema_adapt_dlo=0.5               #   ema_adapt 3 (needs inf_hjepa and hj_detect): horizon from the cap (surprise >= dhi) down to
     ema_adapt_dhi=3.0               #   ema_adapt_min (surprise <= dlo); inf_hjepa 3 = the key observed only (FiLM keeps the label)
+    ema_adapt_size=0                # 19 Dec kra152 SWITCH-SIZED PROTECTION (ema_adapt 1/2; needs inf_hjepa and hj_detect): the span of the
+                                    #   schedule scales with the size of the context change the key measured - at a visit start, the mean
+                                    #   standardised distance of the first ema_adapt_sn keys from the previous context's reference; at a
+                                    #   detected switch, the mean distance over the triggering run. span x clip(size / ref, slo, shi);
+                                    #   ref = ema_adapt_sref if > 0, else the mean of the earlier switch sizes (the first switch gets x1)
+    ema_adapt_sn=8
+    ema_adapt_sref=0.0
+    ema_adapt_slo=0.5
+    ema_adapt_shi=2.0
     ema_scope='all'                 #   which weights the tail average (and its pull) covers: 'all' | 'mix' (the blocks' sequence-mixing / reading weights only) | 'nomix'
     ngo_lr_mult=1.0                 #   x ngram_lr_mult
     ngram_in_mult=1.0               # learning-rate multiplier of the INPUT-side n-gram tables only (lazy optimiser), e.g. 0.1 = slow input features
