@@ -2028,6 +2028,107 @@ def _dw_latent_chain(model, cfg, S_, S_slot, ents, held, D, vis):
         _fail('inference.distill:lchain'); print(f"  [LATENT CHAINING] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
 
 
+def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
+    """ROLLOUT ROUTE (19 Dec kra153; inf_rollout = predictor training steps; an answer route evaluated each sleep - nothing written).
+    Inference as prediction: a predictor P(e_A, r) -> e_B over the trunk's name codes ('About NAME.', last block, centred), trained on ONE-HOP
+    taught facts only. A two-hop question (A, r1, r2) is answered by ROLLING OUT: hop 1, SNAP to the nearest candidate name, hop 2, snap.
+    Candidates are NARROWED to names recorded as answers of that relation (the first snap's measured weak point). The route answers only
+    when the rollout is confident: p(bridge) x p(answer) >= inf_rollout_gate (softmax over the candidates, temperature 0.05); a 3-bridge
+    marginal is reported beside the greedy path. Tested on chains of taught facts with no conclusion (as LATENT CHAINING), split by pure
+    families (structure transfer), and on NEVER-READ families (unvisited domains: the gate should stay shut)."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.probes import inf_rule_world
+    n_st = int(getattr(cfg, 'inf_rollout', 0))
+    if not n_st: return
+    try:
+        fs = [e for e in ents if e['key'][0] == 'fact']; hf = [e for e in held if e['key'][0] == 'fact']
+        if len(fs) < 16: return
+        W = inf_rule_world(cfg); seen = {int(k) for k in (model.__dict__.get('_t2s') or {}).keys()}
+        unread = sorted({l for (d, sent, k, l, C) in W.get('held', []) if int(d) not in seen})[:150]
+        names = sorted({e['A'] for e in fs + hf} | {e['ans'] for e in fs + hf}); NR = [n for n in unread if n not in set(names)]
+        allnm = names + NR; ix = {n: i for i, n in enumerate(allnm)}
+        rels = sorted({e['r'] for e in fs + hf}); rx = {r: i for i, r in enumerate(rels)}
+        dev = model.embed.weight.device; cap = {}
+        h9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+        E = []
+        try:
+            for i0 in range(0, len(allnm), 64):
+                chunk = allnm[i0:i0 + 64]; X, _ = _ws_batch(model, [f"About {n}.".encode('latin-1', 'replace') for n in chunk])
+                with torch.no_grad(): _ws_run(model, X, 0)
+                h = cap['h'].float()
+                for j, n in enumerate(chunk): E.append(h[j, 5:5 + len(n.encode('latin-1', 'replace'))].mean(0))   # as LATENT CHAINING
+        finally: h9.remove()
+        E = torch.stack(E); E = F.normalize(E - E[:len(names)].mean(0), dim=-1); d = E.shape[1]
+        g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 5151 + vis); torch.manual_seed(int(cfg.seed) + 5252 + vis)
+        P = torch.nn.Sequential(torch.nn.Linear(2 * d, 512), torch.nn.GELU(), torch.nn.Linear(512, d)).to(dev); Pe = torch.nn.Embedding(len(rels), d).to(dev)
+        opt = torch.optim.Adam(list(P.parameters()) + list(Pe.parameters()), lr=1e-3)
+        Xi = torch.tensor([ix[e['A']] for e in fs], device=dev); Ri = torch.tensor([rx[e['r']] for e in fs], device=dev); Yi = torch.tensor([ix[e['ans']] for e in fs], device=dev)
+        EN = E[:len(names)]
+        for st in range(n_st):
+            b = torch.randint(0, len(fs), (min(256, len(fs)),), generator=g).to(dev)
+            z = F.normalize(P(torch.cat([E[Xi[b]], Pe(Ri[b])], -1)), dim=-1)
+            loss = F.cross_entropy(z @ EN.t() / 0.05, Yi[b]); opt.zero_grad(); loss.backward(); opt.step()
+        objs = {}
+        for e in fs + hf: objs.setdefault(e['r'], set()).add(ix[e['ans']])
+        objs = {r: torch.tensor(sorted(v), device=dev) for r, v in objs.items()}
+        def hop(a, r, k=1):                                                   # -> [(candidate index, prob)] top k among r's recorded answers
+            c = objs.get(r)
+            if c is None or len(c) == 0: return []
+            with torch.no_grad():
+                z = F.normalize(P(torch.cat([E[a][None], Pe(torch.tensor([rx[r]], device=dev))], -1))[0], dim=-1)
+                pr = torch.softmax((E[c] @ z) / 0.05, 0); v, i = pr.topk(min(k, len(c)))
+            return [(int(c[j]), float(p)) for p, j in zip(v.tolist(), i.tolist())]
+        def roll(a, r1, r2):                                                 # greedy path and a 3-bridge marginal
+            b1 = hop(a, r1, 3)
+            if not b1: return None
+            c1 = hop(b1[0][0], r2, 1)
+            if not c1: return None
+            mg = {}
+            for bi, pb in b1:
+                for ci, pc in hop(bi, r2, 3): mg[ci] = mg.get(ci, 0.0) + pb * pc
+            cm = max(mg.items(), key=lambda t: t[1]) if mg else (c1[0][0], 0.0)
+            return b1[0][0], c1[0][0], b1[0][1] * c1[0][1], cm[0], cm[1]
+        prev = {rw[3] for pool in D['bysl'].values() for rw in pool} if D and D.get('bysl') else {repr(e['key']) for e in fs}
+        live = set()
+        for c in S_.get('conc', []):
+            if not c.get('freed') and not c.get('retracted') and isinstance(c.get('A'), str) and isinstance(c.get('C'), str): live |= {(c['A'], c['C']), (c['C'], c['A'])}
+        direct = {(e['A'], e['ans']) for e in fs + hf} | {(e['ans'], e['A']) for e in fs + hf}
+        tf = [e for e in fs if repr(e['key']) in prev]; byA = {}
+        for e in tf: byA.setdefault(e['A'], []).append(e)
+        test = [(e1, e2) for e1 in tf for e2 in byA.get(e1['ans'], []) if e1['A'] != e2['ans'] and (e1['A'], e2['ans']) not in live and (e1['A'], e2['ans']) not in direct][:300]
+        if not test:
+            print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, P trained on {len(fs)} taught one-hop facts, loss {float(loss):.2f} || no test chains yet", flush=True); return
+        R = [(a, b, roll(ix[a['A']], a['r'], b['r'])) for a, b in test]
+        R = [(a, b, x) for a, b, x in R if x is not None]
+        snap = np.mean([x[0] == ix[a['ans']] for a, b, x in R]) if R else float('nan')
+        P9 = (W.get('pure') or set()) if float(getattr(cfg, 'inf_rule_world_pure', 0.0)) > 0 else set()
+        def curve(rows, use_m=False):
+            out = []
+            for t in (0.0, 0.1, float(getattr(cfg, 'inf_rollout_gate', 0.25)), 0.5):
+                ans = [(x[3] if use_m else x[1]) == ix[b['ans']] for a, b, x in rows if (x[4] if use_m else x[2]) >= t]
+                out.append(f"gate {t:.2f}: answers {len(ans) / max(1, len(rows)):.2f}, right when answering {np.mean(ans) if ans else float('nan'):.2f}")
+            return " | ".join(out)
+        tg = float(getattr(cfg, 'inf_rollout_gate', 0.25))
+        def at_gate(rows):
+            ans = [x[1] == ix[b['ans']] for a, b, x in rows if x[2] >= tg]
+            return f"answers {len(ans) / max(1, len(rows)):.2f}, right when answering {np.mean(ans) if ans else float('nan'):.2f} (n {len(rows)})"
+        pu = [r for r in R if r[0]['A'] in P9]; ot = [r for r in R if r[0]['A'] not in P9]
+        nrq = []                                                               # never-read composites: grandchild = child o child, overseen = supervised o supervised
+        for (dd, sent, k, l, C) in W.get('held', []):
+            if l not in NR or int(dd) in seen: continue
+            bs = 'child of' if 'grandchild' in str(sent) else ('supervised by' if 'overseen' in str(sent) else None)
+            r0 = next((r for r in rels if bs and bs in str(r)), None)
+            if r0 is not None: nrq.append((l, r0))
+        nrr = [roll(ix[l], r0, r0) for l, r0 in nrq[:150]]; nrr = [x for x in nrr if x is not None]
+        nr_open = np.mean([x[2] >= tg for x in nrr]) if nrr else float('nan')
+        print(f"  [ROLLOUT ROUTE | visit {vis + 1}] {len(names)} names, {len(rels)} relations; P trained on {len(fs)} taught one-hop facts only ({n_st} steps, loss {float(loss.detach()):.2f}); "
+              f"candidates narrowed to each relation's recorded answers || CHAINS with no conclusion: FIRST SNAP exact bridge {snap:.2f} (n {len(R)}) || "
+              f"GREEDY {curve(R)} || 3-BRIDGE MARGINAL {curve(R, True)} || AT THE GATE {tg:.2f}: all {at_gate(R)} | PURE families {at_gate(pu) if pu else 'n/a'} | "
+              f"other families {at_gate(ot) if ot else 'n/a'} || NEVER-READ families (unvisited domains, n {len(nrr)}): gate open {nr_open:.2f}", flush=True)
+    except Exception as e:
+        _fail('inference.distill:rollout'); print(f"  [ROLLOUT ROUTE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+
+
 def _name_codes(model, names):
     """trunk code of each name: the last block's output mean-pooled over the name in 'About NAME.' (centred, normalised)"""
     from platypus.inference.closed_form import _ws_batch, _ws_run
@@ -2956,6 +3057,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
         dv_ = [torch.cuda.current_device()] if torch.cuda.is_available() else []   # 11 Nov: these readouts build small nets (global-RNG inits);
         with torch.random.fork_rng(devices=dv_):                               #   a forked RNG leaves training's random stream untouched
             if int(getattr(cfg, 'inf_distill_lchain', 0)): _dw_latent_chain(model, cfg, S_, S_slot, ents, held, D, vis)   # (local: runs with
+            if int(getattr(cfg, 'inf_rollout', 0)): _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis)                 # 19 Dec kra153
             if int(getattr(cfg, 'inf_distill_opalg', 0)): _dw_opalg(model, cfg, S_, ents, held, vis)                       #  opalg diverged
             if int(getattr(cfg, 'inf_distill_relmod', 0)): _dw_relmod(model, cfg, ents, held, vis)                         #  after sleep 1)
             if int(getattr(cfg, 'inf_distill_relmod', 0)) and int(getattr(cfg, 'inf_reader_chunk', 0)): _dw_relmod_real(model, cfg, S_, vis)
