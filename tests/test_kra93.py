@@ -1578,3 +1578,19 @@ def test_kra149_hierarchical_key():
     finally:
         PR._HJ.update(on=0, P={}, mu={}, c={}, st={}, win=[], wdom=[], seen=0, fits=0, rec=False, cap=None)
         PR._FILM['codes'] = None
+
+
+def test_kra130_names_decode_latin1():
+    """Names are byte strings that may hold any byte (e.g. 0xE9 for e-acute in latin-1 text): a bare .decode() (UTF-8) crashed the
+    kra149 seed-6 GPU run at visit 1's sleep (inf_infer). Every decode in the package names its codec."""
+    import os, re
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'platypus')
+    bad = []
+    for d, _, fs in os.walk(root):
+        for f in fs:
+            if f.endswith('.py'):
+                p = os.path.join(d, f)
+                for i, line in enumerate(open(p, encoding='utf-8', errors='replace'), 1):
+                    if re.search(r'\.decode\(\)', line): bad.append(f"{os.path.relpath(p, root)}:{i}")
+    assert not bad, bad
+    assert b'Ren\xe9'.decode('latin-1', 'replace') == 'Ren\u00e9'
