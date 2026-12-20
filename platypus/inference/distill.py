@@ -2355,7 +2355,7 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
         try:                                                                   # kra158c WHERE THE MEMORY LOSES IT: a perfect memory's read = the AFTER code
             Vm = torch.stack([t[4] for t in sorted(ML, key=lambda t: (t[0], t[1]))]); Lm = torch.tensor([t[2] for t in sorted(ML, key=lambda t: (t[0], t[1]))], device=dev)
             vn = float((F.normalize(Vm - Vm.mean(0), dim=-1) * AF[Lm]).sum(-1).mean())   #   one mention's value vs its name's average (how noisy a write is)
-            def fa(GKb): return float((GKb['code'][has] * AF[has]).sum(-1).mean())
+            def fa(GKb): return float((GKb['code'][has] * AF[has]).sum(-1).mean()) if GKb['code'].shape[1] == AF.shape[1] else float('nan')   # kra160: codes may be narrower (whitening cap)
             q = [f"one mention's value vs its name's AFTER code cos {vn:.2f}; read vs AFTER code cos at beta {float(getattr(cfg, 'inf_rollout_gkey_beta', 0.5)):g}: {fa(GK):.2f}"]
             sw = [float(x) for x in str(getattr(cfg, 'inf_rollout_gkey_sweep', '') or '').split(',') if x.strip()]
             for b9 in sw:                                                      # beta 0 = plain Hebbian sum (no delta rule): an average per key region
