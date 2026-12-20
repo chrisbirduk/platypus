@@ -2204,14 +2204,28 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                     if gk: ML.append((i9, s0, a, at9, af9))                     # kra158: every mention, in reading order
     finally: h9.remove()
     has = nA > 0
+    QS = None
+    if gk and int(getattr(cfg, 'inf_rollout_gkey_attn', 1)):                    # kra158e: the QUESTION-TIME query - the trunk's state at the name's bytes
+        try:                                                                   #   at the start of a sentence (causal: a question 'A r ...' has seen only A)
+            allnm = sorted(ix, key=ix.get)[:E.shape[0]]; QS = torch.zeros(len(allnm), d, device=dev); cq = {}
+            hq = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cq.__setitem__('h', o_.detach()))
+            try:
+                for j0 in range(0, len(allnm), 64):
+                    bb = [str(n).encode('latin-1', 'replace') for n in allnm[j0:j0 + 64]]; X, M = _ws_batch(model, bb)
+                    with torch.no_grad(): _ws_run(model, X, 0)
+                    hq9 = cq['h'].float()
+                    for j, b in enumerate(bb): QS[j0 + j] = hq9[j, :min(len(b), hq9.shape[1])].mean(0)
+            finally: hq.remove()
+        except Exception as e4: print(f"  [GENERALISATION DIAGNOSTIC] question-time query states unavailable ({type(e4).__name__}: {e4})"[:200], flush=True); QS = None
     def nz(C):
         C = C / nA.clamp(min=1)[:, None]
         if has.any(): C = torch.where(has[:, None], C - C[has].mean(0), torch.zeros_like(C))
         return F.normalize(C, dim=-1)
     AT, AF = nz(AT), nz(AF); EN = E[:N]
     codes = {'NAME': EN, 'AT': AT, 'AFTER': AF, 'NAME+AFTER': torch.cat([EN, AF], -1)}
-    GK = _dw_gkey(cfg, ML, E, N, has, d, dev, vis) if gk and ML else None    # kra158 GENERIC KEY + FAST WEIGHTS
+    GK = _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=QS) if gk and ML else None    # kra158 GENERIC KEY + FAST WEIGHTS
     if GK is not None: codes['FAST'] = GK['code']
+    if GK is not None and GK.get('codeQ') is not None: codes['FASTQ'] = GK['codeQ']   # kra158e: read with the question-time query
     Mk = torch.full((len(rels), N), float('-inf'), device=dev)
     for r, c in objs.items(): Mk[rx[r], c] = 0.0
     Mk_ = Mk
@@ -2224,7 +2238,8 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
             ML9 = sorted(ML, key=lambda t: (t[0], t[1]))
             torch.save(dict(L=torch.tensor([t[2] for t in ML9]), A=torch.stack([t[3] for t in ML9]).cpu(), V=torch.stack([t[4] for t in ML9]).cpu(), E=E.cpu(), N=N,
                             has=has.cpu(), AF=AF.cpu(), AT=AT.cpu(), Mk=Mk_.cpu(), Xi=Xi.cpu(), Ri=Ri.cpu(), Yi=Yi.cpu(), nrel=len(rels),
-                            hv=torch.tensor([[ix[e['A']], rx[e['r']], ix[e['ans']]] for e in hv]) if hv else torch.zeros(0, 3, dtype=torch.long), d=d, vis=vis),
+                            hv=torch.tensor([[ix[e['A']], rx[e['r']], ix[e['ans']]] for e in hv]) if hv else torch.zeros(0, 3, dtype=torch.long), d=d, vis=vis,
+                            QS=QS.cpu() if QS is not None else None),
                        f"{dp}_v{vis + 1}.pt")
             print(f"  [GENERALISATION DIAGNOSTIC] inputs saved to {dp}_v{vis + 1}.pt", flush=True)
         except Exception as e5: print(f"  [GENERALISATION DIAGNOSTIC] save failed ({type(e5).__name__}: {e5})", flush=True)
@@ -2264,11 +2279,12 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
     out = []; PR2 = {}
     runs = [(nm, C, kind, False) for nm, C in codes.items() for kind in ('MLP', 'ROT')]
     if 'FAST' in codes: runs += [('FAST', codes['FAST'], kind, True) for kind in ('MLP', 'ROT')] + [('AFTER', codes['AFTER'], 'MLP', True)]
+    if 'FASTQ' in codes: runs += [('FASTQ', codes['FASTQ'], 'MLP', True)]
     for nm, C, kind, opn in runs:
         if True:
             try:
                 acc, ns, em, pred = train(C, kind, opn); ta = acc(fs[:400], C); hb = acc(hv, C)
-                if nm in ('NAME', 'AFTER', 'FAST'): PR2[(nm + (' OPEN' if opn else ''), kind)] = (pred, C)
+                if nm in ('NAME', 'AFTER', 'FAST', 'FASTQ'): PR2[(nm + (' OPEN' if opn else ''), kind)] = (pred, C)
                 nm0 = nm; nm = nm + (' OPEN' if opn else '')
                 sh = acc(hv, C[perm]) if nm != 'NAME' else []
                 hin = [x for x, q in zip(hb, src_in) if q]; hout = [x for x, q in zip(hb, src_in) if not q]
@@ -2303,7 +2319,7 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                     if not cs: continue
                     h1, h2, hb2 = two(pred, CC, cs)
                     q.append(f"{k} {h2:.2f} (hop 1 {h1:.2f}, hop 2 from the true bridge {hb2:.2f}, n {len(cs)})")
-                if nm in ('AFTER', 'FAST', 'FAST OPEN') and ch2.get('HH'): q.append(f"HH shuffled reading {two(pred, CC[perm], ch2['HH'])[1]:.2f}")
+                if nm in ('AFTER', 'FAST', 'FAST OPEN', 'FASTQ') and ch2.get('HH'): q.append(f"HH shuffled reading {two(pred, CC[perm], ch2['HH'])[1]:.2f}")
                 parts.append(f"{nm} {kind}: " + ', '.join(q))
             tw = " || TWO HOPS, chain never taught (T = premise taught, H = premise only READ; C among the relation's answers): " + " | ".join(parts)
         except Exception as e8: tw = f" || TWO HOPS failed ({type(e8).__name__}: {e8})"[:160]
@@ -2328,7 +2344,7 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
           f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out) + tw, flush=True)
 
 
-def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
+def _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=None):
     """GENERIC KEY + FAST WEIGHTS (20 Dec kra158; inf_rollout_gkey; readout only). No hash, no name table, no row per fact: the KEY of a
     mention is the trunk's own state at the name (a learned linear map aligns sentence mentions with the 'About NAME.' code), expanded
     to D dimensions by a fixed random map and kept SPARSE (top k: pattern separation, as the dentate gyrus); what was read after the name
@@ -2359,7 +2375,7 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
             u = torch.relu(z @ R.t()); t = u.topk(kk, dim=-1); w = F.normalize(t.values, dim=-1)
             return (t.indices, w) if sp else torch.zeros_like(u).scatter(-1, t.indices, w)
         if int(getattr(cfg, 'inf_rollout_gkey_attn', 1)):                     # kra158e EPISODIC READ (see the function note)
-            return _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned)
+            return _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS)
         Km = phi(Km0); KI, KW = phi(Km0, True); Vc = F.normalize(Vm - Vm.mean(0), dim=-1); M = torch.zeros(D, d, device=dev)
         for j in range(len(ML)):                                                # delta rule, one mention at a time, in reading order (only the
             i_, w_ = KI[j], KW[j]
@@ -2381,7 +2397,7 @@ def _zca(X, ref, eps=1e-2):
     return F.normalize((X - mu) @ W, dim=-1)
 
 
-def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned):
+def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS=None):
     """kra158e EPISODIC GENERIC-KEY MEMORY (20 Dec; readout). Every mention is kept as (key, value): key = the trunk's state at the name
     through the learned map Wk (trained so mentions of the same bytes point the same way - byte identity as a TRAINING signal only),
     value = what was read after the name, whitened over mentions. No string, hash, name table or exact lookup: a name is read by
@@ -2413,7 +2429,17 @@ def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned):
         sm = sm / cn.clamp(min=1)[:, None]; sm = F.normalize(sm - sm[has].mean(0), dim=-1)
         ii = torch.nonzero(has).squeeze(1); top1 = float(((code[ii] @ sm[ii].t()).argmax(-1) == torch.arange(len(ii), device=dev)).float().mean()) if len(ii) else float('nan')
         ownm = float(own[:N][has].median()) if has.any() else float('nan')
-    return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(Lm), D=0, k=0, ov=float('nan'), Mn=0.0, same=ownm, diff=top1, cen=2, attn=1, tau=tau)
+        codeQ = None; enQ = None; ownQ = float('nan'); top1Q = float('nan')
+        if QS is not None:                                                     # QUESTION-TIME QUERY: Wk(state at the name at a sentence start), the same map
+            Kq = F.normalize(Wk(QS.to(dev).float()), dim=-1); Kqf = F.normalize(Wf(QS.to(dev).float()), dim=-1); RQ = []; enQ = []; oq = []   #   as the stored keys
+            for i0 in range(0, Kq.shape[0], 256):
+                w9 = torch.softmax(Kq[i0:i0 + 256] @ K.t() / tau, -1); RQ.append(w9 @ Vc); enQ.append((Kqf[i0:i0 + 256] @ Kf.t()).max(-1).values)
+                ix9 = torch.arange(i0, min(i0 + 256, Kq.shape[0]), device=dev); oq.append((w9 * (Lm[None, :] == ix9[:, None]).float()).sum(-1))
+            RQ = torch.cat(RQ); enQ = torch.cat(enQ); oq = torch.cat(oq)
+            codeQ = F.normalize(RQ[:N] - RQ[:N][has].mean(0), dim=-1); ownQ = float(oq[:N][has].median())
+            top1Q = float(((codeQ[ii] @ sm[ii].t()).argmax(-1) == torch.arange(len(ii), device=dev)).float().mean()) if len(ii) else float('nan')
+    return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(Lm), D=0, k=0, ov=float('nan'), Mn=0.0, same=ownm, diff=top1, cen=2, attn=1, tau=tau,
+                codeQ=codeQ, enQ=enQ, ownQ=ownQ, top1Q=top1Q)
 
 def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
     """kra158 FAMILIARITY from the memory itself (replaces the subject check's set lookup): threshold at the read size that keeps 90%
@@ -2426,6 +2452,11 @@ def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
              f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f}; attention mass on the name's own mentions (median) {GK['same']:.2f}; "
              f"read -> own name's mention average first {GK['diff']:.2f} || FAMILIARITY (best match, margin-trained key map): read vs never-read AUC {auc:.2f}; "
              f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
+        if GK.get('enQ') is not None:
+            eq = GK['enQ'].cpu().numpy(); rq = eq[:N][has]; nq = eq[N:]; tq = float(np.quantile(rq, 0.10)) if len(rq) else float('nan')
+            aq = float((rq[:, None] > nq[None]).mean()) if len(rq) and len(nq) else float('nan')
+            s += (f" || QUESTION-TIME QUERY (state at the name at a sentence start, no context): attention mass on own mentions (median) {GK['ownQ']:.2f}; read -> own name first {GK['top1Q']:.2f}; "
+                  f"familiarity AUC {aq:.2f}, never-read open {float(np.mean(nq >= tq)) if len(nq) else float('nan'):.2f}")
     else: s = (f" || GENERIC KEY MEMORY: {GK['n']} mentions written by the delta rule into one {GK['D']} x d matrix (top {GK['k']} sparse keys, mean key overlap {GK['ov']:.3f}); "
          f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f}; write/read key overlap same name {GK.get('same', 0):.2f} vs other {GK.get('diff', 0):.2f} (codes centred {GK.get('cen', 0)}) || FAMILIARITY (size of the read): read names vs never-read names AUC {auc:.2f}; "
          f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
