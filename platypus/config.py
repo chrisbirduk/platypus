@@ -609,6 +609,9 @@ class Config:
     inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
     inf_rollout_gkey_famm=0.4      #     familiarity margin (offline: never-read open 0.10, AUC 0.97 vs 0.30, 0.91 with the content keys)
+    inf_rollout_jepa=0             #   kra162 JEPA ROLLOUT readout (with inf_rollout_gkey attn): two hops as predict the object's key - recall - predict
+    inf_rollout_jepa_chain=0.3     #     weight of the two-step term on taught chains
+    inf_rollout_jepa_steps=3000    #     predictor steps
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'

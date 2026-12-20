@@ -301,7 +301,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         from platypus.inference.namemem import _NM_PARA
         hv9 = hf[:300]
         sets = {'paraphrased relation': [((f"{e['A']} {_NM_PARA[e['r']]} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')) for e in hv9 if e['r'] in _NM_PARA],
-                'name not first': [((f"According to the notes, {e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')) for e in hv9]}
+                'name not first': [((f"according to the notes, {e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')) for e in hv9]}
         cap9 = {}; hk9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
         try:
             RS = {}

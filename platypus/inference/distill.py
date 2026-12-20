@@ -2360,6 +2360,9 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                 parts.append(f"{nm} {kind}: " + ', '.join(q))
             tw = " || TWO HOPS, chain never taught (T = premise taught, H = premise only READ; C among the relation's answers): " + " | ".join(parts)
         except Exception as e8: tw = f" || TWO HOPS failed ({type(e8).__name__}: {e8})"[:160]
+    if GK is not None and GK.get('K') is not None and int(getattr(cfg, 'inf_rollout_jepa', 0)):
+        try: tw += _dw_jepa_roll(cfg, GK, fs, hf, ix, rx, Mk_, N, len(rels), dev, vis)
+        except Exception as e10: tw += f" || JEPA ROLLOUT failed ({type(e10).__name__}: {e10})"[:160]
     if GK is not None:
         try: tw += _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev)
         except Exception as e6: tw += f" || GENERIC KEY GATE failed ({type(e6).__name__}: {e6})"[:160]
@@ -2506,7 +2509,60 @@ def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS=N
             top1Q = float(((codeQ[ii] @ sm[ii].t()).argmax(-1) == torch.arange(len(ii), device=dev)).float().mean()) if len(ii) else float('nan')
         enV = F.normalize(Wf(QV.to(dev).float()), dim=-1).matmul(Kf.t()).max(-1).values if QV is not None and len(QV) else None
     return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(Lm), D=0, k=0, ov=float('nan'), Mn=0.0, same=ownm, diff=top1, cen=2, attn=1, tau=tau,
-                codeQ=codeQ, enQ=enQ, ownQ=ownQ, top1Q=top1Q, enV=enV)
+                codeQ=codeQ, enQ=enQ, ownQ=ownQ, top1Q=top1Q, enV=enV,
+                K=K, Vc=Vc, Ez=E, MU=(RD[:N][has].mean(0) if has.any() else RD[:N].mean(0)))   # kra162: for the JEPA rollout readout
+
+
+def _dw_jepa_roll(cfg, GK, fs, hf, ix, rx, Mk, N, nrel, dev, vis):
+    """kra162 JEPA ROLLOUT (readout; offline 20 Dec: two hops as predict - recall - predict, no name chosen). A predictor maps (subject's
+    memory read, relation) to the OBJECT'S KEY (the memory's index space: a JEPA target), trained on taught facts with a RECALL-AWARE term
+    (the predicted key, as a query, must recall the object's memory read) and a light two-step term on taught chains (inf_rollout_jepa_chain).
+    Two hops: the predicted key recalls directly (soft attention over stored keys) and the recalled read gives the second prediction.
+    Compared with snapping the bridge to a name, from each relation's answer list and among ALL names (the fair, list-free comparison).
+    Offline (visit-4 inputs): TH 0.45 vs 0.48 open snap, HT 0.37 vs 0.30; one hop 0.51."""
+    K, Vc, Ez, MU, C = GK['K'], GK['Vc'], GK['Ez'], GK['MU'], GK['code']; KEY = Ez[:N]; tau = float(getattr(cfg, 'inf_rollout_gkey_tau', 0.02))
+    wch = float(getattr(cfg, 'inf_rollout_jepa_chain', 0.3)); d = C.shape[1]
+    def recall(q):
+        return F.normalize(torch.softmax(q @ K.t() / tau, -1) @ Vc - MU, dim=-1)
+    tr = [(ix[e['A']], rx[e['r']], ix[e['ans']]) for e in fs if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['ans']] < N and ix[e['A']] < N]
+    te = [(ix[e['A']], rx[e['r']], ix[e['ans']]) for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['ans']] < N and ix[e['A']] < N][:400]
+    if len(tr) < 32: return " || JEPA ROLLOUT: too few taught facts"
+    Xi = torch.tensor([t[0] for t in tr], device=dev); Ri = torch.tensor([t[1] for t in tr], device=dev); Yi = torch.tensor([t[2] for t in tr], device=dev)
+    rows = [t + ('T',) for t in tr] + [t + ('H',) for t in te]; byA = {}
+    for e in rows: byA.setdefault(e[0], []).append(e)
+    direct = {(e[0], e[2]) for e in rows}; ch = {}
+    for e1 in rows:
+        for e2 in byA.get(e1[2], []):
+            if e2[2] != e1[0] and (e1[0], e2[2]) not in direct: ch.setdefault(e1[3] + e2[3], []).append((e1, e2))
+    rs = np.random.RandomState(int(cfg.seed) + 9898 + vis); ch = {k: [v[j] for j in sorted(rs.choice(len(v), min(300, len(v)), replace=False))] for k, v in ch.items()}
+    TT = ch.get('TT', [])
+    torch.manual_seed(int(cfg.seed) + 9899 + vis); g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 9900 + vis)
+    Pm = torch.nn.Sequential(torch.nn.Linear(C.shape[1] + 64, 512), torch.nn.GELU(), torch.nn.Linear(512, KEY.shape[1])).to(dev); Pe = torch.nn.Embedding(nrel, 64).to(dev)
+    opt = torch.optim.Adam(list(Pm.parameters()) + list(Pe.parameters()), lr=1e-3)
+    f = lambda x, r: F.normalize(Pm(torch.cat([x, Pe(r)], -1)), dim=-1)
+    for st in range(int(getattr(cfg, 'inf_rollout_jepa_steps', 3000))):
+        b = torch.randint(0, len(Xi), (min(256, len(Xi)),), generator=g).to(dev); z = f(C[Xi[b]], Ri[b])
+        loss = F.cross_entropy(z @ KEY.t() / 0.05 + Mk[Ri[b]], Yi[b]) + F.cross_entropy(recall(z) @ C.t() / 0.05 + Mk[Ri[b]], Yi[b])
+        if wch > 0 and TT:
+            bi = torch.randint(0, len(TT), (min(128, len(TT)),), generator=g).tolist()
+            a9 = torch.tensor([TT[i][0][0] for i in bi], device=dev); r19 = torch.tensor([TT[i][0][1] for i in bi], device=dev)
+            r29 = torch.tensor([TT[i][1][1] for i in bi], device=dev); c9 = torch.tensor([TT[i][1][2] for i in bi], device=dev)
+            loss = loss + wch * F.cross_entropy(f(recall(f(C[a9], r19)), r29) @ KEY.t() / 0.05 + Mk[r29], c9)
+        opt.zero_grad(); loss.backward(); opt.step()
+    out = []
+    with torch.no_grad():
+        pick = lambda z, r: (z @ KEY.t() + Mk[r]).argmax(-1)
+        if te:
+            a = torch.tensor([t[0] for t in te], device=dev); r = torch.tensor([t[1] for t in te], device=dev); y = torch.tensor([t[2] for t in te], device=dev)
+            out.append(f"one hop held back {float((pick(f(C[a], r), r) == y).float().mean()):.2f}")
+        for k in ('TT', 'TH', 'HT', 'HH'):
+            cs = ch.get(k, [])
+            if not cs: continue
+            a = torch.tensor([x[0] for x, y_ in cs], device=dev); r1 = torch.tensor([x[1] for x, y_ in cs], device=dev); r2 = torch.tensor([y_[1] for x, y_ in cs], device=dev)
+            tc = torch.tensor([y_[2] for x, y_ in cs], device=dev); k1 = f(C[a], r1)
+            c_l = pick(f(C[pick(k1, r1)], r2), r2); c_o = pick(f(C[(k1 @ KEY.t()).argmax(-1)], r2), r2); c_j = pick(f(recall(k1), r2), r2)
+            out.append(f"{k}{'(seen)' if wch > 0 and k == 'TT' else ''} JEPA rollout {float((c_j == tc).float().mean()):.2f} vs snapped among all names {float((c_o == tc).float().mean()):.2f} / from the answer list {float((c_l == tc).float().mean()):.2f} (n {len(cs)})")
+    return " || JEPA ROLLOUT (kra162: predict the object's key, recall with it, predict again - no name chosen; recall-aware, two-step weight " + f"{wch:g}): " + " | ".join(out)
 
 def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
     """kra158 FAMILIARITY from the memory itself (replaces the subject check's set lookup): threshold at the read size that keeps 90%
