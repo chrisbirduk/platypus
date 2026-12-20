@@ -594,7 +594,7 @@ class Config:
     inf_epi_n=30000                #     most recent stored sentences written
     inf_epi_win=6                  #     window bytes for keys
     inf_epi_write='wordend'        #     write positions: 'wordend' (before a space or punctuation byte), 'units' (ends of the byte-name reader's
-                                   #     learned MDL units: no space rule), 'learned' (before its learned separators) or 'all'
+                                   #     learned MDL units: no space rule), 'learned' (before its learned separators), 'names' (the reader's name spans) or 'all'
     inf_epi_modes=''               #     several write modes reported side by side, e.g. 'wordend,units,learned' (default: inf_epi_write)
     inf_epi_cmax=64                #     a window seen more often than this is common (not a query; not a key-map positive)
     inf_epi_tau=0.02               #     attention temperature
@@ -603,6 +603,7 @@ class Config:
     inf_epi_steps=600              #     key-map InfoNCE steps
     inf_epi_fit=800                #     adapter steps on taught facts
     inf_epi_hid=256                #     kra159b: adapter hidden width (0 = linear)
+    inf_epi_keep=1.0               #     kra159c: weight of keep rows (stored sentences: the read must not change the prediction)
     inf_epi_cmax_q=512             #     kra159b: a query span may match at most this many stored episodes
     inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
