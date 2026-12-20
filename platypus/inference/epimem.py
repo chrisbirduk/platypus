@@ -1,0 +1,227 @@
+"""EPISODIC GENERIC-KEY MEMORY IN THE FORWARD PASS (20 Dec kra159; inf_epi, off by default). The trunk answers through a memory of
+episodes with no name list, string table, hash or row per fact - the successor of the name memory (namemem.py), whose subject register is a
+capital-letter rule and whose entries are parsed facts.
+
+WRITE (each sleep, from the most recent inf_epi_n stored sentences): an EPISODE at every write position (inf_epi_write: 'wordend' = a byte
+  followed by a space or punctuation byte; 'all' = every byte). KEY = the last block's states averaged over the inf_epi_win bytes ending
+  there, whitened over the episodes, then a learned key map. VALUE = the last block's states averaged over the next 32 bytes, whitened.
+  SECOND KEY (familiarity) = the trunk's state re-reading the same window bytes ALONE (the view a question gives), whitened.
+KEY MAP: trained each sleep with InfoNCE so that episodes whose windows are the same bytes in DIFFERENT sentences point the same way (byte
+  identity as a training signal only; windows seen 2..inf_epi_cmax times; nothing symbolic is stored or looked up at read time).
+READ at a question: every write position of the question is a candidate query. Its re-read window is compared with the stored second keys:
+  FAMILIAR = some match at cosine >= inf_epi_fam; its SUPPORT = how many episodes have such a match. Common words have thousands, names a few:
+  the familiar candidate with the smallest support (at most inf_epi_cmax) queries the memory (attention over the keys, temperature
+  inf_epi_tau); no candidate -> the memory abstains.
+INJECT: a small adapter (value -> the edited layer's output, blocks[inf_cf_layer].mlp_out) adds the read at every byte after the query
+  position. The adapter is fitted each sleep on TAUGHT facts only (the trunk frozen); held-back facts (only read) test it.
+READOUT [EPISODIC MEMORY]: held-back and taught open recall memory off -> on (greedy bytes, NO name list), never-read subjects and look-alike
+  spellings (should abstain), misfires (BPC change on stored sentences with the memory read). Acts ONLY inside this readout (like the name
+  memory's probe evaluation): training is unchanged."""
+import time
+import numpy as np
+import torch
+import torch.nn.functional as F
+from platypus.common import _fail
+
+_EPI = {'delta': None}
+_SEP = frozenset(b' .,;:!?\n()"')
+
+
+def _epi_hook(m, inp, out):
+    d9 = _EPI['delta']
+    if d9 is None or out.dim() != 3 or d9.shape[0] != out.shape[0]: return None
+    T = min(out.shape[1], d9.shape[1])
+    return torch.cat([out[:, :T] + d9[:, :T].to(out.device, out.dtype), out[:, T:]], 1)
+
+
+def _sb(x9):
+    b9 = x9['s']
+    return (bytes(int(v) & 255 for v in b9.tolist()) if hasattr(b9, 'tolist') and not isinstance(b9, (bytes, bytearray))
+            else (b9.encode('latin-1', 'replace') if isinstance(b9, str) else bytes(b9)))[:240]
+
+
+def _wpos(b, Le, mode, win):
+    """write positions t (the state at byte t has read b[:t+1]); 'wordend': the next byte is a separator and this one is not"""
+    if mode == 'all': return list(range(win - 1, Le))
+    return [t for t in range(win - 1, Le) if t + 1 < len(b) and b[t + 1] in _SEP and b[t] not in _SEP]
+
+
+def _passes(model, txts, cap, fn, bs=64):
+    """run the trunk over texts in batches; fn(j, text, states (Le, d) float on the model's device, surprise (Le,)) per text"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    for j0 in range(0, len(txts), bs):
+        bb = txts[j0:j0 + bs]; X, M = _ws_batch(model, bb)
+        with torch.no_grad(): lg = _ws_run(model, X, 0)
+        h = cap['h'].float(); sp = -torch.log_softmax(lg.float(), -1).gather(-1, X[:, 1:lg.shape[1] + 1, None]).squeeze(-1)
+        for j, b in enumerate(bb):
+            Le = min(len(b) - 1, h.shape[1]); fn(j0 + j, b, h[j, :Le], sp[j, :Le])
+
+
+def _mean_states(model, txts, cap, bs=512):
+    out = [None] * len(txts)
+    def fn(i, b, h, sp): out[i] = h.mean(0).cpu() if h.shape[0] else torch.zeros(h.shape[1])
+    _passes(model, txts, cap, fn, bs); return torch.stack(out)
+
+
+def _whiten(ref, vf=1.0, eps=1e-2):
+    """whitening fitted on ref: the top min(width, rows // 4) principal directions (and only those carrying vf of the variance)"""
+    mu = ref.mean(0); C = torch.cov((ref - mu).t()); ev, U = torch.linalg.eigh(C)
+    k = int(min(ref.shape[1], max(16, ref.shape[0] // 4)))
+    if vf < 1.0:
+        cv = ev.flip(0).clamp(min=0).cumsum(0) / ev.clamp(min=0).sum().clamp(min=1e-12); k = int(min(k, max(16, int((cv < vf).sum()) + 1)))
+    ev, U = ev[-k:], U[:, -k:]; Wm = U * (ev.clamp(min=0) + eps * ev.mean()) ** -0.5
+    return (lambda Z: F.normalize((Z - mu) @ Wm, dim=-1)), Wm.shape[1]
+
+
+def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
+    """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
+    t0 = time.time(); dev = next(model.parameters()).device; hks = []
+    try:
+        from platypus.inference.closed_form import _ws_batch, _ws_run
+        n9 = int(getattr(cfg, 'inf_epi_n', 12000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))
+        cmax = int(getattr(cfg, 'inf_epi_cmax', 64)); tau = float(getattr(cfg, 'inf_epi_tau', 0.02)); famt = float(getattr(cfg, 'inf_epi_fam', 0.95))
+        vf = float(getattr(cfg, 'inf_epi_vf', 1.0))
+        it9 = [x9 for x9 in S_.get('it', []) if x9.get('k') != 'inf' and not int(x9.get('dep', 0) or 0) and not x9.get('gone')][-n9:]
+        txts = [b for b in (_sb(x9) for x9 in it9) if len(b) > win + 2]
+        if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
+        cap = {}; hks.append(model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach())))
+        Kr, Vr, Wb = [], [], []                                                # raw keys, values, window bytes per episode
+        def ep(i, b, h, sp):
+            Le = h.shape[0]
+            if Le <= win: return
+            cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)]); ts = _wpos(b, Le, mode, win)
+            if not ts: return
+            tt = torch.tensor(ts, device=h.device); hi = (tt + 33).clamp(max=Le)
+            Kr.append(((cs[tt + 1] - cs[tt + 1 - win]) / win).half().cpu())
+            v = (cs[hi] - cs[tt + 1]) / (hi - tt - 1).clamp(min=1)[:, None].float(); v = torch.where((hi - tt - 1)[:, None] > 0, v, h[tt])
+            Vr.append(v.half().cpu()); Wb.extend(bytes(b[t + 1 - win:t + 1]) for t in ts)
+        _passes(model, txts, cap, ep)
+        if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
+        Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
+        uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb]); del wix
+        Cr = _mean_states(model, uw, cap)                                      # SECOND KEY: each distinct window re-read alone
+        cnt = torch.bincount(Wi, minlength=len(uw))
+        fK, dk = _whiten(Kr, vf); fV, dv = _whiten(Vr, vf); fC, dc = _whiten(Cr, vf)
+        K0 = fK(Kr); Vz = fV(Vr); Cz = fC(Cr); del Kr, Vr
+        # KEY MAP: InfoNCE over windows that recur 2..cmax times in different sentences (byte identity as a training signal only)
+        order = torch.argsort(Wi); starts = torch.cat([torch.zeros(1, dtype=torch.long), cnt.cumsum(0)])
+        okw = torch.nonzero((cnt >= 2) & (cnt <= cmax)).squeeze(1)
+        Wk = torch.nn.Linear(dk, dk); torch.nn.init.eye_(Wk.weight); torch.nn.init.zeros_(Wk.bias); nce = float('nan')
+        if len(okw) >= 32:
+            g = torch.Generator().manual_seed(int(cfg.seed) + 9191 + vis); opt = torch.optim.Adam(Wk.parameters(), lr=1e-3)
+            for st in range(int(getattr(cfg, 'inf_epi_steps', 600))):
+                w_ = okw[torch.randperm(len(okw), generator=g)[:256]]; s_ = starts[w_]; c_ = cnt[w_]
+                ra = (torch.rand(len(w_), generator=g) * c_).long(); rb = (ra + 1 + (torch.rand(len(w_), generator=g) * (c_ - 1)).long()) % c_
+                a_ = order[s_ + ra]; b_ = order[s_ + rb]
+                za = F.normalize(Wk(K0[a_]), dim=-1); zb = F.normalize(Wk(K0[b_]), dim=-1); lab = torch.arange(len(w_))
+                S9 = za @ zb.t() / 0.05; loss = 0.5 * (F.cross_entropy(S9, lab) + F.cross_entropy(S9.t(), lab))
+                opt.zero_grad(); loss.backward(); opt.step(); nce = float(loss)
+        with torch.no_grad(): KK = F.normalize(Wk(K0), dim=-1)
+        # QUESTIONS: taught facts fit the adapter; held-back facts (only read) test it; never-read subjects and look-alikes should abstain
+        def qa(e): return (f"{e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')
+        tr = [qa(e) for e in fs][:600]; te = [qa(e) for e in hf][:300]
+        rels = sorted({e['r'] for e in fs}) or ['is connected to']; rsN = np.random.RandomState(int(cfg.seed) + 9292 + vis)
+        nrq = [(f"{n} {rels[rsN.randint(len(rels))]} ").encode('latin-1', 'replace') for n in list(NRn)[:150]]
+        def lookalike(n):
+            pos = [i for i in range(1, len(n) - 1) if n[i].isalpha()]
+            if not pos: return None
+            i = pos[rsN.randint(len(pos))]; c = n[i]; al = 'aeiou' if c.lower() in 'aeiou' else 'bcdfghklmnprstvz'
+            return n[:i] + al[(al.find(c.lower()) + 1) % len(al)] + n[i + 1:]
+        kn = {str(e['A']) for e in fs + hf} | {str(e['ans']) for e in fs + hf}; la = []
+        for e in fs[:300]:
+            v = lookalike(str(e['A']))
+            if v and v not in kn: la.append((f"{v} {e['r']} ").encode('latin-1', 'replace'))
+        cntf = cnt.float()
+        def query(qs):
+            """per text: (read value or None, query position, support) - the familiar window with the smallest support"""
+            cand = []
+            def fn(i, b, h, sp):
+                Le = h.shape[0]
+                if Le < win: return
+                cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)])
+                for t in _wpos(b + b'.', Le, mode, win): cand.append((i, t, ((cs[t + 1] - cs[t + 1 - win]) / win).cpu(), bytes(b[t + 1 - win:t + 1])))
+            _passes(model, qs, cap, fn)
+            out = [(None, -1, -1)] * len(qs)
+            if not cand: return out
+            Cq = fC(_mean_states(model, [c[3] for c in cand], cap))
+            sup = torch.cat([((Cq[i:i + 512] @ Cz.t()) >= famt).float() @ cntf for i in range(0, len(Cq), 512)])
+            Kq = F.normalize(Wk(fK(torch.stack([c[2] for c in cand]))), dim=-1); best = {}
+            for j, (qi, t, _, _) in enumerate(cand):
+                s9 = float(sup[j])
+                if 1 <= s9 <= cmax and (qi not in best or s9 < best[qi][1]): best[qi] = (j, s9)
+            for qi, (j, s9) in best.items():
+                w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1); out[qi] = ((w9 @ Vz)[0], cand[j][1], s9)
+            return out
+        with torch.no_grad(): Rtr = query([q for q, a in tr]); Rte = query([q for q, a in te]); Rnr = query(nrq); Rla = query(la)
+        smp = txts[-100:]
+        with torch.no_grad(): Rs = query([s[:-1] for s in smp])
+        for h_ in hks: h_.remove()
+        hks = []
+        # ADAPTER: value -> the edited layer's output, fitted on taught facts with the trunk frozen (gradients to the adapter only)
+        Lc = model.blocks[int(getattr(cfg, 'inf_cf_layer', -1))].mlp_out; dmod = int(getattr(cfg, 'd_model', 64))
+        Wo = torch.nn.Linear(dv, dmod).to(dev); torch.nn.init.zeros_(Wo.weight); torch.nn.init.zeros_(Wo.bias)
+        hks.append(Lc.register_forward_hook(_epi_hook))
+        def delta(R, ln):
+            D = torch.zeros(len(R), ln, dmod, device=dev)
+            for i, r in enumerate(R):
+                if r[0] is not None and r[1] + 1 < ln: D[i, r[1] + 1:] = Wo(r[0].to(dev))
+            return D
+        trr = [(qa_, r) for qa_, r in zip(tr, Rtr) if r[0] is not None]; opt = torch.optim.Adam(Wo.parameters(), lr=float(getattr(cfg, 'inf_epi_lr', 3e-3)))
+        g2 = torch.Generator().manual_seed(int(cfg.seed) + 9393 + vis); fl = float('nan')
+        for st in range(int(getattr(cfg, 'inf_epi_fit', 300)) if len(trr) >= 8 else 0):
+            bi = torch.randint(0, len(trr), (min(32, len(trr)),), generator=g2).tolist(); rows = [trr[i][0] for i in bi]; R = [trr[i][1] for i in bi]
+            X, M = _ws_batch(model, [q + a for q, a in rows]); _EPI['delta'] = delta(R, X.shape[1] - 1)
+            lg = _ws_run(model, X, 0, grad_=True).float(); tg = X[:, 1:lg.shape[1] + 1]; m9 = torch.zeros(tg.shape, device=dev)
+            for i, (q, a) in enumerate(rows): m9[i, len(q) - 1:len(q) - 1 + len(a)] = 1.0
+            ll = F.cross_entropy(lg.reshape(-1, lg.shape[-1]), tg.reshape(-1), reduction='none').reshape(tg.shape)
+            loss = (ll * m9).sum() / m9.sum().clamp(min=1); gr = torch.autograd.grad(loss, list(Wo.parameters()))
+            for p_, g_ in zip(Wo.parameters(), gr): p_.grad = g_
+            opt.step(); opt.zero_grad(); fl = float(loss)
+        _EPI['delta'] = None
+        def greedy(rows, R, on):
+            """open recall: greedy bytes after the question; right if the decoded name equals the answer (no name list)"""
+            ok = []
+            for j0 in range(0, len(rows), 32):
+                rr = rows[j0:j0 + 32]; RR = R[j0:j0 + 32]; cur = [q for q, a in rr]; done = [False] * len(rr)
+                for k in range(max(len(a) for q, a in rr) + 2):
+                    X, M = _ws_batch(model, [c + b' ' for c in cur])
+                    with torch.no_grad():
+                        _EPI['delta'] = delta(RR, X.shape[1] - 1) if on else None; lg = _ws_run(model, X, 0)
+                    for i, c in enumerate(cur):
+                        if done[i]: continue
+                        nb = int(lg[i, len(c) - 1].argmax()); cur[i] = c + bytes([nb])
+                        if nb == 46 or len(cur[i]) - len(rr[i][0]) > len(rr[i][1]) + 2: done[i] = True
+                    if all(done): break
+                _EPI['delta'] = None
+                ok += [c[len(q):].split(b'.')[0].strip() == a[:-1].strip() for c, (q, a) in zip(cur, rr)]
+            return ok
+        f2 = lambda v: f"{np.mean(v):.2f}" if len(v) else "n/a"
+        ans_te = [r[0] is not None for r in Rte]; ans_tr = [r[0] is not None for r in Rtr]
+        te_off = greedy(te, Rte, False); te_on = greedy(te, Rte, True)
+        te_on_r = [o for o, r in zip(te_on, Rte) if r[0] is not None]; te_off_r = [o for o, r in zip(te_off, Rte) if r[0] is not None]
+        trs = list(range(min(200, len(tr)))); tr_off = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], False); tr_on = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], True)
+        ms = {0: [0.0, 0.0], 1: [0.0, 0.0]}                                    # MISFIRES: stored sentences with the memory read at their rarest window
+        for j0 in range(0, len(smp), 32):
+            ss = smp[j0:j0 + 32]; X, M = _ws_batch(model, ss); tg = X[:, 1:]; mk = (M[:, 1:] > 0).float()
+            for on in (0, 1):
+                with torch.no_grad():
+                    _EPI['delta'] = delta(Rs[j0:j0 + 32], X.shape[1] - 1) if on else None; l9 = _ws_run(model, X, 0).float()
+                ce = F.cross_entropy(l9.reshape(-1, l9.shape[-1]), tg[:, :l9.shape[1]].reshape(-1), reduction='none').reshape(tg[:, :l9.shape[1]].shape)
+                ms[on][0] += float((ce * mk[:, :l9.shape[1]]).sum()); ms[on][1] += float(mk[:, :l9.shape[1]].sum())
+        _EPI['delta'] = None
+        b0, b1 = (ms[o][0] / max(1.0, ms[o][1]) / np.log(2) for o in (0, 1))
+        nr_open = np.mean([r[0] is not None for r in Rnr]) if Rnr else float('nan'); la_open = np.mean([r[0] is not None for r in Rla]) if Rla else float('nan')
+        fire_s = np.mean([r[0] is not None for r in Rs]) if Rs else float('nan')
+        print(f"  [EPISODIC MEMORY | visit {vis + 1}] {len(Wi)} episodes ({mode}, {win}-byte windows) from {len(txts)} stored sentences, {len(uw)} distinct windows; "
+              f"key map InfoNCE {nce:.2f} on {len(okw)} recurring windows; adapter fitted on {len(trr)} taught facts (loss {fl:.2f}) || "
+              f"HELD-BACK facts (only read; n {len(te)}): memory reads {f2(ans_te)}; open recall from the trunk {f2(te_off)} -> with the memory {f2(te_on)} "
+              f"(where it reads: {f2(te_off_r)} -> {f2(te_on_r)}) | TAUGHT (n {len(trs)}): reads {f2(ans_tr)}; {f2(tr_off)} -> {f2(tr_on)} || "
+              f"ABSTAIN: never-read subjects read {nr_open:.2f} (n {len(Rnr)}), look-alike spellings read {la_open:.2f} (n {len(Rla)}) || "
+              f"MISFIRES on stored sentences: memory read in {fire_s:.2f}, BPC {b0:.3f} -> {b1:.3f} [{time.time() - t0:.0f}s]", flush=True)
+    except Exception as e:
+        _fail("inference.epimem"); import traceback, os; (traceback.print_exc() if os.environ.get("EPI_TB") else None); print(f"  [EPISODIC MEMORY] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    finally:
+        _EPI['delta'] = None
+        for h_ in hks:
+            try: h_.remove()
+            except Exception: pass

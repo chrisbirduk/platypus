@@ -2381,6 +2381,9 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
         except Exception as e7: tw += f" || GENERIC MEMORY SWEEP failed ({type(e7).__name__}: {e7})"[:160]
     print(f"  [GENERALISATION DIAGNOSTIC | visit {vis + 1}] reading codes from up to {K} read sentences per name ({int(has.sum())} of {N} names found in {len(sids)} stored sentences; "
           f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out) + tw, flush=True)
+    if int(getattr(cfg, 'inf_epi', 0)):                                        # kra159 EPISODIC MEMORY IN THE FORWARD PASS (no name list)
+        from platypus.inference.epimem import epi_readout
+        epi_readout(model, cfg, S_, fs, hf, sorted(ix, key=ix.get)[N:], vis)
 
 
 def _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=None):

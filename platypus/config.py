@@ -588,6 +588,19 @@ class Config:
     inf_rollout_gkey_vf=1.0        #     kra160: whitening keeps the principal directions carrying this share of the variance (1.0 = all, as tested locally)
     inf_rollout_gkey_vfsweep=''    #     kra160: extra shares to report (answers and familiarity per setting), e.g. '0.99,0.95'
     inf_rollout_gkey_dump_all=0    #     with inf_rollout_gkey_dump: also save every position's state, byte and surprise for this many read sentences (offline write tests)
+    inf_epi=0                      #   20 Dec kra159 EPISODIC MEMORY IN THE FORWARD PASS (readout, with inf_rollout_ctx): episodes at write positions of stored
+                                   #     sentences (key = window state + learned key map, value = what follows, second key = the window re-read alone);
+                                   #     a question reads through its rarest familiar window; an adapter adds the read to the trunk; open recall, no name list
+    inf_epi_n=12000                #     most recent stored sentences written
+    inf_epi_win=6                  #     window bytes for keys
+    inf_epi_write='wordend'        #     write positions: 'wordend' (before a space or punctuation byte) or 'all'
+    inf_epi_cmax=64                #     a window seen more often than this is common (not a query; not a key-map positive)
+    inf_epi_tau=0.02               #     attention temperature
+    inf_epi_fam=0.95               #     familiarity: cosine of re-read windows
+    inf_epi_vf=1.0                 #     whitening: share of variance kept
+    inf_epi_steps=600              #     key-map InfoNCE steps
+    inf_epi_fit=300                #     adapter steps on taught facts
+    inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
     inf_rollout_gkey_famm=0.4      #     familiarity margin (offline: never-read open 0.10, AUC 0.97 vs 0.30, 0.91 with the content keys)
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
