@@ -2225,8 +2225,9 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
             def fwd(x, r):
                 z = Wp(x); z1, z2 = z[:, 0::2], z[:, 1::2]; c, s = torch.cos(th[r]), torch.sin(th[r])
                 return torch.stack([z1 * c - z2 * s, z1 * s + z2 * c], -1).flatten(1)
-        opt = torch.optim.Adam(ps, lr=1e-3); ema = None; st = 0
-        for st in range(n_max):
+        rx3 = float(getattr(cfg, 'inf_rollout_ctx_rotx', 1.0)) if kind == 'ROT' else 1.0   # kra157b: the rotation gets more steps and a higher rate (it hit the cap)
+        opt = torch.optim.Adam(ps, lr=1e-3 * (3.0 if rx3 > 1 else 1.0)); ema = None; st = 0
+        for st in range(int(n_max * rx3)):
             b = torch.randint(0, len(fs), (min(256, len(fs)),), generator=g).to(dev)
             lg = F.normalize(fwd(C[Xi[b]], Ri[b]), dim=-1) @ EN.t() / 0.05 + Mk[Ri[b]]
             loss = F.cross_entropy(lg, Yi[b]); opt.zero_grad(); loss.backward(); opt.step()
@@ -2238,22 +2239,55 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                 a = torch.tensor([ix[e['A']] for e in rows], device=dev); r = torch.tensor([rx[e['r']] for e in rows], device=dev)
                 lg = F.normalize(fwd(CC[a], r), dim=-1) @ EN.t() + Mk[r]
                 return (lg.argmax(-1).cpu() == torch.tensor([ix[e['ans']] for e in rows])).tolist()
-        return acc, st + 1, ema
+        def pred(a, r, CC):                                                    # kra157b: argmax among each relation's recorded answers
+            with torch.no_grad(): return (F.normalize(fwd(CC[a], r), dim=-1) @ EN.t() + Mk[r]).argmax(-1)
+        return acc, st + 1, ema, pred
     perm = torch.from_numpy(np.random.RandomState(int(cfg.seed) + 7474 + vis).permutation(N)).to(dev)
     def f2(v): return f"{np.mean(v):.2f}" if len(v) else "n/a"
-    out = []
+    out = []; PR2 = {}
     for nm, C in codes.items():
         for kind in ('MLP', 'ROT'):
             try:
-                acc, ns, em = train(C, kind); ta = acc(fs[:400], C); hb = acc(hv, C)
+                acc, ns, em, pred = train(C, kind); ta = acc(fs[:400], C); hb = acc(hv, C)
+                if nm in ('NAME', 'AFTER'): PR2[(nm, kind)] = (pred, C)
                 sh = acc(hv, C[perm]) if nm != 'NAME' else []
                 hin = [x for x, q in zip(hb, src_in) if q]; hout = [x for x, q in zip(hb, src_in) if not q]
                 out.append(f"{nm} {kind}: taught {f2(ta)} | HELD BACK {f2(hb)}" + (f" (shuffled reading {f2(sh)}; own sentence sampled {f2(hin)} n {len(hin)} / not {f2(hout)} n {len(hout)})" if nm != 'NAME' else "") + f" [{ns} steps, loss {em:.2f}]")
             except Exception as e9:
                 out.append(f"{nm} {kind}: failed ({type(e9).__name__}: {e9})"[:120])
     ch_ = np.mean([1.0 / max(1, len(objs.get(e['r'], [1]))) for e in hv]) if hv else float('nan')
+    tw = ''
+    if int(getattr(cfg, 'inf_rollout_ctx_2hop', 0)) and PR2:                    # kra157b TWO HOPS OVER READING CODES: A's code -> B (snapped), B's code -> C; chains
+        try:                                                                   #   never taught as chains, split by whether each premise was TAUGHT (T) or only READ (H)
+            hall = [e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['A']] < N and ix[e['ans']] < N]
+            rows = [(e, 'T') for e in fs if ix[e['ans']] < N] + [(e, 'H') for e in hall]; byA = {}
+            for e, t in rows: byA.setdefault(e['A'], []).append((e, t))
+            direct = {(e['A'], e['ans']) for e, t in rows}
+            ch2 = {}
+            for e1, t1 in rows:
+                for e2, t2 in byA.get(e1['ans'], []):
+                    if e2['ans'] != e1['A'] and (e1['A'], e2['ans']) not in direct: ch2.setdefault(t1 + t2, []).append((e1, e2))
+            rs2 = np.random.RandomState(int(cfg.seed) + 7575 + vis)
+            ch2 = {k: [v[j] for j in sorted(rs2.choice(len(v), min(300, len(v)), replace=False))] for k, v in ch2.items()}
+            def two(pred, CC, cs):
+                a = torch.tensor([ix[x['A']] for x, y in cs], device=dev); r1 = torch.tensor([rx[x['r']] for x, y in cs], device=dev); r2 = torch.tensor([rx[y['r']] for x, y in cs], device=dev)
+                b = pred(a, r1, CC); c = pred(b, r2, CC); cb = pred(torch.tensor([ix[x['ans']] for x, y in cs], device=dev), r2, CC)
+                tb = torch.tensor([ix[x['ans']] for x, y in cs], device=dev); tc = torch.tensor([ix[y['ans']] for x, y in cs], device=dev)
+                return float((b == tb).float().mean()), float((c == tc).float().mean()), float((cb == tc).float().mean())
+            parts = []
+            for (nm, kind), (pred, CC) in PR2.items():
+                q = []
+                for k in ('TT', 'TH', 'HT', 'HH'):
+                    cs = ch2.get(k, [])
+                    if not cs: continue
+                    h1, h2, hb2 = two(pred, CC, cs)
+                    q.append(f"{k} {h2:.2f} (hop 1 {h1:.2f}, hop 2 from the true bridge {hb2:.2f}, n {len(cs)})")
+                if nm == 'AFTER' and ch2.get('HH'): q.append(f"HH shuffled reading {two(pred, CC[perm], ch2['HH'])[1]:.2f}")
+                parts.append(f"{nm} {kind}: " + ', '.join(q))
+            tw = " || TWO HOPS, chain never taught (T = premise taught, H = premise only READ; C among the relation's answers): " + " | ".join(parts)
+        except Exception as e8: tw = f" || TWO HOPS failed ({type(e8).__name__}: {e8})"[:160]
     print(f"  [GENERALISATION DIAGNOSTIC | visit {vis + 1}] reading codes from up to {K} read sentences per name ({int(has.sum())} of {N} names found in {len(sids)} stored sentences; "
-          f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out), flush=True)
+          f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out) + tw, flush=True)
 
 
 def _name_codes(model, names):

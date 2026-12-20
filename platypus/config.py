@@ -571,6 +571,8 @@ class Config:
     inf_rollout_ctx=0               #   19 Dec kra157 GENERALISATION DIAGNOSTIC (readout only, with inf_rollout): >0 = up to this many read sentences per name build
                                     #     READING CODES (trunk states at the name, and after it) beside the name code; one-hop taught / held back for an MLP and a
                                     #     ROTATION operator (shared projection + one angle per pair of dimensions per relation), with a shuffled-context control
+    inf_rollout_ctx_rotx=1.0        #   kra157b: rotation operator step cap x this (and lr x3 when > 1); visit 3-4 runs hit the cap with loss 0.35-0.74
+    inf_rollout_ctx_2hop=0          #   kra157b: TWO HOPS over the reading codes (A -> B snapped -> C), chains split by premises taught / only read
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'
