@@ -269,6 +269,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                         _EPI['delta'] = delta(RR, X.shape[1] - 1) if on else None; lg = _ws_run(model, X, 0)
                     for i, c in enumerate(cur):
                         if done[i]: continue
+                        if len(c) - 1 >= lg.shape[1]: done[i] = True; continue      # kra161 fix: the text reached the trunk's window (seq_len)
                         nb = int(lg[i, len(c) - 1].argmax()); cur[i] = c + bytes([nb])
                         if nb == 46 or len(cur[i]) - len(rr[i][0]) > len(rr[i][1]) + 2: done[i] = True
                     if all(done): break
@@ -287,7 +288,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if r[0] is None: rows2.append((q, a)); continue
                 if not rand and r[var] < 0: rows2.append((q, a)); continue
                 src = txts[int(rr9.randint(len(txts)))] if rand else txts[Si[r[var]]]
-                src = src[-max(8, L0 - len(q) - len(a) - 6):]; rows2.append((src + b' ' + q, a))
+                room = L0 - len(q) - len(a) - 6
+                if room < 8: rows2.append((q, a)); continue                    # kra161 fix: no room for a context sentence in the window
+                src = src[-room:]; rows2.append((src + b' ' + q, a))
             return greedy(rows2, [(None, -1)] * len(rows2), False, ret=ret)
         f2 = lambda v: f"{np.mean(v):.2f}" if len(v) else "n/a"
         ans_te = [r[0] is not None for r in Rte]; ans_tr = [r[0] is not None for r in Rtr]
