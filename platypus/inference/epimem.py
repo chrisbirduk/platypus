@@ -171,7 +171,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             v = lookalike(str(e['A']))
             if v and v not in kn: la.append((f"{v} {e['r']} ").encode('latin-1', 'replace'))
         cntf = cnt.float()
-        cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}; unk_t = float(getattr(cfg, 'inf_epi_unk', 1.0)); UNKS = []
+        cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}; unk_t = float(getattr(cfg, 'inf_epi_unk', 1.0)) if mode != 'names' else 0.0; UNKS = []   # kra161: name spans only -> any unknown name abstains (strict)
         Es_t = torch.tensor(Es); EW = (Es_t / Es_t.median().clamp(min=1e-6)).clamp(0, 3); gq = torch.Generator().manual_seed(int(cfg.seed) + 9696 + vis)
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
@@ -312,8 +312,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             R9 = RS[k]; rd9 = [r[0] is not None for r in R9]; off9 = greedy(v, R9, False); on9 = greedy(v, R9, True); cx9 = greedy_ctx(v, R9)
             v1.append(f"{k} (n {len(v)}): reads {f2(rd9)}, trunk {f2(off9)} -> adapter {f2(on9)}, context {f2(cx9)}")
         # kra159d V3 THREE-WAY (same episodes, same budget): name-string keys / contextual keys / contextual + entity probability
+        def rhit(rows, R, var):                                              # kra161 EVALUATION ONLY: the chosen episode's stored sentence holds the answer
+            return [(r[var] >= 0 and a[:-1].strip() in txts[Si[r[var]]]) for (q, a), r in zip(rows, R) if r[0] is not None]
         v3 = []
         for nmv, var in (('name-string', 6), ('contextual', 4), ('contextual + entity probability', 5)):
+            v3.append(f"{nmv}: RETRIEVAL (its sentence holds the answer) held-back {f2(rhit(te, Rte, var))}, paraphrased {f2(rhit(sets['paraphrased relation'], RS.get('paraphrased relation', []), var)) if sets['paraphrased relation'] else 'n/a'}, name not first {f2(rhit(sets['name not first'], RS.get('name not first', []), var))}")
             c_te = [o for o, r in zip(greedy_ctx(te, Rte, var=var), Rte) if r[0] is not None]
             c_pa = [o for o, r in zip(greedy_ctx(sets['paraphrased relation'], RS.get('paraphrased relation', []), var=var), RS.get('paraphrased relation', [])) if r[0] is not None] if sets['paraphrased relation'] else []
             v3.append(f"{nmv}: held-back {f2(c_te)}, paraphrased {f2(c_pa)}")
@@ -356,7 +359,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         nr_open = np.mean([r[0] is not None for r in Rnr]) if Rnr else float('nan'); la_open = np.mean([r[0] is not None for r in Rla]) if Rla else float('nan')
         fire_s = np.mean([r[0] is not None for r in Rs]) if Rs else float('nan')
         sub_te = onsub(Rte, LA_te); sub_tr = onsub(Rtr, LA_tr)
-        print(f"  [EPISODIC MEMORY | visit {vis + 1}] (kra159d) {len(Wi)} episodes ({mode} spans) from {len(txts)} stored sentences, {len(uw)} distinct spans; query = rarest familiar span, abstain on an unknown span; keep rows {len(kr)} (weight {wkeep:g}); "
+        print(f"  [EPISODIC MEMORY | visit {vis + 1}] (kra161) {len(Wi)} episodes ({mode} spans) from {len(txts)} stored sentences, {len(uw)} distinct spans; query = rarest familiar span, abstain on an unknown span; keep rows {len(kr)} (weight {wkeep:g}); "
               f"chosen span inside the subject (evaluation check) held-back {f2(sub_te)}, taught {f2(sub_tr)}; "
               f"key map InfoNCE {nce:.2f} on {len(okw)} recurring windows; adapter fitted on {len(trr)} taught facts (loss {fl:.2f}) || "
               f"HELD-BACK facts (only read; n {len(te)}): memory reads {f2(ans_te)}; open recall from the trunk {f2(te_off)} -> with the memory {f2(te_on)} "
