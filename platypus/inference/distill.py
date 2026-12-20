@@ -2190,11 +2190,20 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
         for (i9, s0, s1) in v: need.setdefault(i9, []).append((a, s0, s1))
     AT = torch.zeros(N, d, device=dev); AF = torch.zeros(N, d, device=dev); nA = torch.zeros(N, device=dev)
     gk = int(getattr(cfg, 'inf_rollout_gkey', 0)); ML = []
+    nall = int(getattr(cfg, 'inf_rollout_gkey_dump_all', 0)) if str(getattr(cfg, 'inf_rollout_gkey_dump', '') or '') else 0; ALL = []; occS = {}
+    if nall:                                                                   # every name occurrence per sentence (evaluation only)
+        for a9, v9 in occ.items():
+            for (i9, s0, s1) in v9: occS.setdefault(i9, []).append((a9, s0, s1))
     try:
         for j0 in range(0, len(sids), 64):
             ch = sids[j0:j0 + 64]; bb = [sb(i9) for i9 in ch]; X, M = _ws_batch(model, bb)
-            with torch.no_grad(): _ws_run(model, X, 0)
+            with torch.no_grad(): lg9 = _ws_run(model, X, 0)
             h = cap['h'].float(); Lh = h.shape[1]
+            if nall and len(ALL) < nall:                                       # kra158e: every position of the first sentences (no name list) for offline write tests
+                sp9 = -torch.log_softmax(lg9.float(), -1).gather(-1, X[:, 1:lg9.shape[1] + 1, None]).squeeze(-1)
+                for j, i9 in enumerate(ch):
+                    if len(ALL) >= nall: break
+                    Le = min(len(bb[j]) - 1, Lh); ALL.append((i9, bytes(bb[j][:Le + 1]), h[j, :Le].half().cpu(), sp9[j, :Le].half().cpu(), occS.get(i9, [])))
             for j, i9 in enumerate(ch):
                 Le = min(len(bb[j]) - 1, Lh)
                 for (a, s0, s1) in need.get(i9, []):
@@ -2239,7 +2248,7 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
             torch.save(dict(L=torch.tensor([t[2] for t in ML9]), A=torch.stack([t[3] for t in ML9]).cpu(), V=torch.stack([t[4] for t in ML9]).cpu(), E=E.cpu(), N=N,
                             has=has.cpu(), AF=AF.cpu(), AT=AT.cpu(), Mk=Mk_.cpu(), Xi=Xi.cpu(), Ri=Ri.cpu(), Yi=Yi.cpu(), nrel=len(rels),
                             hv=torch.tensor([[ix[e['A']], rx[e['r']], ix[e['ans']]] for e in hv]) if hv else torch.zeros(0, 3, dtype=torch.long), d=d, vis=vis,
-                            QS=QS.cpu() if QS is not None else None),
+                            QS=QS.cpu() if QS is not None else None, ALL=ALL),
                        f"{dp}_v{vis + 1}.pt")
             print(f"  [GENERALISATION DIAGNOSTIC] inputs saved to {dp}_v{vis + 1}.pt", flush=True)
         except Exception as e5: print(f"  [GENERALISATION DIAGNOSTIC] save failed ({type(e5).__name__}: {e5})", flush=True)

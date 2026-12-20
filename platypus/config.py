@@ -585,6 +585,7 @@ class Config:
     inf_rollout_gkey_attn=1        #   kra158e: EPISODIC read: keep every mention (learned key, whitened value) and read by attention over the keys (offline: right
                                    #     name first 0.91, read-only one-hop 0.56 vs 0.39 name-string average, TH 0.49 vs 0.09); 0 = the compressed matrix
     inf_rollout_gkey_tau=0.02      #     attention temperature
+    inf_rollout_gkey_dump_all=0    #     with inf_rollout_gkey_dump: also save every position's state, byte and surprise for this many read sentences (offline write tests)
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
     inf_rollout_gkey_famm=0.4      #     familiarity margin (offline: never-read open 0.10, AUC 0.97 vs 0.30, 0.91 with the content keys)
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
