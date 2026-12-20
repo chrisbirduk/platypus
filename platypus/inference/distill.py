@@ -2299,6 +2299,13 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                 return (lg.argmax(-1).cpu() == torch.tensor([ix[e['ans']] for e in rows])).tolist()
         def pred(a, r, CC):                                                    # kra157b: argmax among each relation's recorded answers
             with torch.no_grad(): return (F.normalize(fwd(CC[a], r), dim=-1) @ EN.t() + Mk[r]).argmax(-1)
+        if kind != 'MLP':                                                      # kra159d V4 COMPOSED ROTATION: two hops as ONE rotation by the summed
+            def comp(a, r1, r2, CC):                                           #   angles, no intermediate snap to a name (only a rotation composes)
+                with torch.no_grad():
+                    z = Wp(CC[a]); z1, z2 = z[:, 0::2], z[:, 1::2]; ang = th[r1] + th[r2]; c, s_ = torch.cos(ang), torch.sin(ang)
+                    z = torch.stack([z1 * c - z2 * s_, z1 * s_ + z2 * c], -1).flatten(1)
+                    return (F.normalize(z, dim=-1) @ EN.t() + Mk[r2]).argmax(-1)
+            pred.comp = comp
         return acc, st + 1, ema, pred
     perm = torch.from_numpy(np.random.RandomState(int(cfg.seed) + 7474 + vis).permutation(N)).to(dev)
     def f2(v): return f"{np.mean(v):.2f}" if len(v) else "n/a"
@@ -2344,7 +2351,11 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                     cs = ch2.get(k, [])
                     if not cs: continue
                     h1, h2, hb2 = two(pred, CC, cs)
-                    q.append(f"{k} {h2:.2f} (hop 1 {h1:.2f}, hop 2 from the true bridge {hb2:.2f}, n {len(cs)})")
+                    cmp9 = ''
+                    if hasattr(pred, 'comp'):
+                        a9 = torch.tensor([ix[x['A']] for x, y in cs], device=dev); r19 = torch.tensor([rx[x['r']] for x, y in cs], device=dev); r29 = torch.tensor([rx[y['r']] for x, y in cs], device=dev)
+                        cmp9 = f", composed rotation {float((pred.comp(a9, r19, r29, CC) == torch.tensor([ix[y['ans']] for x, y in cs], device=dev)).float().mean()):.2f}"
+                    q.append(f"{k} {h2:.2f} (hop 1 {h1:.2f}, hop 2 from the true bridge {hb2:.2f}{cmp9}, n {len(cs)})")
                 if nm in ('AFTER', 'FAST', 'FAST OPEN', 'FASTQ') and ch2.get('HH'): q.append(f"HH shuffled reading {two(pred, CC[perm], ch2['HH'])[1]:.2f}")
                 parts.append(f"{nm} {kind}: " + ', '.join(q))
             tw = " || TWO HOPS, chain never taught (T = premise taught, H = premise only READ; C among the relation's answers): " + " | ".join(parts)

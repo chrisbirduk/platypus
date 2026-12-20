@@ -123,7 +123,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         txts = [b for b in (_sb(x9) for x9 in it9) if len(b) > win + 2]
         if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
         cap = {}; hks.append(model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach())))
-        Kr, Vr, Wb, Si = [], [], [], []                                        # raw keys, values, span bytes, sentence index per episode
+        Kr, Vr, Wb, Si, Es = [], [], [], [], []                                # raw keys, values, span bytes, sentence index, span surprise per episode
         def ep(i, b, h, sp):                                                   # kra159b: one episode per word / unit SPAN (key = its mean state)
             Le = h.shape[0]
             if Le <= 3: return
@@ -133,10 +133,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Kr.append(((cs[tt + 1] - cs[xx]) / (tt + 1 - xx)[:, None].float()).half().cpu())
             v = (cs[hi] - cs[tt + 1]) / (hi - tt - 1).clamp(min=1)[:, None].float(); v = torch.where((hi - tt - 1)[:, None] > 0, v, h[tt])
             Vr.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx); Si.extend([i] * len(sx))
+            Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
         Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
-        uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb]); del wix
+        uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb])
         Cr = _mean_states(model, uw, cap)                                      # SECOND KEY: each distinct window re-read alone
         cnt = torch.bincount(Wi, minlength=len(uw))
         fK, dk = _whiten(Kr, vf); fV, dv = _whiten(Vr, vf); fC, dc = _whiten(Cr, vf)
@@ -170,7 +171,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             v = lookalike(str(e['A']))
             if v and v not in kn: la.append((f"{v} {e['r']} ").encode('latin-1', 'replace'))
         cntf = cnt.float()
-        cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}
+        cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}; unk_t = float(getattr(cfg, 'inf_epi_unk', 1.0)); UNKS = []
+        Es_t = torch.tensor(Es); EW = (Es_t / Es_t.median().clamp(min=1e-6)).clamp(0, 3); gq = torch.Generator().manual_seed(int(cfg.seed) + 9696 + vis)
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
             its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
@@ -185,20 +187,32 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     a9 = max(1, x); su = float(sp[a9 - 1:t].mean()) if t >= a9 else 0.0
                     cand.append((i, t, ((cs[t + 1] - cs[x]) / (t + 1 - x)).cpu(), bytes(b[x:t + 1]), su))
             _passes(model, qs, cap, fn)
-            out = [(None, -1, float('nan'), b'', -1)] * len(qs)
+            out = [(None, -1, float('nan'), b'', -1, -1, -1)] * len(qs)
             if not cand: return out
             Cq = fC(_mean_states(model, [c[3] for c in cand], cap))
             sup = torch.cat([((Cq[i:i + 512] @ Cz.t()) >= famt).float() @ cntf for i in range(0, len(Cq), 512)])
             Kq = F.normalize(Wk(fK(torch.stack([c[2] for c in cand]))), dim=-1); best = {}; unk = set()
             for j, (qi, t, _, wb, su) in enumerate(cand):                     # kra159c: a span the memory does not know (no re-read match) means
                 s9 = float(sup[j])                                             #   an unknown name in the question: the memory ABSTAINS; else the
-                if s9 < 1: unk.add(qi); continue                               #   RAREST familiar span queries it (ties: the more surprising)
+                if s9 < 1:                                                     #   RAREST familiar span queries it (ties: the more surprising)
+                    UNKS.append(su)                                            # kra159d: only an unknown span that SURPRISES the trunk (a name it
+                    if su >= unk_t: unk.add(qi)                                #   never read) makes it abstain; an unfamiliar ordinary word does not
+                    continue
                 if s9 <= cmq and (qi not in best or (s9, -su) < (best[qi][1], -best[qi][2])): best[qi] = (j, s9, su)
             for qi, (j, s9, su) in best.items():
                 if qi in unk: continue
-                w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1); out[qi] = ((w9 @ Vz)[0], cand[j][1], su, cand[j][3], int(w9.argmax()))
+                w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1)[0]
+                we = w9 * EW; we = we / we.sum().clamp(min=1e-12)              # kra159d V3: CONTEXT + ENTITY PROBABILITY (trunk surprise of the span)
+                ws_ = wix.get(cand[j][3]); ie = torch.nonzero(Wi == ws_).squeeze(1) if ws_ is not None else torch.zeros(0, dtype=torch.long)
+                jst = int(ie[int(torch.randint(0, len(ie), (1,), generator=gq))]) if len(ie) else -1   # V3: NAME-STRING keys (exact span bytes)
+                out[qi] = ((w9 @ Vz), cand[j][1], su, cand[j][3], int(w9.argmax()), int(we.argmax()), jst)
             return out
-        with torch.no_grad(): Rtr = query([q for q, a in tr], calib=True); Rte = query([q for q, a in te]); Rnr = query(nrq); Rla = query(la)
+        US = {}
+        with torch.no_grad():
+            Rtr = query([q for q, a in tr], calib=True); US['taught'] = list(UNKS); UNKS.clear()
+            Rte = query([q for q, a in te]); US['held back'] = list(UNKS); UNKS.clear()
+            Rnr = query(nrq); US['never-read'] = list(UNKS); UNKS.clear()
+            Rla = query(la); US['look-alikes'] = list(UNKS); UNKS.clear()
         LA_tr = [len(str(e['A']).encode('latin-1', 'replace')) for e in fs][:2000]; LA_te = [len(str(e['A']).encode('latin-1', 'replace')) for e in hf][:300]
         def onsub(R, LA):                                                      # EVALUATION ONLY: did the chosen span end inside the subject's name?
             return [r[1] < LA[k] for k, r in enumerate(R) if r[0] is not None]
@@ -244,7 +258,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             for p_, g_ in zip(Wo.parameters(), gr): p_.grad = g_
             opt.step(); opt.zero_grad(); fl = float(loss)
         _EPI['delta'] = None
-        def greedy(rows, R, on):
+        def greedy(rows, R, on, ret=False):
             """open recall: greedy bytes after the question; right if they START with the answer name, then a non-letter (no name list)"""
             ok = []
             for j0 in range(0, len(rows), 32):
@@ -261,23 +275,72 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 _EPI['delta'] = None
                 def hit(o, n):
                     o = o.lstrip(); return o.startswith(n) and (len(o) == len(n) or not chr(o[len(n)]).isalnum())
-                ok += [hit(c[len(q):], a[:-1].strip()) for c, (q, a) in zip(cur, rr)]
+                if ret: ok += [c[len(q):].lstrip().split(b'.')[0].split(b',')[0].strip().decode('latin-1', 'replace') for c, (q, a) in zip(cur, rr)]
+                else: ok += [hit(c[len(q):], a[:-1].strip()) for c, (q, a) in zip(cur, rr)]
             return ok
         L0 = int(getattr(cfg, 'seq_len', 256))
-        def greedy_ctx(rows, R, rand=False):
+        def greedy_ctx(rows, R, rand=False, var=4, ret=False):
             """kra159c CONTEXT DECODING: the stored sentence of the episode the read attends to most, put before the question; the trunk reads
             the answer from it (no adapter, no name list). Control: a random stored sentence"""
             rr9 = np.random.RandomState(int(cfg.seed) + 9595 + vis); rows2 = []
             for (q, a), r in zip(rows, R):
                 if r[0] is None: rows2.append((q, a)); continue
-                src = txts[int(rr9.randint(len(txts)))] if rand else txts[Si[r[4]]]
+                if not rand and r[var] < 0: rows2.append((q, a)); continue
+                src = txts[int(rr9.randint(len(txts)))] if rand else txts[Si[r[var]]]
                 src = src[-max(8, L0 - len(q) - len(a) - 6):]; rows2.append((src + b' ' + q, a))
-            return greedy(rows2, [(None, -1)] * len(rows2), False)
+            return greedy(rows2, [(None, -1)] * len(rows2), False, ret=ret)
         f2 = lambda v: f"{np.mean(v):.2f}" if len(v) else "n/a"
         ans_te = [r[0] is not None for r in Rte]; ans_tr = [r[0] is not None for r in Rtr]
         te_off = greedy(te, Rte, False); te_on = greedy(te, Rte, True)
         te_on_r = [o for o, r in zip(te_on, Rte) if r[0] is not None]; te_off_r = [o for o, r in zip(te_off, Rte) if r[0] is not None]
         te_ctx = greedy_ctx(te, Rte); te_rnd = greedy_ctx(te, Rte, rand=True)
+        # kra159d V1 PARAPHRASED / UNFAMILIAR QUESTIONS (held-back facts): relation paraphrased; name not first
+        from platypus.inference.namemem import _NM_PARA
+        hv9 = hf[:300]
+        sets = {'paraphrased relation': [((f"{e['A']} {_NM_PARA[e['r']]} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')) for e in hv9 if e['r'] in _NM_PARA],
+                'name not first': [((f"According to the notes, {e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')) for e in hv9]}
+        cap9 = {}; hk9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+        try:
+            RS = {}
+            with torch.no_grad():
+                for k, v in sets.items():
+                    if v: RS[k] = query([q for q, a in v]); US[k] = list(UNKS); UNKS.clear()
+        finally: hk9.remove()
+        v1 = []
+        for k, v in sets.items():
+            if not v or k not in RS: continue
+            R9 = RS[k]; rd9 = [r[0] is not None for r in R9]; off9 = greedy(v, R9, False); on9 = greedy(v, R9, True); cx9 = greedy_ctx(v, R9)
+            v1.append(f"{k} (n {len(v)}): reads {f2(rd9)}, trunk {f2(off9)} -> adapter {f2(on9)}, context {f2(cx9)}")
+        # kra159d V3 THREE-WAY (same episodes, same budget): name-string keys / contextual keys / contextual + entity probability
+        v3 = []
+        for nmv, var in (('name-string', 6), ('contextual', 4), ('contextual + entity probability', 5)):
+            c_te = [o for o, r in zip(greedy_ctx(te, Rte, var=var), Rte) if r[0] is not None]
+            c_pa = [o for o, r in zip(greedy_ctx(sets['paraphrased relation'], RS.get('paraphrased relation', []), var=var), RS.get('paraphrased relation', [])) if r[0] is not None] if sets['paraphrased relation'] else []
+            v3.append(f"{nmv}: held-back {f2(c_te)}, paraphrased {f2(c_pa)}")
+        # TWO STEPS through the memory (context decoding twice; the first answer, as decoded, asks the second question)
+        byA9 = {}
+        for e in fs + hf: byA9.setdefault(e['A'], []).append(e)
+        heldA = {(e['A'], e['r']) for e in hf}; ch9 = []
+        for e1 in fs + hf:
+            for e2 in byA9.get(e1['ans'], []):
+                if e2['ans'] != e1['A']: ch9.append(('H' if (e1['A'], e1['r']) in heldA else 'T') + ('H' if (e2['A'], e2['r']) in heldA else 'T') and (e1, e2))
+        ch9 = [c for c in ch9 if c]
+        rs9 = np.random.RandomState(int(cfg.seed) + 9797 + vis); ch9 = [ch9[i] for i in rs9.permutation(len(ch9))[:200]] if ch9 else []
+        two9 = 'n/a'
+        if ch9:
+            q1 = [((f"{a['A']} {a['r']} ").encode('latin-1', 'replace'), (str(a['ans']) + '.').encode('latin-1', 'replace')) for a, b_ in ch9]
+            hk9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+            try:
+                with torch.no_grad(): R1 = query([q for q, a in q1])
+                dec = greedy_ctx(q1, R1, var=4, ret=True)
+                q2 = [((d9 + ' ' + b_['r'] + ' ').encode('latin-1', 'replace'), (str(b_['ans']) + '.').encode('latin-1', 'replace')) for d9, (a, b_) in zip(dec, ch9)]
+                with torch.no_grad(): R2 = query([q for q, a in q2])
+            finally: hk9.remove()
+            ok2 = greedy_ctx(q2, R2, var=4); ok1 = [d9 == str(a['ans']) for d9, (a, b_) in zip(dec, ch9)]
+            kinds = {}
+            for (a, b_), o1, o2 in zip(ch9, ok1, ok2):
+                k9 = ('H' if (a['A'], a['r']) in heldA else 'T') + ('H' if (b_['A'], b_['r']) in heldA else 'T'); kinds.setdefault(k9, []).append((o1, o2))
+            two9 = "; ".join(f"{k9} {f2([x[1] for x in v])} (hop 1 {f2([x[0] for x in v])}, n {len(v)})" for k9, v in sorted(kinds.items()))
         te_ctx_r = [o for o, r in zip(te_ctx, Rte) if r[0] is not None]; te_rnd_r = [o for o, r in zip(te_rnd, Rte) if r[0] is not None]
         trs = list(range(min(200, len(tr)))); tr_off = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], False); tr_on = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], True)
         ms = {0: [0.0, 0.0], 1: [0.0, 0.0]}                                    # MISFIRES: stored sentences with the memory read at their rarest window
@@ -293,13 +356,14 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         nr_open = np.mean([r[0] is not None for r in Rnr]) if Rnr else float('nan'); la_open = np.mean([r[0] is not None for r in Rla]) if Rla else float('nan')
         fire_s = np.mean([r[0] is not None for r in Rs]) if Rs else float('nan')
         sub_te = onsub(Rte, LA_te); sub_tr = onsub(Rtr, LA_tr)
-        print(f"  [EPISODIC MEMORY | visit {vis + 1}] (kra159c) {len(Wi)} episodes ({mode} spans) from {len(txts)} stored sentences, {len(uw)} distinct spans; query = rarest familiar span, abstain on an unknown span; keep rows {len(kr)} (weight {wkeep:g}); "
+        print(f"  [EPISODIC MEMORY | visit {vis + 1}] (kra159d) {len(Wi)} episodes ({mode} spans) from {len(txts)} stored sentences, {len(uw)} distinct spans; query = rarest familiar span, abstain on an unknown span; keep rows {len(kr)} (weight {wkeep:g}); "
               f"chosen span inside the subject (evaluation check) held-back {f2(sub_te)}, taught {f2(sub_tr)}; "
               f"key map InfoNCE {nce:.2f} on {len(okw)} recurring windows; adapter fitted on {len(trr)} taught facts (loss {fl:.2f}) || "
               f"HELD-BACK facts (only read; n {len(te)}): memory reads {f2(ans_te)}; open recall from the trunk {f2(te_off)} -> with the memory {f2(te_on)} "
               f"(where it reads: {f2(te_off_r)} -> {f2(te_on_r)}); CONTEXT DECODING (the read's top stored sentence before the question) {f2(te_ctx)} (where it reads {f2(te_ctx_r)}; random stored sentence {f2(te_rnd_r)}) | TAUGHT (n {len(trs)}): reads {f2(ans_tr)}; {f2(tr_off)} -> {f2(tr_on)} || "
               f"ABSTAIN: never-read subjects read {nr_open:.2f} (n {len(Rnr)}), look-alike spellings read {la_open:.2f} (n {len(Rla)}) || "
-              f"MISFIRES on stored sentences: memory read in {fire_s:.2f}, BPC {b0:.3f} -> {b1:.3f} [{time.time() - t0:.0f}s]", flush=True)
+              f"MISFIRES on stored sentences: memory read in {fire_s:.2f}, BPC {b0:.3f} -> {b1:.3f} || V1 UNFAMILIAR QUESTIONS (held back): " + " | ".join(v1) +
+              " || UNKNOWN SPANS' trunk surprise (nats per byte, median / n; abstain at >= " + f"{unk_t:g}): " + " | ".join(f"{k} {np.median(v):.2f} / {len(v)}" if v else f"{k} - / 0" for k, v in US.items()) + " || V3 THREE-WAY, same episodes (context decoding, where the memory reads): " + " | ".join(v3) + f" || TWO STEPS through the memory (context decoding twice, chains never taught): {two9} [{time.time() - t0:.0f}s]", flush=True)
     except Exception as e:
         _fail("inference.epimem"); import traceback, os; (traceback.print_exc() if os.environ.get("EPI_TB") else None); print(f"  [EPISODIC MEMORY] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     finally:

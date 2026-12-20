@@ -604,6 +604,7 @@ class Config:
     inf_epi_fit=800                #     adapter steps on taught facts
     inf_epi_hid=256                #     kra159b: adapter hidden width (0 = linear)
     inf_epi_keep=1.0               #     kra159c: weight of keep rows (stored sentences: the read must not change the prediction)
+    inf_epi_unk=1.0                #     kra159d: an unknown span makes the memory abstain only if the trunk's surprise at it reaches this (nats per byte)
     inf_epi_cmax_q=512             #     kra159b: a query span may match at most this many stored episodes
     inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
