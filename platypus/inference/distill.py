@@ -2200,10 +2200,12 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
             with torch.no_grad(): lg9 = _ws_run(model, X, 0)
             h = cap['h'].float(); Lh = h.shape[1]
             if nall and len(ALL) < nall:                                       # kra158e: every position of the first sentences (no name list) for offline write tests
-                sp9 = -torch.log_softmax(lg9.float(), -1).gather(-1, X[:, 1:lg9.shape[1] + 1, None]).squeeze(-1)
-                for j, i9 in enumerate(ch):
-                    if len(ALL) >= nall: break
-                    Le = min(len(bb[j]) - 1, Lh); ALL.append((i9, bytes(bb[j][:Le + 1]), h[j, :Le].half().cpu(), sp9[j, :Le].half().cpu(), occS.get(i9, [])))
+                try:
+                    sp9 = -torch.log_softmax(lg9.float(), -1).gather(-1, X[:, 1:lg9.shape[1] + 1, None]).squeeze(-1)
+                    for j, i9 in enumerate(ch):
+                        if len(ALL) >= nall: break
+                        Le = min(len(bb[j]) - 1, Lh); ALL.append((i9, bytes(bb[j][:Le + 1]), h[j, :Le].half().cpu(), sp9[j, :Le].half().cpu(), occS.get(i9, [])))
+                except Exception as e3: print(f"  [GENERALISATION DIAGNOSTIC] all-position dump off ({type(e3).__name__}: {e3})"[:200], flush=True); nall = 0
             for j, i9 in enumerate(ch):
                 Le = min(len(bb[j]) - 1, Lh)
                 for (a, s0, s1) in need.get(i9, []):
