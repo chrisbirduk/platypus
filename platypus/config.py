@@ -593,7 +593,9 @@ class Config:
                                    #     a question reads through its rarest familiar window; an adapter adds the read to the trunk; open recall, no name list
     inf_epi_n=12000                #     most recent stored sentences written
     inf_epi_win=6                  #     window bytes for keys
-    inf_epi_write='wordend'        #     write positions: 'wordend' (before a space or punctuation byte) or 'all'
+    inf_epi_write='wordend'        #     write positions: 'wordend' (before a space or punctuation byte), 'units' (ends of the byte-name reader's
+                                   #     learned MDL units: no space rule), 'learned' (before its learned separators) or 'all'
+    inf_epi_modes=''               #     several write modes reported side by side, e.g. 'wordend,units,learned' (default: inf_epi_write)
     inf_epi_cmax=64                #     a window seen more often than this is common (not a query; not a key-map positive)
     inf_epi_tau=0.02               #     attention temperature
     inf_epi_fam=0.95               #     familiarity: cosine of re-read windows

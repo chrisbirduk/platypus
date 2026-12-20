@@ -2383,7 +2383,8 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
           f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out) + tw, flush=True)
     if int(getattr(cfg, 'inf_epi', 0)):                                        # kra159 EPISODIC MEMORY IN THE FORWARD PASS (no name list)
         from platypus.inference.epimem import epi_readout
-        epi_readout(model, cfg, S_, fs, hf, sorted(ix, key=ix.get)[N:], vis)
+        for md9 in [x.strip() for x in str(getattr(cfg, 'inf_epi_modes', '') or getattr(cfg, 'inf_epi_write', 'wordend')).split(',') if x.strip()]:
+            cfg9 = copy.copy(cfg); setattr(cfg9, 'inf_epi_write', md9); epi_readout(model, cfg9, S_, fs, hf, sorted(ix, key=ix.get)[N:], vis)
 
 
 def _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=None):

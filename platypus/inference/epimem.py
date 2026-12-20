@@ -41,8 +41,20 @@ def _sb(x9):
 
 
 def _wpos(b, Le, mode, win):
-    """write positions t (the state at byte t has read b[:t+1]); 'wordend': the next byte is a separator and this one is not"""
+    """write positions t (the state at byte t has read b[:t+1]). 'wordend': the next byte is a space or punctuation (a fixed set);
+    'units': the end of each unit of the byte-name reader's learned lexicon (MDL, Viterbi cut - no space or punctuation rule);
+    'learned': the next byte is one of the reader's LEARNED separators; 'all': every byte"""
     if mode == 'all': return list(range(win - 1, Le))
+    if mode in ('units', 'learned'):
+        from platypus.inference.bytenames import _BY, _seg_o
+        if _BY.get('C') is None: return []                                    # no lexicon yet (first sleep): nothing written
+        if mode == 'units':
+            try:
+                st, ix, segs = _seg_o(bytes(b)); ends = sorted({ix[y - 1] for x, y, _ in segs if y > x})
+            except Exception: return []
+            return [t for t in ends if win - 1 <= t < Le]
+        SEPl = _BY.get('SEP') or set()
+        return [t for t in range(win - 1, Le) if t + 1 < len(b) and chr(b[t + 1]) in SEPl and chr(b[t]) not in SEPl]
     return [t for t in range(win - 1, Le) if t + 1 < len(b) and b[t + 1] in _SEP and b[t] not in _SEP]
 
 
