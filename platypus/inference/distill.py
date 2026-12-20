@@ -2188,6 +2188,7 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
     for a, v in pick.items():
         for (i9, s0, s1) in v: need.setdefault(i9, []).append((a, s0, s1))
     AT = torch.zeros(N, d, device=dev); AF = torch.zeros(N, d, device=dev); nA = torch.zeros(N, device=dev)
+    gk = int(getattr(cfg, 'inf_rollout_gkey', 0)); ML = []
     try:
         for j0 in range(0, len(sids), 64):
             ch = sids[j0:j0 + 64]; bb = [sb(i9) for i9 in ch]; X, M = _ws_batch(model, bb)
@@ -2197,9 +2198,9 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                 Le = min(len(bb[j]) - 1, Lh)
                 for (a, s0, s1) in need.get(i9, []):
                     if a >= N or s1 > Le: continue
-                    AT[a] += h[j, s0:s1].mean(0)
-                    AF[a] += h[j, s1:Le].mean(0) if Le > s1 else h[j, s1 - 1]
-                    nA[a] += 1
+                    at9 = h[j, s0:s1].mean(0); af9 = h[j, s1:Le].mean(0) if Le > s1 else h[j, s1 - 1]
+                    AT[a] += at9; AF[a] += af9; nA[a] += 1
+                    if gk: ML.append((i9, s0, a, at9, af9))                     # kra158: every mention, in reading order
     finally: h9.remove()
     has = nA > 0
     def nz(C):
@@ -2208,12 +2209,17 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
         return F.normalize(C, dim=-1)
     AT, AF = nz(AT), nz(AF); EN = E[:N]
     codes = {'NAME': EN, 'AT': AT, 'AFTER': AF, 'NAME+AFTER': torch.cat([EN, AF], -1)}
+    GK = _dw_gkey(cfg, ML, E, N, has, d, dev, vis) if gk and ML else None    # kra158 GENERIC KEY + FAST WEIGHTS
+    if GK is not None: codes['FAST'] = GK['code']
     Mk = torch.full((len(rels), N), float('-inf'), device=dev)
     for r, c in objs.items(): Mk[rx[r], c] = 0.0
+    Mk_ = Mk
     Xi = torch.tensor([ix[e['A']] for e in fs], device=dev); Ri = torch.tensor([rx[e['r']] for e in fs], device=dev); Yi = torch.tensor([ix[e['ans']] for e in fs], device=dev)
     hv = [e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['A']] < N][:400]
     src_in = [any(o[0] in set(e.get('src') or ()) for o in pick.get(ix[e['A']], [])) for e in hv]
-    def train(C, kind):
+    Z0 = torch.zeros_like(Mk)
+    def train(C, kind, opn=False):
+        Mk = Z0 if opn else Mk_                                                # kra158: OPEN = every name a candidate (no recorded-answer list)
         g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 7272 + vis); torch.manual_seed(int(cfg.seed) + 7373 + vis); di = C.shape[1]
         if kind == 'MLP':
             P = torch.nn.Sequential(torch.nn.Linear(di + d, 512), torch.nn.GELU(), torch.nn.Linear(512, d)).to(dev); Pe = torch.nn.Embedding(len(rels), d).to(dev)
@@ -2245,18 +2251,22 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
     perm = torch.from_numpy(np.random.RandomState(int(cfg.seed) + 7474 + vis).permutation(N)).to(dev)
     def f2(v): return f"{np.mean(v):.2f}" if len(v) else "n/a"
     out = []; PR2 = {}
-    for nm, C in codes.items():
-        for kind in ('MLP', 'ROT'):
+    runs = [(nm, C, kind, False) for nm, C in codes.items() for kind in ('MLP', 'ROT')]
+    if 'FAST' in codes: runs += [('FAST', codes['FAST'], kind, True) for kind in ('MLP', 'ROT')] + [('AFTER', codes['AFTER'], 'MLP', True)]
+    for nm, C, kind, opn in runs:
+        if True:
             try:
-                acc, ns, em, pred = train(C, kind); ta = acc(fs[:400], C); hb = acc(hv, C)
-                if nm in ('NAME', 'AFTER'): PR2[(nm, kind)] = (pred, C)
+                acc, ns, em, pred = train(C, kind, opn); ta = acc(fs[:400], C); hb = acc(hv, C)
+                if nm in ('NAME', 'AFTER', 'FAST'): PR2[(nm + (' OPEN' if opn else ''), kind)] = (pred, C)
+                nm0 = nm; nm = nm + (' OPEN' if opn else '')
                 sh = acc(hv, C[perm]) if nm != 'NAME' else []
                 hin = [x for x, q in zip(hb, src_in) if q]; hout = [x for x, q in zip(hb, src_in) if not q]
                 out.append(f"{nm} {kind}: taught {f2(ta)} | HELD BACK {f2(hb)}" + (f" (shuffled reading {f2(sh)}; own sentence sampled {f2(hin)} n {len(hin)} / not {f2(hout)} n {len(hout)})" if nm != 'NAME' else "") + f" [{ns} steps, loss {em:.2f}]")
+                nm = nm0
             except Exception as e9:
                 out.append(f"{nm} {kind}: failed ({type(e9).__name__}: {e9})"[:120])
     ch_ = np.mean([1.0 / max(1, len(objs.get(e['r'], [1]))) for e in hv]) if hv else float('nan')
-    tw = ''
+    tw = ''; ch2 = {}
     if int(getattr(cfg, 'inf_rollout_ctx_2hop', 0)) and PR2:                    # kra157b TWO HOPS OVER READING CODES: A's code -> B (snapped), B's code -> C; chains
         try:                                                                   #   never taught as chains, split by whether each premise was TAUGHT (T) or only READ (H)
             hall = [e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['A']] < N and ix[e['ans']] < N]
@@ -2282,12 +2292,65 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                     if not cs: continue
                     h1, h2, hb2 = two(pred, CC, cs)
                     q.append(f"{k} {h2:.2f} (hop 1 {h1:.2f}, hop 2 from the true bridge {hb2:.2f}, n {len(cs)})")
-                if nm == 'AFTER' and ch2.get('HH'): q.append(f"HH shuffled reading {two(pred, CC[perm], ch2['HH'])[1]:.2f}")
+                if nm in ('AFTER', 'FAST', 'FAST OPEN') and ch2.get('HH'): q.append(f"HH shuffled reading {two(pred, CC[perm], ch2['HH'])[1]:.2f}")
                 parts.append(f"{nm} {kind}: " + ', '.join(q))
             tw = " || TWO HOPS, chain never taught (T = premise taught, H = premise only READ; C among the relation's answers): " + " | ".join(parts)
         except Exception as e8: tw = f" || TWO HOPS failed ({type(e8).__name__}: {e8})"[:160]
+    if GK is not None:
+        try: tw += _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev)
+        except Exception as e6: tw += f" || GENERIC KEY GATE failed ({type(e6).__name__}: {e6})"[:160]
     print(f"  [GENERALISATION DIAGNOSTIC | visit {vis + 1}] reading codes from up to {K} read sentences per name ({int(has.sum())} of {N} names found in {len(sids)} stored sentences; "
           f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out) + tw, flush=True)
+
+
+def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
+    """GENERIC KEY + FAST WEIGHTS (20 Dec kra158; inf_rollout_gkey; readout only). No hash, no name table, no row per fact: the KEY of a
+    mention is the trunk's own state at the name (a learned linear map aligns sentence mentions with the 'About NAME.' code), expanded
+    to D dimensions by a fixed random map and kept SPARSE (top k: pattern separation, as the dentate gyrus); what was read after the name
+    is WRITTEN into one fast-weight matrix by the delta rule, mention by mention in reading order (M += beta k (v - M'k)'). Reading the
+    memory at a name's key gives its FAST code; the read's size is the FAMILIARITY (never-written keys read near zero)."""
+    D = int(getattr(cfg, 'inf_rollout_gkey_D', 4096)); kk = int(getattr(cfg, 'inf_rollout_gkey_k', 32)); beta = float(getattr(cfg, 'inf_rollout_gkey_beta', 1.0))
+    ML = sorted(ML, key=lambda t: (t[0], t[1]))
+    Am = torch.stack([t[3] for t in ML]); Vm = torch.stack([t[4] for t in ML]); Lm = torch.tensor([t[2] for t in ML], device=dev); EN = E[:N]
+    g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 8181 + vis); torch.manual_seed(int(cfg.seed) + 8282 + vis)
+    raw = float(((F.normalize(Am - Am.mean(0), dim=-1) @ EN.t()).argmax(-1) == Lm).float().mean())
+    Wk = torch.nn.Linear(d, d).to(dev); opt = torch.optim.Adam(Wk.parameters(), lr=3e-3)
+    for st in range(1200):                                                      # align mention states with the name codes (same bytes = same thing)
+        b = torch.randint(0, len(ML), (min(256, len(ML)),), generator=g).to(dev)
+        z9 = F.normalize(Wk(Am[b]), dim=-1)                                     #   rank AND point the same way (sparse keys need near-equal vectors)
+        loss = F.cross_entropy(z9 @ EN.t() / 0.05, Lm[b]) + 4.0 * (1 - (z9 * EN[Lm[b]]).sum(-1)).mean(); opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad():
+        Km0 = F.normalize(Wk(Am), dim=-1); aligned = float(((Km0 @ EN.t()).argmax(-1) == Lm).float().mean())
+        R = torch.randn(D, d, generator=g).to(dev) / d ** 0.5
+        def phi(z, sp=False):
+            u = torch.relu(z @ R.t()); t = u.topk(kk, dim=-1); w = F.normalize(t.values, dim=-1)
+            return (t.indices, w) if sp else torch.zeros_like(u).scatter(-1, t.indices, w)
+        Km = phi(Km0); KI, KW = phi(Km0, True); Vc = F.normalize(Vm - Vm.mean(0), dim=-1); M = torch.zeros(D, d, device=dev)
+        for j in range(len(ML)):                                                # delta rule, one mention at a time, in reading order (only the
+            i_, w_ = KI[j], KW[j]; M[i_] += beta * torch.outer(w_, Vc[j] - w_ @ M[i_])   #   key's k active rows change)
+        Q = phi(E); RD = Q @ M; en = RD.norm(dim=-1)
+        code = F.normalize(RD[:N] - RD[:N][has].mean(0), dim=-1) if has.any() else F.normalize(RD[:N], dim=-1)
+        ov = float((Km @ Km.t()).fill_diagonal_(0).abs().mean()) if len(ML) <= 4000 else float((Km[:4000] @ Km[:4000].t()).fill_diagonal_(0).abs().mean())
+    return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(ML), D=D, k=kk, ov=ov, Mn=float(M.norm()))
+
+
+def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
+    """kra158 FAMILIARITY from the memory itself (replaces the subject check's set lookup): threshold at the read size that keeps 90%
+    of names that were read; never-read names (unvisited domains) should fall below it"""
+    en = GK['en'].cpu().numpy(); has = GK['has'].cpu().numpy(); rd = en[:N][has]; nr = en[N:]
+    thr = float(np.quantile(rd, 0.10)) if len(rd) else float('nan')
+    auc = float(np.mean([[1.0 if a > b else (0.5 if a == b else 0.0) for b in nr[:300]] for a in rd[:600]])) if len(rd) and len(nr) else float('nan')
+    s = (f" || GENERIC KEY MEMORY: {GK['n']} mentions written by the delta rule into one {GK['D']} x d matrix (top {GK['k']} sparse keys, mean key overlap {GK['ov']:.3f}); "
+         f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f} || FAMILIARITY (size of the read): read names vs never-read names AUC {auc:.2f}; "
+         f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
+    pr = PR2.get(('FAST OPEN', 'MLP')) or PR2.get(('FAST', 'MLP'))
+    if pr and ch2.get('HH'):
+        pred, CC = pr; cs = ch2['HH']; enT = GK['en']
+        a = torch.tensor([ix[x['A']] for x, y in cs], device=dev); r1 = torch.tensor([rx[x['r']] for x, y in cs], device=dev); r2 = torch.tensor([rx[y['r']] for x, y in cs], device=dev)
+        b = pred(a, r1, CC); c = pred(b, r2, CC); tc = torch.tensor([ix[y['ans']] for x, y in cs], device=dev)
+        op = (enT[a] >= thr) & (enT[b] >= thr); ok = (c == tc)
+        s += f" | HH chains through the familiarity gate (FAST OPEN MLP): answers {float(op.float().mean()):.2f}, right when answering {float(ok[op].float().mean()) if bool(op.any()) else float('nan'):.2f} (n {len(cs)})"
+    return s
 
 
 def _name_codes(model, names):

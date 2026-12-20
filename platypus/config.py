@@ -573,6 +573,12 @@ class Config:
                                     #     ROTATION operator (shared projection + one angle per pair of dimensions per relation), with a shuffled-context control
     inf_rollout_ctx_rotx=1.0        #   kra157b: rotation operator step cap x this (and lr x3 when > 1); visit 3-4 runs hit the cap with loss 0.35-0.74
     inf_rollout_ctx_2hop=0          #   kra157b: TWO HOPS over the reading codes (A -> B snapped -> C), chains split by premises taught / only read
+    inf_rollout_gkey=0              #   20 Dec kra158 GENERIC KEY + FAST WEIGHTS (readout, with inf_rollout_ctx): key = the trunk's state at the name (aligned), sparse
+                                    #     random expansion (pattern separation), delta-rule fast-weight writes of what was read after it; FAST code, OPEN candidates
+                                    #     (no recorded-answer list), familiarity = size of the read (replaces the subject check's lookup)
+    inf_rollout_gkey_D=4096         #     expanded key size
+    inf_rollout_gkey_k=32           #     active units per key
+    inf_rollout_gkey_beta=0.5       #     delta-rule write rate (synthetic check: 1.0 recall 0.62, never-read open 0.33; 0.5: 0.93, 0.05)
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'
