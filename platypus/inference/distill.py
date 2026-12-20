@@ -2218,6 +2218,16 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
     Xi = torch.tensor([ix[e['A']] for e in fs], device=dev); Ri = torch.tensor([rx[e['r']] for e in fs], device=dev); Yi = torch.tensor([ix[e['ans']] for e in fs], device=dev)
     hv = [e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx and ix[e['A']] < N][:400]
     src_in = [any(o[0] in set(e.get('src') or ()) for o in pick.get(ix[e['A']], [])) for e in hv]
+    dp = str(getattr(cfg, 'inf_rollout_gkey_dump', '') or '')
+    if dp and ML:                                                              # kra158d: save the readout's inputs so key/memory variants can be tried offline
+        try:
+            ML9 = sorted(ML, key=lambda t: (t[0], t[1]))
+            torch.save(dict(L=torch.tensor([t[2] for t in ML9]), A=torch.stack([t[3] for t in ML9]).cpu(), V=torch.stack([t[4] for t in ML9]).cpu(), E=E.cpu(), N=N,
+                            has=has.cpu(), AF=AF.cpu(), AT=AT.cpu(), Mk=Mk_.cpu(), Xi=Xi.cpu(), Ri=Ri.cpu(), Yi=Yi.cpu(), nrel=len(rels),
+                            hv=torch.tensor([[ix[e['A']], rx[e['r']], ix[e['ans']]] for e in hv]) if hv else torch.zeros(0, 3, dtype=torch.long), d=d, vis=vis),
+                       f"{dp}_v{vis + 1}.pt")
+            print(f"  [GENERALISATION DIAGNOSTIC] inputs saved to {dp}_v{vis + 1}.pt", flush=True)
+        except Exception as e5: print(f"  [GENERALISATION DIAGNOSTIC] save failed ({type(e5).__name__}: {e5})", flush=True)
     Z0 = torch.zeros_like(Mk)
     def train(C, kind, opn=False):
         Mk = Z0 if opn else Mk_                                                # kra158: OPEN = every name a candidate (no recorded-answer list)
