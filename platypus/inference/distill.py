@@ -2561,7 +2561,9 @@ def _dw_jepa_roll(cfg, GK, fs, hf, ix, rx, Mk, N, nrel, dev, vis):
             a = torch.tensor([x[0] for x, y_ in cs], device=dev); r1 = torch.tensor([x[1] for x, y_ in cs], device=dev); r2 = torch.tensor([y_[1] for x, y_ in cs], device=dev)
             tc = torch.tensor([y_[2] for x, y_ in cs], device=dev); k1 = f(C[a], r1)
             c_l = pick(f(C[pick(k1, r1)], r2), r2); c_o = pick(f(C[(k1 @ KEY.t()).argmax(-1)], r2), r2); c_j = pick(f(recall(k1), r2), r2)
-            out.append(f"{k}{'(seen)' if wch > 0 and k == 'TT' else ''} JEPA rollout {float((c_j == tc).float().mean()):.2f} vs snapped among all names {float((c_o == tc).float().mean()):.2f} / from the answer list {float((c_l == tc).float().mean()):.2f} (n {len(cs)})")
+            z_j = f(recall(k1), r2); c_jo = (z_j @ KEY.t()).argmax(-1)                     # FULLY OPEN: the final answer too among ALL names (no list anywhere)
+            c_oo = (f(C[(k1 @ KEY.t()).argmax(-1)], r2) @ KEY.t()).argmax(-1)
+            out.append(f"{k}{'(seen)' if wch > 0 and k == 'TT' else ''} JEPA rollout {float((c_j == tc).float().mean()):.2f} vs snapped among all names {float((c_o == tc).float().mean()):.2f} / from the answer list {float((c_l == tc).float().mean()):.2f}; FULLY OPEN (final answer among all names too) JEPA {float((c_jo == tc).float().mean()):.2f} vs snapped {float((c_oo == tc).float().mean()):.2f} (n {len(cs)})")
     return " || JEPA ROLLOUT (kra162: predict the object's key, recall with it, predict again - no name chosen; recall-aware, two-step weight " + f"{wch:g}): " + " | ".join(out)
 
 def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
