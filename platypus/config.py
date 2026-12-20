@@ -605,6 +605,10 @@ class Config:
     inf_epi_hid=256                #     kra159b: adapter hidden width (0 = linear)
     inf_epi_keep=1.0               #     kra159c: weight of keep rows (stored sentences: the read must not change the prediction)
     inf_epi_unk=1.0                #     kra159d: an unknown span makes the memory abstain only if the trunk's surprise at it reaches this (nats per byte)
+    inf_distill_read_recall=0.0    #   kra162 STEP 2: share of open-book rows whose source is what the generic memory RECALLS for the question
+                                   #     (the stored sentence its read attends to most; none where it abstains) - the trunk learns to answer from its own recall
+    inf_distill_read_recall_on=0   #     keep the memory built in the sleep readout for the next wake (needed by inf_distill_read_recall)
+    inf_epi_persist_mode='names'   #     which write gate's memory is kept
     inf_epi_cmax_q=512             #     kra159b: a query span may match at most this many stored episodes
     inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low

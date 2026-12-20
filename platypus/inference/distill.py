@@ -3604,6 +3604,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
                       f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
                       + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else '')
+                      + ((lambda st9: f" | RECALLED CONTEXT (kra162 step 2, inf_distill_read_recall {float(getattr(cfg, 'inf_distill_read_recall', 0.0)):g}): {st9[0]} rows read the memory's recall, {st9[1]} abstained (no source); the recalled sentence held the answer in {st9[2] / max(1, st9[0]):.2f}")(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat') or [0, 0, 0]) if float(getattr(cfg, 'inf_distill_read_recall', 0.0)) > 0 else '')
                       + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else '')
                       + (_swap_line(D) if float(getattr(cfg, 'inf_distill_read_swap', 0.0)) > 0 else ''), flush=True)
                 if int(getattr(cfg, 'inf_spread_readout', 0)) > 0: print(_spread_line(D, vis) + (f" | error {D['spread_err']}" if (D or {}).get('spread_err') else ''), flush=True)
@@ -4222,6 +4223,19 @@ def distill_wake_loss(model, cfg):
                         D.setdefault('rd_same', [0, 0])[1] += 1
                         if same: oth = same[rs.randint(len(same))]; D['rd_same'][0] += 1
                     q9, a9, src9 = bytes(it[0]), bytes(it[1]), bytes(it[5]); oth9 = bytes(oth) if oth and oth != it[5] else b''
+                    rrc = float(getattr(cfg, 'inf_distill_read_recall', 0.0))
+                    if rrc > 0 and rs.rand() < rrc:                            # kra162 STEP 2 RECALLED CONTEXT: the source the trunk reads is what the
+                        from platypus.inference.epimem import _EPI as _E9      #   generic memory RECALLS for the question (no name list), not the true
+                        if _E9.get('recall') is not None:                      #   stored sentence; where the memory abstains the row has no source
+                            rc9 = _E9['rcache']
+                            if q9 not in rc9:
+                                try: rc9[q9] = _E9['recall']([q9])[0]
+                                except Exception: rc9[q9] = None
+                                if len(rc9) > 50000: rc9.clear()
+                            rec9 = rc9.get(q9); st9 = _E9['rstat']
+                            if rec9 is None: st9[1] += 1; src9 = b''
+                            else:
+                                st9[0] += 1; st9[2] += int(a9.split(b'.')[0].strip() in rec9); src9 = bytes(rec9)
                     vsr9 = vsr if stg >= 2 else 0.0
                     sjs = _RD_SUBJ.get(it[3], b''); ans9 = a9.split(b'.')[0]; swp9 = False
                     if swr > 0 and rs.rand() < swr and len(sjs) >= 3 and len(ans9) >= 2 and sjs in src9 and ans9 in src9 and sjs in q9 and sjs != ans9:
@@ -4232,7 +4246,7 @@ def distill_wake_loss(model, cfg):
                         if stg == 0: oth9 = b''                                #   starting small: the source alone
                         D.setdefault('rd_swap_n', [0, 0])[0] += 1
                     room = L0r - len(q9) - len(a9) - 2
-                    if room >= 16:
+                    if room >= 16 and src9:
                         h = max(8, room // 2) if oth9 else room
                         own = src9[-h:]; ot = oth9[-h:] if oth9 else b''
                         cx = (own + ot) if rs.rand() < 0.5 else (ot + own)

@@ -216,6 +216,14 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         LA_tr = [len(str(e['A']).encode('latin-1', 'replace')) for e in fs][:2000]; LA_te = [len(str(e['A']).encode('latin-1', 'replace')) for e in hf][:300]
         def onsub(R, LA):                                                      # EVALUATION ONLY: did the chosen span end inside the subject's name?
             return [r[1] < LA[k] for k, r in enumerate(R) if r[0] is not None]
+        if int(getattr(cfg, 'inf_distill_read_recall_on', 0)) and mode == str(getattr(cfg, 'inf_epi_persist_mode', 'names')):
+            def _recall(qs):                                                   # kra162 STEP 2: the memory kept for the next wake - the stored sentence
+                hk_ = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))   #   the read attends to most,
+                try:                                                           #   or None where the memory abstains (an unknown name)
+                    with torch.no_grad(): R_ = query(list(qs))
+                finally: hk_.remove()
+                return [txts[Si[r[4]]] if r[0] is not None and r[4] >= 0 else None for r in R_]
+            _EPI['recall'] = _recall; _EPI['rcache'] = {}; _EPI['rstat'] = [0, 0, 0]   # recalled / abstained / recalled sentence holds the answer
         smp = txts[-100:]
         with torch.no_grad(): Rs = query([s[:-1] for s in smp])
         for h_ in hks: h_.remove()
