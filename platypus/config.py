@@ -585,6 +585,8 @@ class Config:
     inf_rollout_gkey_attn=1        #   kra158e: EPISODIC read: keep every mention (learned key, whitened value) and read by attention over the keys (offline: right
                                    #     name first 0.91, read-only one-hop 0.56 vs 0.39 name-string average, TH 0.49 vs 0.09); 0 = the compressed matrix
     inf_rollout_gkey_tau=0.02      #     attention temperature
+    inf_rollout_gkey_vf=1.0        #     kra160: whitening keeps the principal directions carrying this share of the variance (1.0 = all, as tested locally)
+    inf_rollout_gkey_vfsweep=''    #     kra160: extra shares to report (answers and familiarity per setting), e.g. '0.99,0.95'
     inf_rollout_gkey_dump_all=0    #     with inf_rollout_gkey_dump: also save every position's state, byte and surprise for this many read sentences (offline write tests)
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
     inf_rollout_gkey_famm=0.4      #     familiarity margin (offline: never-read open 0.10, AUC 0.97 vs 0.30, 0.91 with the content keys)

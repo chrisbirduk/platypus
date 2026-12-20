@@ -2364,6 +2364,19 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                 enb = GKb['en'].cpu().numpy(); hs = GKb['has'].cpu().numpy(); rd = enb[:N][hs]; nr = enb[N:]
                 auc = float((rd[:, None] > nr[None]).mean()) if len(rd) and len(nr) else float('nan'); thr = np.quantile(rd, 0.1) if len(rd) else 0.0
                 q.append(f"beta {b9:g}{' (Hebbian sum)' if b9 <= 0 else ''}: read vs AFTER cos {fa(GKb):.2f}, OPEN MLP held back {f2(hb)}, familiarity AUC {auc:.2f}, never-read open {float((nr >= thr).mean()) if len(nr) else float('nan'):.2f}")
+            vs = [float(x) for x in str(getattr(cfg, 'inf_rollout_gkey_vfsweep', '') or '').split(',') if x.strip()]
+            for v9 in vs:                                                      # kra160 WHITENING SWEEP (episodic memory): share of variance kept
+                cfg9 = copy.copy(cfg); setattr(cfg9, 'inf_rollout_gkey_vf', v9); GKb = _dw_gkey(cfg9, ML, E, N, has, d, dev, vis, QS=QS)
+                acc, ns, em, pred = train(GKb['code'], 'MLP', True); hb = acc(hv, GKb['code']); hq = []
+                if GKb.get('codeQ') is not None: accq, _, _, _ = train(GKb['codeQ'], 'MLP', True); hq = accq(hv, GKb['codeQ'])
+                def fam(en_):
+                    if en_ is None: return 'n/a'
+                    e_ = en_.cpu().numpy(); rd = e_[:N][has.cpu().numpy()]; nr = e_[N:]; th = np.quantile(rd, 0.1) if len(rd) else 0.0
+                    return f"AUC {float((rd[:, None] > nr[None]).mean()) if len(rd) and len(nr) else float('nan'):.2f}, never-read open {float((nr >= th).mean()) if len(nr) else float('nan'):.2f}", th
+                fn = fam(GKb['en']); fq = fam(GKb.get('enQ')); la = ''
+                if GKb.get('enV') is not None and fq != 'n/a': la = f", look-alikes open {float((GKb['enV'].cpu().numpy() >= fq[1]).mean()):.2f}"
+                q.append(f"whitening keeps {v9:g} of the variance (code dims {GKb['code'].shape[1]}): OPEN MLP held back name-code query {f2(hb)}, question query {f2(hq)}; "
+                         f"familiarity name code {fn[0] if fn != 'n/a' else fn}, question {fq[0] if fq != 'n/a' else fq}{la}")
             tw += " || WHERE THE GENERIC MEMORY LOSES IT: " + " | ".join(q)
         except Exception as e7: tw += f" || GENERIC MEMORY SWEEP failed ({type(e7).__name__}: {e7})"[:160]
     print(f"  [GENERALISATION DIAGNOSTIC | visit {vis + 1}] reading codes from up to {K} read sentences per name ({int(has.sum())} of {N} names found in {len(sids)} stored sentences; "
@@ -2379,7 +2392,7 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=None):
     D = int(getattr(cfg, 'inf_rollout_gkey_D', 4096)); kk = int(getattr(cfg, 'inf_rollout_gkey_k', 32)); beta = float(getattr(cfg, 'inf_rollout_gkey_beta', 1.0))
     ML = sorted(ML, key=lambda t: (t[0], t[1]))
     Am = torch.stack([t[3] for t in ML]); Vm = torch.stack([t[4] for t in ML]); Lm = torch.tensor([t[2] for t in ML], device=dev)
-    E0 = E; att = int(getattr(cfg, 'inf_rollout_gkey_attn', 1))
+    E0 = E; att = int(getattr(cfg, 'inf_rollout_gkey_attn', 1)); _ZCA_VF['vf'] = float(getattr(cfg, 'inf_rollout_gkey_vf', 1.0))
     if att:                                                                     # kra158e: WHITEN the name codes (ZCA over read names), not only centre
         E = _zca(E, E[:N][has] if has.any() else E[:N])
     cen = int(getattr(cfg, 'inf_rollout_gkey_centre', 1)) and not att           # kra158b: the 'About NAME.' codes share one large direction
@@ -2388,8 +2401,8 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=None):
         E = F.normalize(E - mu, dim=-1)                                         #   part (a generic normalisation, no name table) before keying.
     EN = E[:N]
     g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 8181 + vis); torch.manual_seed(int(cfg.seed) + 8282 + vis)
-    raw = float(((F.normalize(Am - Am.mean(0), dim=-1) @ EN.t()).argmax(-1) == Lm).float().mean())
-    Wk = torch.nn.Linear(d, d).to(dev); opt = torch.optim.Adam(Wk.parameters(), lr=3e-3)
+    raw = float(((F.normalize(Am - Am.mean(0), dim=-1) @ EN.t()).argmax(-1) == Lm).float().mean()) if EN.shape[1] == Am.shape[1] else float('nan')
+    Wk = torch.nn.Linear(d, EN.shape[1]).to(dev); opt = torch.optim.Adam(Wk.parameters(), lr=3e-3)
     for st in range(1200):                                                      # align mention states with the name codes (same bytes = same thing)
         b = torch.randint(0, len(ML), (min(256, len(ML)),), generator=g).to(dev)
         z9 = F.normalize(Wk(Am[b]), dim=-1)                                     #   rank AND point the same way (sparse keys need near-equal vectors)
@@ -2416,11 +2429,21 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis, QS=None):
 
 
 
-def _zca(X, ref, eps=1e-2):
-    """whiten X with the statistics of ref (every direction equal variance), rows unit length"""
+_ZCA_VF = {'vf': 1.0}                                                         # kra160: variance kept by the generic memory's whitening (inf_rollout_gkey_vf)
+
+
+def _zca(X, ref, eps=1e-2, vf=None):
+    """whiten X with the statistics of ref (every direction equal variance), rows unit length. kra160: with few reference rows for the
+    width (the GPU: about as many names as dimensions) only the top min(width, rows // 4) principal directions are kept and whitened -
+    cosines are the same as full whitening when nothing is dropped (the local run)"""
+    vf = _ZCA_VF['vf'] if vf is None else vf
     mu = ref.mean(0); C = torch.cov((ref - mu).t().float()); ev, U = torch.linalg.eigh(C)
-    W = U @ torch.diag((ev.clamp(min=0) + eps * ev.mean()) ** -0.5) @ U.t()
-    return F.normalize((X - mu) @ W, dim=-1)
+    k = int(min(X.shape[1], max(16, ref.shape[0] // 4)))
+    if vf < 1.0:                                                               # and only the directions that carry vf of the variance (whitening
+        cv = ev.flip(0).clamp(min=0).cumsum(0) / ev.clamp(min=0).sum().clamp(min=1e-12)   #   would otherwise blow low-variance noise up to equal weight)
+        k = int(min(k, max(16, int((cv < vf).sum()) + 1)))
+    ev, U = ev[-k:], U[:, -k:]
+    return F.normalize(((X - mu).float() @ U) * (ev.clamp(min=0) + eps * ev.mean()) ** -0.5, dim=-1)
 
 
 def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS=None):
@@ -2436,7 +2459,7 @@ def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS=N
         E = _zca(E0, E0[:N][has] if has.any() else E0[:N]); EN = E[:N]
         K = F.normalize(Wk(Am), dim=-1); Vc = _zca(Vm, Vm)
     with torch.enable_grad():                                                   # the sharper familiarity key map (margin on other names)
-        Wf = (torch.nn.Sequential(torch.nn.Linear(d, fh), torch.nn.GELU(), torch.nn.Linear(fh, d)) if fh else torch.nn.Linear(d, d)).to(dev)
+        Wf = (torch.nn.Sequential(torch.nn.Linear(d, fh), torch.nn.GELU(), torch.nn.Linear(fh, EN.shape[1])) if fh else torch.nn.Linear(d, EN.shape[1])).to(dev)
         opt = torch.optim.Adam(Wf.parameters(), lr=3e-3)
         for st in range(1500):
             b = torch.randint(0, len(Lm), (min(256, len(Lm)),), generator=g).to(dev); z = F.normalize(Wf(Am[b]), dim=-1); S9 = z @ EN.t()
