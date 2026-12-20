@@ -579,6 +579,7 @@ class Config:
     inf_rollout_gkey_D=4096         #     expanded key size
     inf_rollout_gkey_k=32           #     active units per key
     inf_rollout_gkey_beta=0.5       #     delta-rule write rate (synthetic check: 1.0 recall 0.62, never-read open 0.33; 0.5: 0.93, 0.05)
+    inf_rollout_gkey_centre=1     #   kra158b: remove the codes' shared direction before keying (else every name hits the same sparse rows)
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'

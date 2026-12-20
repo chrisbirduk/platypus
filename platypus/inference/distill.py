@@ -2311,7 +2311,12 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
     memory at a name's key gives its FAST code; the read's size is the FAMILIARITY (never-written keys read near zero)."""
     D = int(getattr(cfg, 'inf_rollout_gkey_D', 4096)); kk = int(getattr(cfg, 'inf_rollout_gkey_k', 32)); beta = float(getattr(cfg, 'inf_rollout_gkey_beta', 1.0))
     ML = sorted(ML, key=lambda t: (t[0], t[1]))
-    Am = torch.stack([t[3] for t in ML]); Vm = torch.stack([t[4] for t in ML]); Lm = torch.tensor([t[2] for t in ML], device=dev); EN = E[:N]
+    Am = torch.stack([t[3] for t in ML]); Vm = torch.stack([t[4] for t in ML]); Lm = torch.tensor([t[2] for t in ML], device=dev)
+    cen = int(getattr(cfg, 'inf_rollout_gkey_centre', 1))                       # kra158b: the 'About NAME.' codes share one large direction
+    if cen:                                                                     #   (mean cos ~0.9), so every name's sparse key hit the SAME rows and
+        mu = E[:N][has].mean(0) if has.any() else E[:N].mean(0)                 #   reads blurred (synthetic: AUC 0.51, recall 0.02). Remove the shared
+        E = F.normalize(E - mu, dim=-1)                                         #   part (a generic normalisation, no name table) before keying.
+    EN = E[:N]
     g = torch.Generator(device='cpu').manual_seed(int(cfg.seed) + 8181 + vis); torch.manual_seed(int(cfg.seed) + 8282 + vis)
     raw = float(((F.normalize(Am - Am.mean(0), dim=-1) @ EN.t()).argmax(-1) == Lm).float().mean())
     Wk = torch.nn.Linear(d, d).to(dev); opt = torch.optim.Adam(Wk.parameters(), lr=3e-3)
@@ -2329,9 +2334,11 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
         for j in range(len(ML)):                                                # delta rule, one mention at a time, in reading order (only the
             i_, w_ = KI[j], KW[j]; M[i_] += beta * torch.outer(w_, Vc[j] - w_ @ M[i_])   #   key's k active rows change)
         Q = phi(E); RD = Q @ M; en = RD.norm(dim=-1)
+        same = float((Km * Q[Lm]).sum(-1).mean())                               # write key vs read key of the same name (1 = same rows)
+        diff = float((Km * Q[Lm[torch.randperm(len(ML), generator=g).to(dev)]]).sum(-1).mean())
         code = F.normalize(RD[:N] - RD[:N][has].mean(0), dim=-1) if has.any() else F.normalize(RD[:N], dim=-1)
         ov = float((Km @ Km.t()).fill_diagonal_(0).abs().mean()) if len(ML) <= 4000 else float((Km[:4000] @ Km[:4000].t()).fill_diagonal_(0).abs().mean())
-    return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(ML), D=D, k=kk, ov=ov, Mn=float(M.norm()))
+    return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(ML), D=D, k=kk, ov=ov, Mn=float(M.norm()), same=same, diff=diff, cen=cen)
 
 
 def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
@@ -2341,7 +2348,7 @@ def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
     thr = float(np.quantile(rd, 0.10)) if len(rd) else float('nan')
     auc = float(np.mean([[1.0 if a > b else (0.5 if a == b else 0.0) for b in nr[:300]] for a in rd[:600]])) if len(rd) and len(nr) else float('nan')
     s = (f" || GENERIC KEY MEMORY: {GK['n']} mentions written by the delta rule into one {GK['D']} x d matrix (top {GK['k']} sparse keys, mean key overlap {GK['ov']:.3f}); "
-         f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f} || FAMILIARITY (size of the read): read names vs never-read names AUC {auc:.2f}; "
+         f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f}; write/read key overlap same name {GK.get('same', 0):.2f} vs other {GK.get('diff', 0):.2f} (codes centred {GK.get('cen', 0)}) || FAMILIARITY (size of the read): read names vs never-read names AUC {auc:.2f}; "
          f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
     pr = PR2.get(('FAST OPEN', 'MLP')) or PR2.get(('FAST', 'MLP'))
     if pr and ch2.get('HH'):
