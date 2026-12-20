@@ -2226,6 +2226,21 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
                     with torch.no_grad(): _ws_run(model, X, 0)
                     hq9 = cq['h'].float()
                     for j, b in enumerate(bb): QS[j0 + j] = hq9[j, :min(len(b), hq9.shape[1])].mean(0)
+                rv = np.random.RandomState(int(cfg.seed) + 7676 + vis); kn = set(ix); VAR = []   # LOOK-ALIKES: one interior letter of a read name changed
+                for n in [allnm[j] for j in rv.permutation(min(N, len(allnm)))]:
+                    n = str(n); pos = [i for i in range(1, len(n) - 1) if n[i].isalpha()]
+                    if not pos: continue
+                    i = pos[rv.randint(len(pos))]; c = n[i]; al = 'aeiou' if c.lower() in 'aeiou' else 'bcdfghklmnprstvz'
+                    v = n[:i] + al[(al.find(c.lower()) + 1) % len(al)] + n[i + 1:]
+                    if v not in kn: VAR.append(v)
+                    if len(VAR) >= 200: break
+                QV = torch.zeros(len(VAR), d, device=dev)
+                for j0 in range(0, len(VAR), 64):
+                    bb = [v.encode('latin-1', 'replace') for v in VAR[j0:j0 + 64]]; X, M = _ws_batch(model, bb)
+                    with torch.no_grad(): _ws_run(model, X, 0)
+                    hq9 = cq['h'].float()
+                    for j, b in enumerate(bb): QV[j0 + j] = hq9[j, :min(len(b), hq9.shape[1])].mean(0)
+                QS = (QS, QV)
             finally: hq.remove()
         except Exception as e4: print(f"  [GENERALISATION DIAGNOSTIC] question-time query states unavailable ({type(e4).__name__}: {e4})"[:200], flush=True); QS = None
     def nz(C):
@@ -2250,7 +2265,7 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
             torch.save(dict(L=torch.tensor([t[2] for t in ML9]), A=torch.stack([t[3] for t in ML9]).cpu(), V=torch.stack([t[4] for t in ML9]).cpu(), E=E.cpu(), N=N,
                             has=has.cpu(), AF=AF.cpu(), AT=AT.cpu(), Mk=Mk_.cpu(), Xi=Xi.cpu(), Ri=Ri.cpu(), Yi=Yi.cpu(), nrel=len(rels),
                             hv=torch.tensor([[ix[e['A']], rx[e['r']], ix[e['ans']]] for e in hv]) if hv else torch.zeros(0, 3, dtype=torch.long), d=d, vis=vis,
-                            QS=QS.cpu() if QS is not None else None, ALL=ALL),
+                            QS=(QS[0].cpu() if isinstance(QS, tuple) else (QS.cpu() if QS is not None else None)), QV=(QS[1].cpu() if isinstance(QS, tuple) else None), ALL=ALL),
                        f"{dp}_v{vis + 1}.pt")
             print(f"  [GENERALISATION DIAGNOSTIC] inputs saved to {dp}_v{vis + 1}.pt", flush=True)
         except Exception as e5: print(f"  [GENERALISATION DIAGNOSTIC] save failed ({type(e5).__name__}: {e5})", flush=True)
@@ -2441,6 +2456,8 @@ def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS=N
         ii = torch.nonzero(has).squeeze(1); top1 = float(((code[ii] @ sm[ii].t()).argmax(-1) == torch.arange(len(ii), device=dev)).float().mean()) if len(ii) else float('nan')
         ownm = float(own[:N][has].median()) if has.any() else float('nan')
         codeQ = None; enQ = None; ownQ = float('nan'); top1Q = float('nan')
+        QV = None
+        if isinstance(QS, tuple): QS, QV = QS
         if QS is not None:                                                     # QUESTION-TIME QUERY: Wk(state at the name at a sentence start), the same map
             Kq = F.normalize(Wk(QS.to(dev).float()), dim=-1); Kqf = F.normalize(Wf(QS.to(dev).float()), dim=-1); RQ = []; enQ = []; oq = []   #   as the stored keys
             for i0 in range(0, Kq.shape[0], 256):
@@ -2449,8 +2466,9 @@ def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned, QS=N
             RQ = torch.cat(RQ); enQ = torch.cat(enQ); oq = torch.cat(oq)
             codeQ = F.normalize(RQ[:N] - RQ[:N][has].mean(0), dim=-1); ownQ = float(oq[:N][has].median())
             top1Q = float(((codeQ[ii] @ sm[ii].t()).argmax(-1) == torch.arange(len(ii), device=dev)).float().mean()) if len(ii) else float('nan')
+        enV = F.normalize(Wf(QV.to(dev).float()), dim=-1).matmul(Kf.t()).max(-1).values if QV is not None and len(QV) else None
     return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(Lm), D=0, k=0, ov=float('nan'), Mn=0.0, same=ownm, diff=top1, cen=2, attn=1, tau=tau,
-                codeQ=codeQ, enQ=enQ, ownQ=ownQ, top1Q=top1Q)
+                codeQ=codeQ, enQ=enQ, ownQ=ownQ, top1Q=top1Q, enV=enV)
 
 def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
     """kra158 FAMILIARITY from the memory itself (replaces the subject check's set lookup): threshold at the read size that keeps 90%
@@ -2468,6 +2486,8 @@ def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
             aq = float((rq[:, None] > nq[None]).mean()) if len(rq) and len(nq) else float('nan')
             s += (f" || QUESTION-TIME QUERY (state at the name at a sentence start, no context): attention mass on own mentions (median) {GK['ownQ']:.2f}; read -> own name first {GK['top1Q']:.2f}; "
                   f"familiarity AUC {aq:.2f}, never-read open {float(np.mean(nq >= tq)) if len(nq) else float('nan'):.2f}")
+            if GK.get('enV') is not None:
+                ev = GK['enV'].cpu().numpy(); s += f"; LOOK-ALIKE spellings of read names (one letter changed, n {len(ev)}): open {float(np.mean(ev >= tq)):.2f}, AUC read vs look-alike {float((rq[:, None] > ev[None]).mean()):.2f}"
     else: s = (f" || GENERIC KEY MEMORY: {GK['n']} mentions written by the delta rule into one {GK['D']} x d matrix (top {GK['k']} sparse keys, mean key overlap {GK['ov']:.3f}); "
          f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f}; write/read key overlap same name {GK.get('same', 0):.2f} vs other {GK.get('diff', 0):.2f} (codes centred {GK.get('cen', 0)}) || FAMILIARITY (size of the read): read names vs never-read names AUC {auc:.2f}; "
          f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
