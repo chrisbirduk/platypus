@@ -2337,7 +2337,10 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
     D = int(getattr(cfg, 'inf_rollout_gkey_D', 4096)); kk = int(getattr(cfg, 'inf_rollout_gkey_k', 32)); beta = float(getattr(cfg, 'inf_rollout_gkey_beta', 1.0))
     ML = sorted(ML, key=lambda t: (t[0], t[1]))
     Am = torch.stack([t[3] for t in ML]); Vm = torch.stack([t[4] for t in ML]); Lm = torch.tensor([t[2] for t in ML], device=dev)
-    cen = int(getattr(cfg, 'inf_rollout_gkey_centre', 1))                       # kra158b: the 'About NAME.' codes share one large direction
+    E0 = E; att = int(getattr(cfg, 'inf_rollout_gkey_attn', 1))
+    if att:                                                                     # kra158e: WHITEN the name codes (ZCA over read names), not only centre
+        E = _zca(E, E[:N][has] if has.any() else E[:N])
+    cen = int(getattr(cfg, 'inf_rollout_gkey_centre', 1)) and not att           # kra158b: the 'About NAME.' codes share one large direction
     if cen:                                                                     #   (mean cos ~0.9), so every name's sparse key hit the SAME rows and
         mu = E[:N][has].mean(0) if has.any() else E[:N].mean(0)                 #   reads blurred (synthetic: AUC 0.51, recall 0.02). Remove the shared
         E = F.normalize(E - mu, dim=-1)                                         #   part (a generic normalisation, no name table) before keying.
@@ -2355,6 +2358,8 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
         def phi(z, sp=False):
             u = torch.relu(z @ R.t()); t = u.topk(kk, dim=-1); w = F.normalize(t.values, dim=-1)
             return (t.indices, w) if sp else torch.zeros_like(u).scatter(-1, t.indices, w)
+        if int(getattr(cfg, 'inf_rollout_gkey_attn', 1)):                     # kra158e EPISODIC READ (see the function note)
+            return _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned)
         Km = phi(Km0); KI, KW = phi(Km0, True); Vc = F.normalize(Vm - Vm.mean(0), dim=-1); M = torch.zeros(D, d, device=dev)
         for j in range(len(ML)):                                                # delta rule, one mention at a time, in reading order (only the
             i_, w_ = KI[j], KW[j]
@@ -2368,13 +2373,60 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
     return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(ML), D=D, k=kk, ov=ov, Mn=float(M.norm()), same=same, diff=diff, cen=cen)
 
 
+
+def _zca(X, ref, eps=1e-2):
+    """whiten X with the statistics of ref (every direction equal variance), rows unit length"""
+    mu = ref.mean(0); C = torch.cov((ref - mu).t().float()); ev, U = torch.linalg.eigh(C)
+    W = U @ torch.diag((ev.clamp(min=0) + eps * ev.mean()) ** -0.5) @ U.t()
+    return F.normalize((X - mu) @ W, dim=-1)
+
+
+def _dw_gkey_attn(cfg, Am, Vm, Lm, E0, N, has, d, dev, g, Wk, raw, aligned):
+    """kra158e EPISODIC GENERIC-KEY MEMORY (20 Dec; readout). Every mention is kept as (key, value): key = the trunk's state at the name
+    through the learned map Wk (trained so mentions of the same bytes point the same way - byte identity as a TRAINING signal only),
+    value = what was read after the name, whitened over mentions. No string, hash, name table or exact lookup: a name is read by
+    ATTENTION of its code over all stored keys (softmax, temperature tau), so the read weights the name's own mentions by how well each
+    matches. FAMILIARITY = the best key match under a second, sharper key map trained with a margin (other names pushed below it).
+    Offline on the visit-4 inputs: right name first 0.91, familiarity AUC 0.97 (never-read open 0.10), read-only one-hop 0.56 vs 0.39
+    for the name-string average, two hops TH 0.49 vs 0.09, HH 0.53 vs 0.00 (n 15); shuffled codes or own mentions removed -> ~0."""
+    tau = float(getattr(cfg, 'inf_rollout_gkey_tau', 0.02)); fh = int(getattr(cfg, 'inf_rollout_gkey_famh', 256)); fm = float(getattr(cfg, 'inf_rollout_gkey_famm', 0.4))
+    with torch.no_grad():
+        E = _zca(E0, E0[:N][has] if has.any() else E0[:N]); EN = E[:N]
+        K = F.normalize(Wk(Am), dim=-1); Vc = _zca(Vm, Vm)
+    with torch.enable_grad():                                                   # the sharper familiarity key map (margin on other names)
+        Wf = (torch.nn.Sequential(torch.nn.Linear(d, fh), torch.nn.GELU(), torch.nn.Linear(fh, d)) if fh else torch.nn.Linear(d, d)).to(dev)
+        opt = torch.optim.Adam(Wf.parameters(), lr=3e-3)
+        for st in range(1500):
+            b = torch.randint(0, len(Lm), (min(256, len(Lm)),), generator=g).to(dev); z = F.normalize(Wf(Am[b]), dim=-1); S9 = z @ EN.t()
+            loss = F.cross_entropy(S9 / 0.05, Lm[b]) + 4.0 * (1 - S9.gather(1, Lm[b][:, None])).mean()
+            if fm > 0: loss = loss + F.relu(S9.scatter(1, Lm[b][:, None], -1.0) - fm).pow(2).sum(-1).mean()
+            opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad():
+        Kf = F.normalize(Wf(Am), dim=-1); RD = []; en = []; own = []
+        for i0 in range(0, E.shape[0], 256):
+            S9 = E[i0:i0 + 256] @ K.t(); w9 = torch.softmax(S9 / tau, -1); RD.append(w9 @ Vc)
+            en.append((E[i0:i0 + 256] @ Kf.t()).max(-1).values)
+            ix9 = torch.arange(i0, min(i0 + 256, E.shape[0]), device=dev); own.append((w9 * (Lm[None, :] == ix9[:, None]).float()).sum(-1))
+        RD = torch.cat(RD); en = torch.cat(en); own = torch.cat(own)
+        code = F.normalize(RD[:N] - RD[:N][has].mean(0), dim=-1) if has.any() else F.normalize(RD[:N], dim=-1)
+        sm = torch.zeros(N, Vc.shape[1], device=dev); cn = torch.zeros(N, device=dev); sm.index_add_(0, Lm, Vc); cn.index_add_(0, Lm, torch.ones(len(Lm), device=dev))
+        sm = sm / cn.clamp(min=1)[:, None]; sm = F.normalize(sm - sm[has].mean(0), dim=-1)
+        ii = torch.nonzero(has).squeeze(1); top1 = float(((code[ii] @ sm[ii].t()).argmax(-1) == torch.arange(len(ii), device=dev)).float().mean()) if len(ii) else float('nan')
+        ownm = float(own[:N][has].median()) if has.any() else float('nan')
+    return dict(code=code, en=en, has=has, raw=raw, aligned=aligned, n=len(Lm), D=0, k=0, ov=float('nan'), Mn=0.0, same=ownm, diff=top1, cen=2, attn=1, tau=tau)
+
 def _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev):
     """kra158 FAMILIARITY from the memory itself (replaces the subject check's set lookup): threshold at the read size that keeps 90%
     of names that were read; never-read names (unvisited domains) should fall below it"""
     en = GK['en'].cpu().numpy(); has = GK['has'].cpu().numpy(); rd = en[:N][has]; nr = en[N:]
     thr = float(np.quantile(rd, 0.10)) if len(rd) else float('nan')
     auc = float(np.mean([[1.0 if a > b else (0.5 if a == b else 0.0) for b in nr[:300]] for a in rd[:600]])) if len(rd) and len(nr) else float('nan')
-    s = (f" || GENERIC KEY MEMORY: {GK['n']} mentions written by the delta rule into one {GK['D']} x d matrix (top {GK['k']} sparse keys, mean key overlap {GK['ov']:.3f}); "
+    if GK.get('attn'):
+        s = (f" || GENERIC KEY MEMORY (EPISODIC, kra158e): {GK['n']} mentions kept as (learned key, whitened value), read by attention (tau {GK['tau']:g}); "
+             f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f}; attention mass on the name's own mentions (median) {GK['same']:.2f}; "
+             f"read -> own name's mention average first {GK['diff']:.2f} || FAMILIARITY (best match, margin-trained key map): read vs never-read AUC {auc:.2f}; "
+             f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
+    else: s = (f" || GENERIC KEY MEMORY: {GK['n']} mentions written by the delta rule into one {GK['D']} x d matrix (top {GK['k']} sparse keys, mean key overlap {GK['ov']:.3f}); "
          f"mention -> right name: raw state {GK['raw']:.2f}, aligned key {GK['aligned']:.2f}; write/read key overlap same name {GK.get('same', 0):.2f} vs other {GK.get('diff', 0):.2f} (codes centred {GK.get('cen', 0)}) || FAMILIARITY (size of the read): read names vs never-read names AUC {auc:.2f}; "
          f"at the 90%-of-read threshold, never-read names open {float(np.mean(nr >= thr)) if len(nr) else float('nan'):.2f} (n {len(nr)})")
     pr = PR2.get(('FAST OPEN', 'MLP')) or PR2.get(('FAST', 'MLP'))

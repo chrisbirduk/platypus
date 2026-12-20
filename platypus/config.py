@@ -582,6 +582,11 @@ class Config:
     inf_rollout_gkey_centre=1     #   kra158b: remove the codes' shared direction before keying (else every name hits the same sparse rows)
     inf_rollout_gkey_sweep=''      #   kra158c: extra write rates to compare, e.g. '0.1,0.02,0' (0 = Hebbian sum); readout only
     inf_rollout_gkey_dump=''       #   kra158d: path prefix; saves the generic-key readout inputs per visit for offline work (local only)
+    inf_rollout_gkey_attn=1        #   kra158e: EPISODIC read: keep every mention (learned key, whitened value) and read by attention over the keys (offline: right
+                                   #     name first 0.91, read-only one-hop 0.56 vs 0.39 name-string average, TH 0.49 vs 0.09); 0 = the compressed matrix
+    inf_rollout_gkey_tau=0.02      #     attention temperature
+    inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
+    inf_rollout_gkey_famm=0.4      #     familiarity margin (offline: never-read open 0.10, AUC 0.97 vs 0.30, 0.91 with the content keys)
     inf_distill_lchain=0            #   11 Nov READOUT: LATENT CHAINING - JEPA-style predictors over trunk name codes (P one-hop, Q learned composition), N training steps
     inf_distill_bridge_syn=0        #   11 Nov: 1 = bridge anchoring on the HELD-OUT chains only (inf_kgx_hold), half by hash, with one invented attribute each
     inf_distill_comp_probe=0        #   11 Nov READOUT: COMPOSITION PROBE - N chains of taught facts (A-B, B-C) with no conclusion for A-C, asked 'A is connected to'
