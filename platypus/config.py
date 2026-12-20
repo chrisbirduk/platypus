@@ -591,7 +591,7 @@ class Config:
     inf_epi=0                      #   20 Dec kra159 EPISODIC MEMORY IN THE FORWARD PASS (readout, with inf_rollout_ctx): episodes at write positions of stored
                                    #     sentences (key = window state + learned key map, value = what follows, second key = the window re-read alone);
                                    #     a question reads through its rarest familiar window; an adapter adds the read to the trunk; open recall, no name list
-    inf_epi_n=12000                #     most recent stored sentences written
+    inf_epi_n=30000                #     most recent stored sentences written
     inf_epi_win=6                  #     window bytes for keys
     inf_epi_write='wordend'        #     write positions: 'wordend' (before a space or punctuation byte), 'units' (ends of the byte-name reader's
                                    #     learned MDL units: no space rule), 'learned' (before its learned separators) or 'all'
@@ -601,7 +601,9 @@ class Config:
     inf_epi_fam=0.95               #     familiarity: cosine of re-read windows
     inf_epi_vf=1.0                 #     whitening: share of variance kept
     inf_epi_steps=600              #     key-map InfoNCE steps
-    inf_epi_fit=300                #     adapter steps on taught facts
+    inf_epi_fit=800                #     adapter steps on taught facts
+    inf_epi_hid=256                #     kra159b: adapter hidden width (0 = linear)
+    inf_epi_cmax_q=512             #     kra159b: a query span may match at most this many stored episodes
     inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
     inf_rollout_gkey_famm=0.4      #     familiarity margin (offline: never-read open 0.10, AUC 0.97 vs 0.30, 0.91 with the content keys)

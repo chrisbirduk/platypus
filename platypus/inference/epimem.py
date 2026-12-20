@@ -44,18 +44,33 @@ def _wpos(b, Le, mode, win):
     """write positions t (the state at byte t has read b[:t+1]). 'wordend': the next byte is a space or punctuation (a fixed set);
     'units': the end of each unit of the byte-name reader's learned lexicon (MDL, Viterbi cut - no space or punctuation rule);
     'learned': the next byte is one of the reader's LEARNED separators; 'all': every byte"""
-    if mode == 'all': return list(range(win - 1, Le))
-    if mode in ('units', 'learned'):
+    return [t for x, t in _wspans(b, Le, mode, win)]
+
+
+def _wspans(b, Le, mode, win, maxl=16):
+    """kra159b SPANS (x, t), inclusive, t < Le: the whole word / unit ending at each write position (at most maxl bytes, at least 3);
+    'all': the last win bytes at every byte"""
+    if mode == 'all': return [(t - win + 1, t) for t in range(win - 1, Le)]
+    out = []
+    if mode == 'units':
         from platypus.inference.bytenames import _BY, _seg_o
         if _BY.get('C') is None: return []                                    # no lexicon yet (first sleep): nothing written
-        if mode == 'units':
-            try:
-                st, ix, segs = _seg_o(bytes(b)); ends = sorted({ix[y - 1] for x, y, _ in segs if y > x})
-            except Exception: return []
-            return [t for t in ends if win - 1 <= t < Le]
-        SEPl = _BY.get('SEP') or set()
-        return [t for t in range(win - 1, Le) if t + 1 < len(b) and chr(b[t + 1]) in SEPl and chr(b[t]) not in SEPl]
-    return [t for t in range(win - 1, Le) if t + 1 < len(b) and b[t + 1] in _SEP and b[t] not in _SEP]
+        try: st, ix, segs = _seg_o(bytes(b))
+        except Exception: return []
+        out = [(ix[x], ix[y - 1]) for x, y, _ in segs if y > x]
+    else:
+        if mode == 'learned':
+            from platypus.inference.bytenames import _BY
+            if _BY.get('C') is None: return []
+            SEPl = _BY.get('SEP') or set(); issep = lambda c: chr(c) in SEPl
+        else: issep = lambda c: c in _SEP
+        x = None
+        for i, c in enumerate(b):
+            if issep(c):
+                if x is not None: out.append((x, i - 1)); x = None
+            elif x is None: x = i
+        if x is not None and mode != 'wordend': out.append((x, len(b) - 1))
+    return [(max(x, t - maxl + 1), t) for x, t in out if t < Le and t - x + 1 >= 3]
 
 
 def _passes(model, txts, cap, fn, bs=64):
@@ -90,7 +105,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
     try:
         from platypus.inference.closed_form import _ws_batch, _ws_run
-        n9 = int(getattr(cfg, 'inf_epi_n', 12000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))
+        n9 = int(getattr(cfg, 'inf_epi_n', 30000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))
         cmax = int(getattr(cfg, 'inf_epi_cmax', 64)); tau = float(getattr(cfg, 'inf_epi_tau', 0.02)); famt = float(getattr(cfg, 'inf_epi_fam', 0.95))
         vf = float(getattr(cfg, 'inf_epi_vf', 1.0))
         it9 = [x9 for x9 in S_.get('it', []) if x9.get('k') != 'inf' and not int(x9.get('dep', 0) or 0) and not x9.get('gone')][-n9:]
@@ -98,15 +113,15 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
         cap = {}; hks.append(model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach())))
         Kr, Vr, Wb = [], [], []                                                # raw keys, values, window bytes per episode
-        def ep(i, b, h, sp):
+        def ep(i, b, h, sp):                                                   # kra159b: one episode per word / unit SPAN (key = its mean state)
             Le = h.shape[0]
-            if Le <= win: return
-            cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)]); ts = _wpos(b, Le, mode, win)
-            if not ts: return
-            tt = torch.tensor(ts, device=h.device); hi = (tt + 33).clamp(max=Le)
-            Kr.append(((cs[tt + 1] - cs[tt + 1 - win]) / win).half().cpu())
+            if Le <= 3: return
+            cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)]); sx = _wspans(b, Le, mode, win)
+            if not sx: return
+            xx = torch.tensor([x for x, t in sx], device=h.device); tt = torch.tensor([t for x, t in sx], device=h.device); hi = (tt + 33).clamp(max=Le)
+            Kr.append(((cs[tt + 1] - cs[xx]) / (tt + 1 - xx)[:, None].float()).half().cpu())
             v = (cs[hi] - cs[tt + 1]) / (hi - tt - 1).clamp(min=1)[:, None].float(); v = torch.where((hi - tt - 1)[:, None] > 0, v, h[tt])
-            Vr.append(v.half().cpu()); Wb.extend(bytes(b[t + 1 - win:t + 1]) for t in ts)
+            Vr.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx)
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
         Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
@@ -131,7 +146,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         with torch.no_grad(): KK = F.normalize(Wk(K0), dim=-1)
         # QUESTIONS: taught facts fit the adapter; held-back facts (only read) test it; never-read subjects and look-alikes should abstain
         def qa(e): return (f"{e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')
-        tr = [qa(e) for e in fs][:600]; te = [qa(e) for e in hf][:300]
+        tr = [qa(e) for e in fs][:2000]; te = [qa(e) for e in hf][:300]
         rels = sorted({e['r'] for e in fs}) or ['is connected to']; rsN = np.random.RandomState(int(cfg.seed) + 9292 + vis)
         nrq = [(f"{n} {rels[rsN.randint(len(rels))]} ").encode('latin-1', 'replace') for n in list(NRn)[:150]]
         def lookalike(n):
@@ -144,34 +159,46 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             v = lookalike(str(e['A']))
             if v and v not in kn: la.append((f"{v} {e['r']} ").encode('latin-1', 'replace'))
         cntf = cnt.float()
-        def query(qs):
-            """per text: (read value or None, query position, support) - the familiar window with the smallest support"""
+        cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}
+        def query(qs, calib=False):
+            """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
+            its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
+            its bytes - names surprise, function words do not) queries the memory, if its surprise reaches the threshold calibrated on taught
+            questions (10th percentile of their best), else the memory abstains"""
             cand = []
             def fn(i, b, h, sp):
                 Le = h.shape[0]
-                if Le < win: return
+                if Le < 3: return
                 cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)])
-                for t in _wpos(b + b'.', Le, mode, win): cand.append((i, t, ((cs[t + 1] - cs[t + 1 - win]) / win).cpu(), bytes(b[t + 1 - win:t + 1])))
+                for x, t in _wspans(b + b'.', Le, mode, win):
+                    a9 = max(1, x); su = float(sp[a9 - 1:t].mean()) if t >= a9 else 0.0
+                    cand.append((i, t, ((cs[t + 1] - cs[x]) / (t + 1 - x)).cpu(), bytes(b[x:t + 1]), su))
             _passes(model, qs, cap, fn)
-            out = [(None, -1, -1)] * len(qs)
+            out = [(None, -1, float('nan'), b'')] * len(qs)
             if not cand: return out
             Cq = fC(_mean_states(model, [c[3] for c in cand], cap))
             sup = torch.cat([((Cq[i:i + 512] @ Cz.t()) >= famt).float() @ cntf for i in range(0, len(Cq), 512)])
             Kq = F.normalize(Wk(fK(torch.stack([c[2] for c in cand]))), dim=-1); best = {}
-            for j, (qi, t, _, _) in enumerate(cand):
-                s9 = float(sup[j])
-                if 1 <= s9 <= cmax and (qi not in best or s9 < best[qi][1]): best[qi] = (j, s9)
-            for qi, (j, s9) in best.items():
-                w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1); out[qi] = ((w9 @ Vz)[0], cand[j][1], s9)
+            for j, (qi, t, _, wb, su) in enumerate(cand):
+                if 1 <= float(sup[j]) <= cmq and (qi not in best or su > best[qi][1]): best[qi] = (j, su)
+            if calib and best: QT['thr'] = float(np.quantile([v[1] for v in best.values()], 0.10))
+            for qi, (j, su) in best.items():
+                if QT['thr'] is not None and su < QT['thr']: continue
+                w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1); out[qi] = ((w9 @ Vz)[0], cand[j][1], su, cand[j][3])
             return out
-        with torch.no_grad(): Rtr = query([q for q, a in tr]); Rte = query([q for q, a in te]); Rnr = query(nrq); Rla = query(la)
+        with torch.no_grad(): Rtr = query([q for q, a in tr], calib=True); Rte = query([q for q, a in te]); Rnr = query(nrq); Rla = query(la)
+        LA_tr = [len(str(e['A']).encode('latin-1', 'replace')) for e in fs][:2000]; LA_te = [len(str(e['A']).encode('latin-1', 'replace')) for e in hf][:300]
+        def onsub(R, LA):                                                      # EVALUATION ONLY: did the chosen span end inside the subject's name?
+            return [r[1] < LA[k] for k, r in enumerate(R) if r[0] is not None]
         smp = txts[-100:]
         with torch.no_grad(): Rs = query([s[:-1] for s in smp])
         for h_ in hks: h_.remove()
         hks = []
         # ADAPTER: value -> the edited layer's output, fitted on taught facts with the trunk frozen (gradients to the adapter only)
         Lc = model.blocks[int(getattr(cfg, 'inf_cf_layer', -1))].mlp_out; dmod = int(getattr(cfg, 'd_model', 64))
-        Wo = torch.nn.Linear(dv, dmod).to(dev); torch.nn.init.zeros_(Wo.weight); torch.nn.init.zeros_(Wo.bias)
+        hid = int(getattr(cfg, 'inf_epi_hid', 256))                            # kra159b: a small MLP (the linear map could not spell names)
+        Wo = (torch.nn.Sequential(torch.nn.Linear(dv, hid), torch.nn.GELU(), torch.nn.Linear(hid, dmod)) if hid else torch.nn.Linear(dv, dmod)).to(dev)
+        lz = Wo[-1] if hid else Wo; torch.nn.init.zeros_(lz.weight); torch.nn.init.zeros_(lz.bias)
         hks.append(Lc.register_forward_hook(_epi_hook))
         def delta(R, ln):
             D = torch.zeros(len(R), ln, dmod, device=dev)
@@ -180,7 +207,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             return D
         trr = [(qa_, r) for qa_, r in zip(tr, Rtr) if r[0] is not None]; opt = torch.optim.Adam(Wo.parameters(), lr=float(getattr(cfg, 'inf_epi_lr', 3e-3)))
         g2 = torch.Generator().manual_seed(int(cfg.seed) + 9393 + vis); fl = float('nan')
-        for st in range(int(getattr(cfg, 'inf_epi_fit', 300)) if len(trr) >= 8 else 0):
+        for st in range(int(getattr(cfg, 'inf_epi_fit', 800)) if len(trr) >= 8 else 0):
             bi = torch.randint(0, len(trr), (min(32, len(trr)),), generator=g2).tolist(); rows = [trr[i][0] for i in bi]; R = [trr[i][1] for i in bi]
             X, M = _ws_batch(model, [q + a for q, a in rows]); _EPI['delta'] = delta(R, X.shape[1] - 1)
             lg = _ws_run(model, X, 0, grad_=True).float(); tg = X[:, 1:lg.shape[1] + 1]; m9 = torch.zeros(tg.shape, device=dev)
@@ -191,7 +218,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             opt.step(); opt.zero_grad(); fl = float(loss)
         _EPI['delta'] = None
         def greedy(rows, R, on):
-            """open recall: greedy bytes after the question; right if the decoded name equals the answer (no name list)"""
+            """open recall: greedy bytes after the question; right if they START with the answer name, then a non-letter (no name list)"""
             ok = []
             for j0 in range(0, len(rows), 32):
                 rr = rows[j0:j0 + 32]; RR = R[j0:j0 + 32]; cur = [q for q, a in rr]; done = [False] * len(rr)
@@ -205,7 +232,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                         if nb == 46 or len(cur[i]) - len(rr[i][0]) > len(rr[i][1]) + 2: done[i] = True
                     if all(done): break
                 _EPI['delta'] = None
-                ok += [c[len(q):].split(b'.')[0].strip() == a[:-1].strip() for c, (q, a) in zip(cur, rr)]
+                def hit(o, n):
+                    o = o.lstrip(); return o.startswith(n) and (len(o) == len(n) or not chr(o[len(n)]).isalnum())
+                ok += [hit(c[len(q):], a[:-1].strip()) for c, (q, a) in zip(cur, rr)]
             return ok
         f2 = lambda v: f"{np.mean(v):.2f}" if len(v) else "n/a"
         ans_te = [r[0] is not None for r in Rte]; ans_tr = [r[0] is not None for r in Rtr]
@@ -224,7 +253,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         b0, b1 = (ms[o][0] / max(1.0, ms[o][1]) / np.log(2) for o in (0, 1))
         nr_open = np.mean([r[0] is not None for r in Rnr]) if Rnr else float('nan'); la_open = np.mean([r[0] is not None for r in Rla]) if Rla else float('nan')
         fire_s = np.mean([r[0] is not None for r in Rs]) if Rs else float('nan')
-        print(f"  [EPISODIC MEMORY | visit {vis + 1}] {len(Wi)} episodes ({mode}, {win}-byte windows) from {len(txts)} stored sentences, {len(uw)} distinct windows; "
+        sub_te = onsub(Rte, LA_te); sub_tr = onsub(Rtr, LA_tr)
+        print(f"  [EPISODIC MEMORY | visit {vis + 1}] (kra159b) {len(Wi)} episodes ({mode} spans) from {len(txts)} stored sentences, {len(uw)} distinct spans; query surprise threshold {QT['thr'] if QT['thr'] is not None else float('nan'):.2f} bits; "
+              f"chosen span inside the subject (evaluation check) held-back {f2(sub_te)}, taught {f2(sub_tr)}; "
               f"key map InfoNCE {nce:.2f} on {len(okw)} recurring windows; adapter fitted on {len(trr)} taught facts (loss {fl:.2f}) || "
               f"HELD-BACK facts (only read; n {len(te)}): memory reads {f2(ans_te)}; open recall from the trunk {f2(te_off)} -> with the memory {f2(te_on)} "
               f"(where it reads: {f2(te_off_r)} -> {f2(te_on_r)}) | TAUGHT (n {len(trs)}): reads {f2(ans_tr)}; {f2(tr_off)} -> {f2(tr_on)} || "
