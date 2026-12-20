@@ -13,6 +13,7 @@ import time
 import math
 import re
 import collections
+import copy
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -2299,6 +2300,20 @@ def _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, 
     if GK is not None:
         try: tw += _dw_gkey_gate(GK, PR2, ch2, ix, rx, N, dev)
         except Exception as e6: tw += f" || GENERIC KEY GATE failed ({type(e6).__name__}: {e6})"[:160]
+        try:                                                                   # kra158c WHERE THE MEMORY LOSES IT: a perfect memory's read = the AFTER code
+            Vm = torch.stack([t[4] for t in sorted(ML, key=lambda t: (t[0], t[1]))]); Lm = torch.tensor([t[2] for t in sorted(ML, key=lambda t: (t[0], t[1]))], device=dev)
+            vn = float((F.normalize(Vm - Vm.mean(0), dim=-1) * AF[Lm]).sum(-1).mean())   #   one mention's value vs its name's average (how noisy a write is)
+            def fa(GKb): return float((GKb['code'][has] * AF[has]).sum(-1).mean())
+            q = [f"one mention's value vs its name's AFTER code cos {vn:.2f}; read vs AFTER code cos at beta {float(getattr(cfg, 'inf_rollout_gkey_beta', 0.5)):g}: {fa(GK):.2f}"]
+            sw = [float(x) for x in str(getattr(cfg, 'inf_rollout_gkey_sweep', '') or '').split(',') if x.strip()]
+            for b9 in sw:                                                      # beta 0 = plain Hebbian sum (no delta rule): an average per key region
+                cfg9 = copy.copy(cfg); setattr(cfg9, 'inf_rollout_gkey_beta', b9); GKb = _dw_gkey(cfg9, ML, E, N, has, d, dev, vis)
+                acc, ns, em, pred = train(GKb['code'], 'MLP', True); hb = acc(hv, GKb['code'])
+                enb = GKb['en'].cpu().numpy(); hs = GKb['has'].cpu().numpy(); rd = enb[:N][hs]; nr = enb[N:]
+                auc = float((rd[:, None] > nr[None]).mean()) if len(rd) and len(nr) else float('nan'); thr = np.quantile(rd, 0.1) if len(rd) else 0.0
+                q.append(f"beta {b9:g}{' (Hebbian sum)' if b9 <= 0 else ''}: read vs AFTER cos {fa(GKb):.2f}, OPEN MLP held back {f2(hb)}, familiarity AUC {auc:.2f}, never-read open {float((nr >= thr).mean()) if len(nr) else float('nan'):.2f}")
+            tw += " || WHERE THE GENERIC MEMORY LOSES IT: " + " | ".join(q)
+        except Exception as e7: tw += f" || GENERIC MEMORY SWEEP failed ({type(e7).__name__}: {e7})"[:160]
     print(f"  [GENERALISATION DIAGNOSTIC | visit {vis + 1}] reading codes from up to {K} read sentences per name ({int(has.sum())} of {N} names found in {len(sids)} stored sentences; "
           f"held back facts {len(hv)}, own source sentence among the sampled {np.mean(src_in) if src_in else float('nan'):.2f}; chance among each relation's answers {ch_:.3f}) || " + " || ".join(out) + tw, flush=True)
 
@@ -2332,7 +2347,9 @@ def _dw_gkey(cfg, ML, E, N, has, d, dev, vis):
             return (t.indices, w) if sp else torch.zeros_like(u).scatter(-1, t.indices, w)
         Km = phi(Km0); KI, KW = phi(Km0, True); Vc = F.normalize(Vm - Vm.mean(0), dim=-1); M = torch.zeros(D, d, device=dev)
         for j in range(len(ML)):                                                # delta rule, one mention at a time, in reading order (only the
-            i_, w_ = KI[j], KW[j]; M[i_] += beta * torch.outer(w_, Vc[j] - w_ @ M[i_])   #   key's k active rows change)
+            i_, w_ = KI[j], KW[j]
+            if beta > 0: M[i_] += beta * torch.outer(w_, Vc[j] - w_ @ M[i_])   #   key's k active rows change)
+            else: M[i_] += torch.outer(w_, Vc[j])                              #   kra158c: beta 0 = Hebbian sum
         Q = phi(E); RD = Q @ M; en = RD.norm(dim=-1)
         same = float((Km * Q[Lm]).sum(-1).mean())                               # write key vs read key of the same name (1 = same rows)
         diff = float((Km * Q[Lm[torch.randperm(len(ML), generator=g).to(dev)]]).sum(-1).mean())
