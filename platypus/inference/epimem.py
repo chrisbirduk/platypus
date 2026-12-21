@@ -248,6 +248,71 @@ def _drift_readout(model, cfg, cap, vis):
             f"(cos >= {famt:g}): " + ", ".join(out) + " (maps fitted on half the spans, tested on the other half)")
 
 
+def _ra_build(model, cfg, Cr, uw, fC, Cz, famt, dev, cap, vis):
+    """kra165: the re-alignment state built with the memory - the old familiarity keys in their top inf_epi_realign_dims whitened directions,
+    anchor spans, and look-alike / invented names with the OLD gate's own false share (the recalibrated cut lets no more through)"""
+    k = int(getattr(cfg, 'inf_epi_realign_dims', 256)); mu = Cr.mean(0); C = torch.cov((Cr - mu).t()); ev, U = torch.linalg.eigh(C)
+    ev, U = ev.flip(0), U.flip(1); k = min(k, Cr.shape[1]); W = (U[:, :k] * (ev[:k].clamp(min=0) + 1e-2 * ev.mean()) ** -0.5).to(dev); mu = mu.to(dev)
+    f = lambda Z: F.normalize((Z.to(dev).float() - mu) @ W, dim=-1)
+    Z = torch.cat([f(Cr[i:i + 8192]) for i in range(0, len(Cr), 8192)])
+    g = torch.Generator().manual_seed(77 + vis); na = min(int(getattr(cfg, 'inf_epi_realign_n', 1500)), len(uw)); ai = torch.randperm(len(uw), generator=g)[:na]
+    anc = [uw[int(i)] for i in ai]; look, never = _drift_fakes(anc, set(uw), 77 + vis, nl=800, nn=400); fk = look + never
+    Fo = fC(_mean_states(model, fk, cap)).to(dev); bf = float(torch.cat([(Fo[i:i + 512] @ Cz.t()).max(-1).values for i in range(0, len(Fo), 512)]).ge(famt).float().mean())
+    return {'live': False, 'f': f, 'Z': Z, 'ai': ai.to(dev), 'anc': anc, 'fakes': fk, 'bf': bf, 'M': None, 't': famt, 'since': 0, 'fits': 0,
+            'every': int(getattr(cfg, 'inf_epi_realign_every', 4000)), 'dims': k, 'last': ''}
+
+
+def _ra_fit(model, cfg, RA, cap, nq):
+    """kra165: refit the map (ridge, new keys -> old keys, on the anchors re-read by today's trunk) and the cut (look-alikes / invented names
+    pass no more often than with the old trunk, at least 2%) when none is fitted or after inf_epi_realign_every queried questions"""
+    RA['since'] += nq
+    if RA['M'] is not None and RA['since'] < RA['every']: return
+    lam = float(getattr(cfg, 'inf_epi_realign_ridge', 0.1)); X = RA['f'](_mean_states(model, RA['anc'], cap)).double(); Y = RA['Z'][RA['ai']].double()
+    M = torch.linalg.solve(X.t() @ X + lam * torch.eye(X.shape[1], dtype=X.dtype, device=X.device), X.t() @ Y).float()
+    Fk = F.normalize(RA['f'](_mean_states(model, RA['fakes'], cap)) @ M, dim=-1)
+    fv = torch.cat([(Fk[i:i + 512] @ RA['Z'].t()).max(-1).values for i in range(0, len(Fk), 512)])
+    RA['t'] = float(torch.quantile(fv.float().cpu(), 1 - max(0.02, RA['bf']))); RA['M'] = M; RA['since'] = 0; RA['fits'] += 1
+    raw = float((F.normalize(X.float(), dim=-1) * Y.float()).sum(-1).mean()); mp = float((F.normalize(X.float() @ M, dim=-1) * Y.float()).sum(-1).mean())
+    RA['last'] = f"fit {RA['fits']}: anchor cosine {raw:.2f} -> {mp:.2f}, cut {RA['t']:.2f} (old gate false share {RA['bf']:.2f})"
+
+
+def _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA):
+    """kra165: keep this memory's query and a fixed question set (held back, never-read, look-alikes) with the answers it gives NOW, so the
+    next sleep can ask them again with the trunk the wake left behind (MEMORY AFTER THE WAKE readout)"""
+    if not int(getattr(cfg, 'inf_epi_wake_readout', 0)): return
+    W = {'q': query, 'cap': cap, 'te': list(te[:200]), 'nrq': list(nrq[:150]), 'la': list(la[:200]), 'txts': txts, 'Si': Si, 'win': win, 'RA': RA}
+    if RA is not None: RA['live'] = False
+    W['build'] = _wq_ask(model, cfg, W); _EPI['wq'] = W
+
+
+def _wq_ask(model, cfg, W):
+    hk = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: W['cap'].__setitem__('h', o_.detach()))
+    try:
+        with torch.no_grad():
+            Rte = W['q']([q for q, a in W['te']]); Rn = W['q'](W['nrq']) if W['nrq'] else []; Rl = W['q'](W['la']) if W['la'] else []
+        rd = [r for r in Rte if r[0] is not None and r[4] >= 0]
+        hold = [a[:-1].strip() in W['txts'][W['Si'][r[4]]] for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
+        an = _ptr_answer(model, cfg, [q for q, a in W['te']], Rte, W['txts'], W['Si'], W['cap'], W['win'])
+        ok = [x == a[:-1].strip() for x, (q, a) in zip(an, W['te'])]
+    finally: hk.remove()
+    m = lambda v: float(np.mean(v)) if len(v) else float('nan')
+    return {'read': len(rd) / max(1, len(Rte)), 'hold': m(hold), 'ptr': m(ok), 'never': m([r[0] is not None for r in Rn]), 'look': m([r[0] is not None for r in Rl]), 'n': len(Rte)}
+
+
+def _wake_readout(model, cfg, vis):
+    """kra165 MEMORY AFTER THE WAKE (readout; inf_epi_wake_readout): the previous sleep's memory asked the same questions again by the trunk
+    the wake left behind - with the fixed familiarity cut (as before kra165) and with the live re-aligned gate (inf_epi_realign)"""
+    W = _EPI['wq']; RA = W['RA']; b = W['build']; f = lambda r: f"read {r['read']:.2f}, recall holds the answer {r['hold']:.2f}, pointer right {r['ptr']:.2f} | never-read read {r['never']:.2f}, look-alikes read {r['look']:.2f}"
+    out = [f"  [MEMORY AFTER THE WAKE | visit {vis + 1}] (kra165) the previous memory, {b['n']} held-back questions + never-read + look-alikes || AT THE SLEEP THAT BUILT IT: {f(b)}"]
+    was = RA['live'] if RA is not None else None
+    if RA is not None: RA['live'] = False
+    out.append(f"    AFTER THE WAKE, fixed cut: {f(_wq_ask(model, cfg, W))}")
+    if RA is not None:
+        RA['live'] = True; RA['M'] = None; r = _wq_ask(model, cfg, W); RA['live'] = was
+        out.append(f"    AFTER THE WAKE, RE-ALIGNED gate ({RA['dims']} dims, {len(RA['anc'])} anchors; {RA['last']}): {f(r)}")
+    return out
+
+
 def _drift_fakes(spans, known, seed, nl=800, nn=600):
     """kra164c: one-letter look-alikes of anchor spans and invented syllable names, none of them a stored span"""
     import random as _r; rs = _r.Random(seed); look = []
@@ -482,6 +547,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         it_all = [x9 for x9 in S_.get('it', []) if x9.get('k') != 'inf' and not int(x9.get('dep', 0) or 0) and not x9.get('gone')]
         cap = {}; hks.append(model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach())))
         pers9 = mode == str(getattr(cfg, 'inf_epi_persist_mode', 'names'))
+        if pers9 and _EPI.get('wq'):
+            try:
+                for l9 in _wake_readout(model, cfg, vis): print(l9, flush=True)
+            except Exception as e9: print(f"  [MEMORY AFTER THE WAKE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+            _EPI['wq'] = None
         if pers9 and int(getattr(cfg, 'inf_epi_drift_readout', 0)):
             try:
                 dr9 = _drift_readout(model, cfg, cap, vis)
@@ -563,6 +633,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         qdv9 = int(getattr(cfg, 'inf_epi_query_dev', 1)); qd9 = dev if qdv9 else torch.device('cpu')   # kra164b: the recall matrices on the model's device,
         KKq, Vzq, Czq, EWq, cfq = (x.to(qd9) for x in (KK, Vz, Cz, EW, cntf))   #   every chosen query batched (was one CPU softmax over every episode per question)
         oW9 = torch.argsort(Wi, stable=True); sW9 = torch.cat([torch.zeros(1, dtype=torch.long), torch.bincount(Wi, minlength=len(uw)).cumsum(0)])
+        RA = None
+        if pers9 and int(getattr(cfg, 'inf_epi_realign', 0)):                # kra165 LIVE RE-ALIGNMENT of the familiarity gate (kra164c grid, GPU visit 2:
+            try:                                                               #   ridge map in the old keys' top 256 whitened directions from 1500 anchors +
+                RA = _ra_build(model, cfg, Cr, uw, fC, Czq, famt, qd9, cap, vis)  #   a cut recalibrated on look-alikes: familiar 0.00 -> 0.87, false as before)
+            except Exception as e9: print(f"  [RE-ALIGNMENT | visit {vis + 1}] setup failed: {type(e9).__name__}: {e9}"[:300], flush=True); RA = None
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
             its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
@@ -579,8 +654,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             _passes(model, qs, cap, fn)
             out = [(None, -1, float('nan'), b'', -1, -1, -1)] * len(qs)
             if not cand: return out
-            Cq = fC(_mean_states(model, [c[3] for c in cand], cap))
-            sup = torch.cat([(((Cq[i:i + 512].to(qd9) @ Czq.t()) >= famt).float() @ cfq).cpu() for i in range(0, len(Cq), 512)])
+            Cq0 = _mean_states(model, [c[3] for c in cand], cap); Cq = fC(Cq0)
+            if RA is not None and RA['live']:                                  # kra165: the drifted trunk's span keys mapped back, recalibrated cut
+                _ra_fit(model, cfg, RA, cap, len(qs)); Gq = F.normalize(RA['f'](Cq0.to(qd9)) @ RA['M'], dim=-1)
+                sup = torch.cat([(((Gq[i:i + 512] @ RA['Z'].t()) >= RA['t']).float() @ cfq).cpu() for i in range(0, len(Gq), 512)])
+            else: sup = torch.cat([(((Cq[i:i + 512].to(qd9) @ Czq.t()) >= famt).float() @ cfq).cpu() for i in range(0, len(Cq), 512)])
             Kq = F.normalize(Wk(fK(torch.stack([c[2] for c in cand]))), dim=-1); best = {}; unk = set()
             for j, (qi, t, _, wb, su) in enumerate(cand):                     # kra159c: a span the memory does not know (no re-read match) means
                 s9 = float(sup[j])                                             #   an unknown name in the question: the memory ABSTAINS; else the
@@ -623,6 +701,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             return [r[1] < LA[k] for k, r in enumerate(R) if r[0] is not None]
         if int(getattr(cfg, 'inf_distill_read_recall_on', 0)) and mode == str(getattr(cfg, 'inf_epi_persist_mode', 'names')):
             def _recall(qs):                                                   # kra162 STEP 2: the memory kept for the next wake - the stored sentence
+                if RA is not None: RA['live'] = True                           # kra165: waking recalls use the re-aligned gate
                 hk_ = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))   #   the read attends to most,
                 try:                                                           #   or None where the memory abstains (an unknown name)
                     with torch.no_grad(): R_ = query(list(qs))
@@ -636,6 +715,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             if int(getattr(cfg, 'inf_epi_pointer', 0)):                        # kra163i: the pointer is trained every sleep, lean or not
                 with torch.no_grad(): Rtr9 = query([q for q, a in tr[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]])
                 pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis)
+            if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
             print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}", flush=True)
             return
         smp = txts[-100:]
@@ -813,6 +893,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
               " || UNKNOWN SPANS' trunk surprise (nats per byte, median / n; abstain at >= " + f"{unk_t:g}): " + " | ".join(f"{k} {np.median(v):.2f} / {len(v)}" if v else f"{k} - / 0" for k, v in US.items()) + " || V3 THREE-WAY, same episodes (context decoding, where the memory reads): " + " | ".join(v3) + f" || TWO STEPS through the memory (context decoding twice, chains never taught): {two9} [{time.time() - t0:.0f}s]", flush=True)
         if rd9: print(f"  [READING FROM CONTEXT | visit {vis + 1}] (kra163g) {rd9}", flush=True)
         if pa9: print(pa9, flush=True)
+        if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
     except Exception as e:
         _fail("inference.epimem"); import traceback, os; (traceback.print_exc() if os.environ.get("EPI_TB") else None); print(f"  [EPISODIC MEMORY] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     finally:
