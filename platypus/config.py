@@ -617,7 +617,7 @@ class Config:
                                    #   picks the answer's start (the reader's name span there); kept across sleeps, retrained each sleep on taught
                                    #   facts whose recall holds the answer (rd1: held back 0.72 end to end vs 0.08 for the trunk decoding)
     inf_epi_pointer_n=800          #     taught facts per fit
-    inf_epi_pointer_steps=400      #     steps (half when warm-started)
+    inf_epi_pointer_steps=400      #     steps per fit (warm or new)
     inf_epi_drift_readout=0        # kra163i KEY DRIFT readout: the previous memory's span keys re-read by today's trunk, raw / rotation / ridge linear map
     inf_epi_realign_ridge=0.1      #     ridge of the linear map
     inf_epi_reading=0              # kra163g READING FROM CONTEXT readout: decoding with the TRUE source sentence, decoding split by whether the recall

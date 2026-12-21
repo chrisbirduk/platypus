@@ -199,7 +199,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis):
         with torch.no_grad():
             for W_ in (P['Wq'], P['Wk']): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
     opt = torch.optim.Adam(list(P['Wq'].parameters()) + list(P['Wk'].parameters()), lr=3e-3); g2 = torch.Generator().manual_seed(int(cfg.seed) + 77 + vis); lt = float('nan')
-    for st in range(int(getattr(cfg, 'inf_epi_pointer_steps', 400)) // (2 if warm else 1)):
+    for st in range(int(getattr(cfg, 'inf_epi_pointer_steps', 400))):   # full steps when warm too (k163 visit 5: half steps left loss 1.20, held back 0.70 vs 0.77)
         bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2).tolist(); loss = 0.0; n9 = 0
         for i in bi:
             fq, fk = Fz[i]; p = items[i][2]
