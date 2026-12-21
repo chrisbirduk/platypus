@@ -4235,7 +4235,9 @@ def distill_wake_loss(model, cfg):
                             rec9 = rc9.get(q9); st9 = _E9['rstat']
                             if rec9 is None: st9[1] += 1; src9 = b''
                             else:
-                                st9[0] += 1; st9[2] += int(a9.split(b'.')[0].strip() in rec9); src9 = bytes(rec9)
+                                hit9 = a9.split(b'.')[0].strip() in rec9; st9[0] += 1; st9[2] += int(hit9); src9 = bytes(rec9)
+                                if hit9 or not int(getattr(cfg, 'inf_epi_use_verify', 1)):   # kra163 NEED: a VERIFIED recall counts as use of the
+                                    u9 = _E9.setdefault('use', {}); u9[src9] = u9.get(src9, 0.0) + 1.0   #   recalled sentence (retention)
                     vsr9 = vsr if stg >= 2 else 0.0
                     sjs = _RD_SUBJ.get(it[3], b''); ans9 = a9.split(b'.')[0]; swp9 = False
                     if swr > 0 and rs.rand() < swr and len(sjs) >= 3 and len(ans9) >= 2 and sjs in src9 and ans9 in src9 and sjs in q9 and sjs != ans9:

@@ -111,6 +111,52 @@ def _whiten(ref, vf=1.0, eps=1e-2):
     return (lambda Z: F.normalize((Z - mu) @ Wm, dim=-1)), Wm.shape[1]
 
 
+def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
+    """kra163 RETENTION (inf_epi_retain 'gainneed'; offline neuro_mem: recall 0.92 vs 0.38 for the most recent, at a quarter of the room).
+    NOVELTY TAG, set once when a sentence is first a candidate: the trunk's surprise on it (bits per byte relative to the median of the
+    sentences tagged with it). NEED: decayed count of VERIFIED recalls (kra162 step-2 rows whose recalled sentence held the answer;
+    unverified recalls do not count). SCORE = need + inf_epi_keep_lam * novelty. FLOOR: every name span the byte-name reader finds keeps its
+    best-scored sentence (the last sentence of its kind is never dropped), then the rest fill by score. Returns (kept items, report line)."""
+    t0 = time.time(); tag = _EPI.setdefault('nov', {}); use = _EPI.setdefault('use', {}); spc = _EPI.setdefault('spans', {})
+    if _EPI.get('use_vis') != vis:                                             # one decay per sleep (the readout runs once per write mode)
+        dk9 = float(getattr(cfg, 'inf_epi_use_decay', 0.7))
+        for b in list(use): use[b] *= dk9
+        _EPI['use_vis'] = vis
+    bs = [_sb(x9) for x9 in it_all]
+    new = [b for b in dict.fromkeys(bs) if b not in tag and len(b) > win + 2]
+    if new:
+        su = {}
+        def fn(i, b, h, sp): su[i] = float(sp.mean()) if sp.numel() else float('nan')
+        with torch.no_grad(): _passes(model, new, cap, fn, bs=128)
+        v9 = [x for x in su.values() if x == x]; med = float(np.median(v9)) if v9 else 1.0
+        for i, b in enumerate(new): x = su.get(i, med); tag[b] = (x if x == x else med) / max(med, 1e-6)
+    lam = float(getattr(cfg, 'inf_epi_retain_lam', 1.0))
+    sc = np.array([use.get(b, 0.0) + lam * tag.get(b, 1.0) for b in bs]); order = np.argsort(-sc, kind='stable')
+    keep, cov = [], set()
+    for j in order:                                                            # FLOOR: the best sentence of each name span not yet covered
+        b = bs[j]; sp9 = spc.get(b)
+        if sp9 is None: sp9 = spc[b] = frozenset(bytes(b[x:t + 1]) for x, t in _wspans(b, len(b), 'names', win))
+        if sp9 and not sp9 <= cov: keep.append((len(sp9 - cov), j)); cov |= sp9
+    nfloor = len(keep)                                                         # floor over room: the sentences that covered the most new spans first
+    keep = [j for nw, j in sorted(keep, key=lambda x: (-x[0], -sc[x[1]]))][:n9]; ks = set(keep)
+    kb = {bs[j] for j in ks}
+    for j in order:                                                            # the rest by score; an exact repeat of a kept sentence takes no room
+        if len(ks) >= n9: break
+        if j not in ks and bs[j] not in kb: ks.add(j); kb.add(bs[j])
+    sel = sorted(ks); rec = set(range(len(bs) - n9, len(bs)))
+    # EVALUATION ONLY: held-back questions whose subject's name occurs in the kept sentences, against the most recent inf_epi_n
+    jk = b'\n'.join(bs[j] for j in sel); jr = b'\n'.join(bs[len(bs) - n9:]); subs = [str(e['A']).encode('latin-1', 'replace') for e in hf][:300]
+    c_gn = np.mean([s9 in jk for s9 in subs]) if subs else float('nan'); c_rc = np.mean([s9 in jr for s9 in subs]) if subs else float('nan')
+    vh = {}
+    for j in sel: v_ = int(it_all[j].get('v', -1)); vh[v_] = vh.get(v_, 0) + 1
+    nu = sum(1 for b in use if use[b] > 0)
+    rep = (f"  [EPISODIC MEMORY, RETENTION | visit {vis + 1}] (kra163 inf_epi_retain gainneed) {len(bs)} stored sentences, room {n9}: kept by novelty tag + verified use "
+           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}; "
+           f"{len(set(sel) & rec)} of the kept are among the most recent {n9}; kept by visit read {dict(sorted(vh.items()))}; sentences with verified use {nu}; "
+           f"newly tagged {len(new)} || EVALUATION: held-back subjects present in the memory's sentences {c_gn:.2f} vs most recent only {c_rc:.2f} (n {len(subs)}) [{time.time() - t0:.0f}s]")
+    return [it_all[j] for j in sel], rep
+
+
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
@@ -119,10 +165,14 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         n9 = int(getattr(cfg, 'inf_epi_n', 30000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))
         cmax = int(getattr(cfg, 'inf_epi_cmax', 64)); tau = float(getattr(cfg, 'inf_epi_tau', 0.02)); famt = float(getattr(cfg, 'inf_epi_fam', 0.95))
         vf = float(getattr(cfg, 'inf_epi_vf', 1.0))
-        it9 = [x9 for x9 in S_.get('it', []) if x9.get('k') != 'inf' and not int(x9.get('dep', 0) or 0) and not x9.get('gone')][-n9:]
+        it_all = [x9 for x9 in S_.get('it', []) if x9.get('k') != 'inf' and not int(x9.get('dep', 0) or 0) and not x9.get('gone')]
+        cap = {}; hks.append(model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach())))
+        keep9 = str(getattr(cfg, 'inf_epi_retain', 'recent')); ret9 = ''
+        if keep9 == 'gainneed' and len(it_all) > n9: it9, ret9 = _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf)
+        else: it9 = it_all[-n9:]
         txts = [b for b in (_sb(x9) for x9 in it9) if len(b) > win + 2]
         if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
-        cap = {}; hks.append(model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach())))
+        if ret9: print(ret9, flush=True)
         Kr, Vr, Wb, Si, Es = [], [], [], [], []                                # raw keys, values, span bytes, sentence index, span surprise per episode
         def ep(i, b, h, sp):                                                   # kra159b: one episode per word / unit SPAN (key = its mean state)
             Le = h.shape[0]

@@ -609,6 +609,12 @@ class Config:
                                    #     (the stored sentence its read attends to most; none where it abstains) - the trunk learns to answer from its own recall
     inf_distill_read_recall_on=0   #     keep the memory built in the sleep readout for the next wake (needed by inf_distill_read_recall)
     inf_epi_persist_mode='names'   #     which write gate's memory is kept
+    inf_epi_retain='recent'          # kra163 RETENTION: which stored sentences the episodic memory is built from when they outnumber inf_epi_n:
+                                   #   'recent' = the last inf_epi_n; 'gainneed' = novelty tag at first sight + verified use, with a floor
+                                   #   (every name span keeps its best sentence) - offline: recall 0.92 vs 0.38 at a quarter of the room
+    inf_epi_retain_lam=1.0         #     weight of the novelty tag against the use count
+    inf_epi_use_decay=0.7          #     verified-use counts decay by this factor each sleep
+    inf_epi_use_verify=1           #     count a recall as use only when the recalled sentence held the answer (check before strengthening)
     inf_epi_cmax_q=512             #     kra159b: a query span may match at most this many stored episodes
     inf_epi_lr=0.003               #     adapter rate
     inf_rollout_gkey_famh=256      #     familiarity key map: hidden width (0 = linear); trained with a margin so other names score low
