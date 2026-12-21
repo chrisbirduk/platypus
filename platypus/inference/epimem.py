@@ -157,7 +157,7 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     return [it_all[j] for j in sel], rep
 
 
-def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win):
+def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win, sets=None, RS=None, query=None):
     """kra163g READING FROM CONTEXT (evaluation; the teacher's facts find the TRUE source: a stored sentence holding the subject and the answer).
     (1) context decoding with the TRUE source before the question: the trunk's reading alone, retrieval perfect;
     (2) context decoding with the memory's recalled sentence, split by whether it holds the answer;
@@ -236,11 +236,60 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
     pt_true, pa_true = point(te_true) if te_true else ([], [])
     pt_rec, pa_rec = point([(c, qa[0], qa[1]) for row, h9, c, qa in rh]) if rh else ([], [])
     pt_rec_h = [o for o, x in zip(pt_rec, rh) if x[1]]
+    extra = []                                                                 # kra163h VALIDATION: unfamiliar question wordings, two steps
+    if sets and RS:
+        from platypus.inference.namemem import _NM_PARA
+        for k9, v9 in sets.items():
+            if not v9 or k9 not in RS: continue
+            ev9 = [e for e in hf[:300] if (k9 != 'paraphrased relation' or e['r'] in _NM_PARA)][:len(v9)]
+            rec9, tru9 = [], []
+            for (q, a), r, e in zip(v9, RS[k9], ev9):
+                room = L0 - len(q) - len(a) - 6
+                if room < 8: continue
+                if r[0] is not None and r[4] >= 0: rec9.append((txts[Si[r[4]]][-room:], q, a))
+                s0 = src_of(e); c0 = fit(s0, q, a) if s0 else None
+                if c0: tru9.append((c0[0], q, a))
+            pr9 = point(rec9)[0] if rec9 else []; pt9 = point(tru9)[0] if tru9 else []
+            extra.append(f"{k9}: pointer on the RECALLED sentence {f2(pr9)} (n {len(rec9)} read of {len(v9)}), on the TRUE source {f2(pt9)}")
+    if query is not None:
+        byA = {}
+        for e in fs + hf: byA.setdefault(e['A'], []).append(e)
+        heldA = {(e['A'], e['r']) for e in hf}; ch = []
+        for e1 in fs + hf:
+            for e2 in byA.get(e1['ans'], []):
+                if e2['ans'] != e1['A']: ch.append((e1, e2))
+        rs9 = np.random.RandomState(int(cfg.seed) + 9898); ch = [ch[i] for i in rs9.permutation(len(ch))[:300]] if ch else []
+        def hop(qs):                                                           # recall + point -> answer bytes (None where the memory abstains)
+            with torch.no_grad(): R = query(qs)
+            items, idx = [], []
+            for i, (q, r) in enumerate(zip(qs, R)):
+                if r[0] is None or r[4] < 0: continue
+                room = L0 - len(q) - 40
+                if room < 8: continue
+                items.append((txts[Si[r[4]]][-room:], q)); idx.append(i)
+            ans = [None] * len(qs)
+            if items:
+                F9 = feats(items)
+                with torch.no_grad():
+                    for (c, q), (fq, fk), i in zip(items, F9, idx): ans[i] = extract(c, int(scores(fq, fk).argmax()))
+            return ans
+        if ch:
+            q1 = [(f"{a['A']} {a['r']} ").encode('latin-1', 'replace') for a, b in ch]; a1 = hop(q1)
+            q2 = [(x + b' ' + str(b['r']).encode('latin-1', 'replace') + b' ') if x else b'' for x, (a, b) in zip(a1, ch)]
+            keep = [i for i, x in enumerate(q2) if x]; a2 = [None] * len(ch)
+            if keep:
+                for i, x in zip(keep, hop([q2[i] for i in keep])): a2[i] = x
+            kinds = {}
+            for (a, b), x1, x2 in zip(ch, a1, a2):
+                k = ('H' if (a['A'], a['r']) in heldA else 'T') + ('H' if (b['A'], b['r']) in heldA else 'T')
+                kinds.setdefault(k, []).append((x1 == str(a['ans']).encode('latin-1', 'replace'), x2 == str(b['ans']).encode('latin-1', 'replace')))
+            extra.append("TWO STEPS recall -> point -> recall -> point (no name list; T taught, H only read): " +
+                         "; ".join(f"{k} {f2([y for x, y in v])} (hop 1 {f2([x for x, y in v])}, n {len(v)})" for k, v in sorted(kinds.items())))
     return (f"held-back (n {len(TE)}): TRUE SOURCE before the question (retrieval perfect; n {len(rows1)}) - trunk decodes {f2(true_dec)} || "
             f"the memory's RECALLED sentence (n {len(rh)}): holds the answer {f2([x[1] for x in rh])}; trunk decodes {f2(hold)} where it holds the answer, {f2(nohold)} where not || "
             f"LEARNED POINTER (attention from the question over the context bytes; trained on {len(trc)} taught facts with their source, loss {lt:.2f}, "
             f"taught start found {f2(tr_at)}): held-back TRUE SOURCE right {f2(pt_true)} (start found {f2(pa_true)}); RECALLED sentence right {f2(pt_rec)} "
-            f"(where it holds the answer {f2(pt_rec_h)})")
+            f"(where it holds the answer {f2(pt_rec_h)})" + ("".join(" || " + x for x in extra)))
 
 
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
@@ -501,7 +550,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         rd9 = ''
         if int(getattr(cfg, 'inf_epi_reading', 0)):                           # kra163g READING FROM CONTEXT readout
             hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
-            try: rd9 = _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win)
+            try: rd9 = _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win, sets=sets, RS=RS, query=query)
             except Exception as e9: rd9 = f"failed: {type(e9).__name__}: {e9}"[:300]
             finally: hk8.remove()
         trs = list(range(min(200, len(tr)))); tr_off = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], False); tr_on = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], True)
