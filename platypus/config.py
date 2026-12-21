@@ -1306,6 +1306,10 @@ class Config:
     inf_hjepa=0                     # 18 Dec kra149 HIERARCHICAL JEPA KEY (needs film_k > 0): 1 = the FiLM code of every block comes from the closed-form slow code
                                     #   of that block's own states (causal, label-free) instead of the domain label; 2 = key + label code; 3 = key fitted and observed only (FiLM keeps the label); 0 = label (off)
     hj_warm=100                     #   first fit after this many steps of the first visit; refit at every visit end
+    hj_fast=1                       # 21 Dec kra163f SPEED: the key's two-stage average by an exact chunked scan (O(T x 64) per position) instead of
+                                    #   the (T x T) kernel; same key to float rounding
+    hj_graphs=0                     # 21 Dec kra163f SPEED: keep the generation CUDA graphs (cd_graph, samp_graph) on with the key - its parameters and
+                                    #   the sampler's carried state are updated IN PLACE; the graphs' self-checks fall back to eager on any mismatch
     hj_res=256                      #   reservoir of raw training windows the key is refitted on (recomputed with the current weights)
     hj_alpha=0.0625                 #   rate of the causal two-stage exponential average that turns the slow features into the key
     hj_past=16                      #   CCA views: mean of the last hj_past states ...

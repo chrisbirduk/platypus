@@ -144,11 +144,14 @@ def run(cfg):
         else:
             for i_,b_ in enumerate(model.blocks): b_._hj_i=i_
             _HJ.update(nb=len(model.blocks),det_on=bool(int(getattr(cfg,'hj_detect',0))),true_sw=None)
-            for k_ in ('cd_graph','samp_graph'):
-                if getattr(cfg,k_,False): setattr(cfg,k_,False)
+            from platypus.protection import _HJ as _HJ9
+            _HJ9['fast']=bool(int(getattr(cfg,'hj_fast',0))); _HJ9['graphs']=bool(int(getattr(cfg,'hj_graphs',0)))   # kra163f
+            if not _HJ9['graphs']:                                           # (hj_graphs 1: generation graphs stay on - the key's parameters and the
+                for k_ in ('cd_graph','samp_graph'):                         #   sampler's carried state live in persistent buffers updated in place;
+                    if getattr(cfg,k_,False): setattr(cfg,k_,False)          #   the graphs' own self-checks fall back to eager on any mismatch)
             print(f"  [hierarchical key] on (inf_hjepa {int(cfg.inf_hjepa)}: {({1:'the key replaces the domain label code',2:'key + label code',3:'key observed only, FiLM keeps the label'}).get(int(cfg.inf_hjepa),'?')}; "
                   f"k {int(cfg.film_k)}, rate {float(cfg.hj_alpha):.3f}, past {int(cfg.hj_past)} / future {int(cfg.hj_fut)}, first fit at step {int(cfg.hj_warm)}, "
-                  f"{int(cfg.hj_res)} windows; CUDA graphs off)")
+                  f"{int(cfg.hj_res)} windows; fast key {int(getattr(cfg,'hj_fast',0))}; CUDA graphs {'ON (in-place key buffers)' if int(getattr(cfg,'hj_graphs',0)) else 'off'})")
     _DP2['on']=int(cfg.dp_steps)>=2
     if cfg.pu_k>0: print(f"  [private trunk units] {cfg.pu_k} private MLP units per domain in every block")
     for i_,b in enumerate(model.blocks): b.__dict__['_xdg_i']=i_

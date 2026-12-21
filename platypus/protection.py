@@ -237,6 +237,33 @@ def _hj_kernel(T,a,device):
         w_=1.0-(1.0-a)**(t_+1.0); D_=torch.diag(1.0/w_)
         K_=(D_@Kr@D_@Kr).float().to(device); _HJ['K'][k_]=(K_,Kr.float().to(device),w_.float().to(device)); K_=_HJ['K'][k_]
     return K_
+def _hj_ema(y,a,C=64):
+    """21 Dec kra163f FAST KEY (hj_fast): e_t = (1-a) e_(t-1) + a y_t (e_(-1) = 0) for y (B, T, k), EXACT, in chunks of C positions:
+    a C x C kernel inside each chunk plus the carried state between chunks (an n x n decay matrix over the chunk ends) - O(T C k)
+    instead of the (T x T) kernel's O(T^2 k), and no T x T matrix per window length."""
+    B_,T,k=y.shape; n=(T+C-1)//C; pad=n*C-T; dev=y.device
+    kk=('ema',C,float(a),str(dev),n); Z=_HJ['K'].get(kk)
+    if Z is None:
+        i_=torch.arange(C,dtype=torch.float64); d_=i_[:,None]-i_[None,:]
+        Kc=torch.where(d_>=0,a*(1.0-a)**d_.clamp(min=0),torch.zeros((),dtype=torch.float64)).float().to(dev)
+        dec=((1.0-a)**(i_+1.0)).float().to(dev)                                # carry-in weight at each position of a chunk
+        j_=torch.arange(n,dtype=torch.float64); e_=j_[:,None]-1.0-j_[None,:]        # chunk c receives chunk c' < c's end with (1-a)^(C (c-1-c'))
+        M=torch.where(e_>=0,(1.0-a)**(C*e_.clamp(min=0)),torch.zeros((),dtype=torch.float64)).float().to(dev)
+        Z=(Kc,dec,M); _HJ['K'][kk]=Z
+    Kc,dec,M=Z
+    yp=torch.nn.functional.pad(y,(0,0,0,pad)).view(B_,n,C,k)
+    loc=torch.einsum('ij,bnjk->bnik',Kc,yp)                                     # zero carry-in
+    car=torch.einsum('cd,bdk->bck',M,loc[:,:,-1])                              # state entering each chunk (exact: ends compose)
+    return (loc+dec[None,None,:,None]*car[:,:,None,:]).reshape(B_,n*C,k)[:,:T]
+def _hj_apply(y,a):
+    """the two-stage bias-corrected average z = D K D K y, by the chunked scan (hj_fast) or the (T x T) kernel; also (e1, w, e2) for
+    the recurrent sampler's state"""
+    T=y.shape[1]
+    if _HJ.get('fast'):
+        w_=1.0-(1.0-a)**(torch.arange(T,device=y.device,dtype=torch.float32)+1.0)
+        e1=_hj_ema(y,a); e2=_hj_ema(e1/w_[None,:,None],a); return e2/w_[None,:,None],e1,w_,e2
+    K_,Kr,w_=_hj_kernel(T,a,y.device)
+    e1=torch.einsum('ts,bsk->btk',Kr,y); e2=torch.einsum('ts,bsk->btk',Kr,e1/w_[None,:,None]); return e2/w_[None,:,None],e1,w_,e2
 def hj_key(b,hn,P=None,mu=None,c=None,ns_=None):
     """The key of block b for every position of hn (B, T, d) -> (B, T, k), or None before the first fit. In the recurrent sampler
     (_HJ['rec']) the two averages are carried from step to step (in-place, per block)."""
@@ -251,12 +278,14 @@ def hj_key(b,hn,P=None,mu=None,c=None,ns_=None):
         if T==1 and st is not None and st[0].shape[0]==Bn:
             e1,w,e2=st; e1.mul_(1.0-a).add_(y[:,0],alpha=a); w.mul_(1.0-a).add_(a); e2.mul_(1.0-a).add_(e1/w,alpha=a)
             return ((e2/w)+c)[:,None,:]
-        K_,Kr,w_=_hj_kernel(T,a,y.device)
-        e1=torch.einsum('ts,bsk->btk',Kr,y); m1=e1/w_[None,:,None]; e2=torch.einsum('ts,bsk->btk',Kr,m1)
-        _HJ['st'][bi]=(e1[:,-1].clone(),torch.full((Bn,1),float(w_[-1]),device=y.device),e2[:,-1].clone())
-        return e2/w_[None,:,None]+c
-    K_,_,_=_hj_kernel(T,a,y.device)
-    z=torch.einsum('ts,bsk->btk',K_,y)+c
+        z0,e1,w_,e2=_hj_apply(y,a)
+        if _HJ.get('graphs'):                                                    # kra163f: the carried state in PERSISTENT buffers per (block, rows),
+            bf=_HJ.setdefault('stbuf',{}); kb=(bi,Bn,int(y.shape[-1]),str(y.device))   #   filled in place, so a recorded sampler graph
+            if kb not in bf: bf[kb]=(torch.zeros(Bn,y.shape[-1],device=y.device),torch.zeros(Bn,1,device=y.device),torch.zeros(Bn,y.shape[-1],device=y.device))
+            s0,s1,s2=bf[kb]; s0.copy_(e1[:,-1]); s1.fill_(float(w_[-1])); s2.copy_(e2[:,-1]); _HJ['st'][bi]=(s0,s1,s2)   #   updates live state
+        else: _HJ['st'][bi]=(e1[:,-1].clone(),torch.full((Bn,1),float(w_[-1]),device=y.device),e2[:,-1].clone())
+        return z0+c
+    z=_hj_apply(y,a)[0]+c
     w_=int(_HJ.get('want',0) or 0)
     if w_>0 and _HJ.get('det_on') and bi==_HJ.get('nb',0)-1 and torch.is_grad_enabled() and cap_ is None and T>=8 and Bn>=w_:   # SWITCH DETECTOR: the
         _HJ['live']=z[:w_,T//2:].mean((0,1)).detach(); _HJ['want']=0      #   step's MAIN forward only (its first rows are the real batch; later forwards
@@ -312,7 +341,7 @@ def hj_fit(model,cfg,tag=''):
             e,V=torch.linalg.eigh(C+rg*torch.eye(d,dtype=C.dtype,device=C.device)*float(C.diagonal().mean())); return V@torch.diag(e.clamp(min=1e-12)**-0.5)@V.T
         Sx=isq(Cxx); U,sv,_=torch.linalg.svd(Sx@Cxy@isq(Cyy))
         Pn=(Sx@U[:,:k_]).float()
-        zn=torch.einsum('ts,bsk->btk',_hj_kernel(T,_HJ['a'],dev)[0],(Hs-mu)@Pn)
+        zn=_hj_apply((Hs-mu)@Pn,_HJ['a'])[0]
         sd=zn.reshape(-1,k_).std(0).clamp(min=1e-6); Pn=Pn/sd; zn=zn/sd; cn=torch.zeros(k_,device=dev)
         r2=float('nan')
         if int(cfg.hj_remap) and bi in _HJ['P'] and not _HJ.get('boot'):
@@ -321,7 +350,9 @@ def hj_fit(model,cfg,tag=''):
             M_=torch.linalg.lstsq(A_,Zo).solution; Pn=(Pn.double()@M_[:k_]).float(); cn=M_[k_].float()
             zn=(zn.reshape(-1,k_).double()@M_[:k_]+M_[k_]).float().reshape(N,T,k_)
             r2=1.0-float(((zn.reshape(-1,k_)-zo.reshape(-1,k_))**2).sum()/((zo.reshape(-1,k_)-zo.reshape(-1,k_).mean(0))**2).sum().clamp(min=1e-12))
-        _HJ['P'][bi]=Pn; _HJ['mu'][bi]=mu; _HJ['c'][bi]=cn
+        if _HJ.get('graphs') and bi in _HJ['P'] and _HJ['P'][bi].shape==Pn.shape and not _HJ.get('boot'):   # kra163f: refit IN PLACE, so recorded
+            _HJ['P'][bi].copy_(Pn); _HJ['mu'][bi].copy_(mu); _HJ['c'][bi].copy_(cn)   #   generation graphs read the new key
+        else: _HJ['P'][bi]=Pn; _HJ['mu'][bi]=mu; _HJ['c'][bi]=cn
         _HJ.setdefault('r2',{})[bi]=r2
         zm=zn[:,T//2:].mean(1).double(); doms=sorted(set(Dm.tolist())); acc=float('nan')     # READOUT: nearest domain centroid, two halves
         if len(doms)>1:
