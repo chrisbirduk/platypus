@@ -484,6 +484,15 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     if su >= unk_t: unk.add(qi)                                #   never read) makes it abstain; an unfamiliar ordinary word does not
                     continue
                 if s9 <= cmq and (qi not in best or (s9, -su) < (best[qi][1], -best[qi][2])): best[qi] = (j, s9, su)
+            if int(getattr(cfg, 'inf_epi_query_from_span', 0)) and best:      # kra163j RE-READ FROM THE NAME: the chosen span's contextual query
+                sel9 = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]   #   state re-read with the question cut to start at the span (the
+                tx9 = [bytes(qs[qi][cand[j][1] + 1 - len(cand[j][3]):]) for qi, j in sel9]   #   trunk is causal: a frame before the name - "according
+                ln9 = [len(cand[j][3]) for qi, j in sel9]; st9 = [None] * len(sel9)   #   to the notes, X ..." - changes the name's state; rd2: retrieval 0.37-0.40
+                def fn9(i, b, h, sp): L9 = min(ln9[i], h.shape[0]); st9[i] = h[:L9].mean(0).cpu() if L9 > 0 else None   #   vs 0.80 name first)
+                if tx9: _passes(model, tx9, cap, fn9)
+                with torch.no_grad():
+                    for (qi, j), v9 in zip(sel9, st9):
+                        if v9 is not None: Kq[j] = F.normalize(Wk(fK(v9[None].float())), dim=-1)[0]
             for qi, (j, s9, su) in best.items():
                 if qi in unk: continue
                 w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1)[0]

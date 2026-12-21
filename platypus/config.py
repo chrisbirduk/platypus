@@ -611,6 +611,8 @@ class Config:
                                    #     memory abstains) the row keeps its own stored source (0: recall always, abstain = closed-book)
     inf_distill_read_recall_on=0   #     keep the memory built in the sleep readout for the next wake (needed by inf_distill_read_recall)
     inf_epi_persist_mode='names'   #     which write gate's memory is kept
+    inf_epi_query_from_span=0      # kra163j: the memory's contextual query re-read from the chosen name onwards (a frame before the name no longer
+                                   #   changes the query; rd2 name-not-first retrieval 0.37-0.40 vs 0.80)
     inf_epi_pointer=0              # kra163i THE POINTER AS THE MEMORY'S ANSWER PATH: attention from the question over the recalled sentence's bytes
                                    #   picks the answer's start (the reader's name span there); kept across sleeps, retrained each sleep on taught
                                    #   facts whose recall holds the answer (rd1: held back 0.72 end to end vs 0.08 for the trunk decoding)
