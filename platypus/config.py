@@ -826,6 +826,8 @@ class Config:
     inf_jd_rng_iso=0        # 17 Dec kra129: the JEPA dream selector trained on a forked, seeded torch stream (run's own random stream untouched; 1 in kra129)
     inf_win_sched=''        # 15 Dec kra140 STARTING SMALL (MODEL CHANGE): first-visit training windows cut to these lengths in turn, e.g. '64,128' (then full length)
     inf_copy_protect=0.0    # 15 Dec kra141 CLOSE THE SENSITIVE PERIOD (MODEL CHANGE): EWC-style pull of the copy circuit's weights to their post-warm-up values (weight)
+    inf_rollout_diag=1      # 21 Dec kra162g LEAN SLEEP (readout-only; add to inf_lean_keys): 0 = the rollout route and the GENERALISATION DIAGNOSTIC
+                            #   (with the episodic memory's readouts) are skipped; the episodic memory is still BUILT for the next wake (step 2)
     inf_lean_every=0        # 15 Dec LEAN READOUT SCHEDULE: the readout-only options in inf_lean_keys run every N-th visit and the last one (0 = every visit)
     inf_lean_keys='inf_cverify,inf_rt_eval,inf_index_readout,inf_compress_gain,inf_rt_swap_n,inf_bench_swap'
     inf_copy_mix=0.5        # 15 Dec kra136: with inf_copy_src 'mix', the share of copy rows that are random letters (the rest real text)

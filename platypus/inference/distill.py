@@ -2048,6 +2048,14 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
         unread = sorted({l for (d, sent, k, l, C) in W.get('held', []) if int(d) not in seen})[:150]
         names = sorted({e['A'] for e in fs + hf} | {e['ans'] for e in fs + hf}); NR = [n for n in unread if n not in set(names)]
         allnm = names + NR; ix = {n: i for i, n in enumerate(allnm)}
+        if not int(getattr(cfg, 'inf_rollout_diag', 1)):                            # 21 Dec kra162g LEAN SLEEP: readouts skipped; the episodic memory is still
+            t9 = time.time(); bo9 = ''                                               #   built (persist mode only, no readouts) for the next wake's step-2 rows
+            if int(getattr(cfg, 'inf_epi', 0)) and int(getattr(cfg, 'inf_distill_read_recall_on', 0)):
+                from platypus.inference.epimem import epi_readout
+                cfg9 = copy.copy(cfg); setattr(cfg9, 'inf_epi_write', str(getattr(cfg, 'inf_epi_persist_mode', 'names'))); setattr(cfg9, '_epi_build_only', 1)
+                epi_readout(model, cfg9, S_, fs, hf, NR, vis); bo9 = '; episodic memory built for the next wake (no readouts)'
+            print(f"  [LEAN SLEEP | visit {vis + 1}] (inf_rollout_diag 0) rollout route and generalisation diagnostic skipped{bo9} [{time.time() - t9:.0f}s]", flush=True)
+            return
         rels = sorted({e['r'] for e in fs + hf}); rx = {r: i for i, r in enumerate(rels)}
         dev = model.embed.weight.device; cap = {}
         h9 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))

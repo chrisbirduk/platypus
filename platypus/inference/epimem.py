@@ -257,8 +257,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 jst = int(ie[int(torch.randint(0, len(ie), (1,), generator=gq))]) if len(ie) else -1   # V3: NAME-STRING keys (exact span bytes)
                 out[qi] = ((w9 @ Vz), cand[j][1], su, cand[j][3], int(w9.argmax()), int(we.argmax()), jst)
             return out
-        US = {}
+        US = {}; bo9 = int(getattr(cfg, '_epi_build_only', 0))                     # kra162g lean sleep: build the memory, skip every readout
         with torch.no_grad():
+          if not bo9:
             Rtr = query([q for q, a in tr], calib=True); US['taught'] = list(UNKS); UNKS.clear()
             Rte = query([q for q, a in te]); US['held back'] = list(UNKS); UNKS.clear()
             Rnr = query(nrq); US['never-read'] = list(UNKS); UNKS.clear()
@@ -276,6 +277,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             _EPI['rstat_last'] = list(_EPI.get('rstat') or [0, 0, 0])      # the last wake's counts, kept before the reset (reported by the curriculum line)
             _EPI['rpre_stat_last'] = _EPI.get('rpre_stat'); _EPI['rpre'] = False; _EPI['rpre_stat'] = None   # kra163b: recall the pool again after the next wake starts
             _EPI['recall'] = _recall; _EPI['rcache'] = {}; _EPI['rstat'] = [0, 0, 0]   # recalled / abstained / recalled sentence holds the answer
+        if bo9:
+            print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped", flush=True)
+            return
         smp = txts[-100:]
         with torch.no_grad(): Rs = query([s[:-1] for s in smp])
         for h_ in hks: h_.remove()
