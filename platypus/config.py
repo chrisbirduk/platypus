@@ -611,6 +611,8 @@ class Config:
                                    #     memory abstains) the row keeps its own stored source (0: recall always, abstain = closed-book)
     inf_distill_read_recall_on=0   #     keep the memory built in the sleep readout for the next wake (needed by inf_distill_read_recall)
     inf_epi_persist_mode='names'   #     which write gate's memory is kept
+    inf_epi_reading=0              # kra163g READING FROM CONTEXT readout: decoding with the TRUE source sentence, decoding split by whether the recall
+                                   #   holds the answer, and a learned pointer over the context bytes (evaluation only)
     inf_epi_retain='recent'          # kra163 RETENTION: which stored sentences the episodic memory is built from when they outnumber inf_epi_n:
                                    #   'recent' = the last inf_epi_n; 'gainneed' = novelty tag at first sight + verified use, with a floor
                                    #   (every name span keeps its best sentence) - offline: recall 0.92 vs 0.38 at a quarter of the room

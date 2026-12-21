@@ -157,6 +157,92 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     return [it_all[j] for j in sel], rep
 
 
+def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win):
+    """kra163g READING FROM CONTEXT (evaluation; the teacher's facts find the TRUE source: a stored sentence holding the subject and the answer).
+    (1) context decoding with the TRUE source before the question: the trunk's reading alone, retrieval perfect;
+    (2) context decoding with the memory's recalled sentence, split by whether it holds the answer;
+    (3) a LEARNED POINTER: attention from the question's last state over the context's byte states picks where the answer starts (trained on
+        taught facts with their true source; the trunk frozen); the answer is the reader's name span starting there (else the bytes up to the
+        next '.' or ','), exact match - no name list."""
+    L0 = int(getattr(cfg, 'seq_len', 256)); dev = model.embed.weight.device
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    def src_of(e):
+        A = str(e['A']).encode('latin-1', 'replace'); B = str(e['ans']).encode('latin-1', 'replace')
+        for t in txts:
+            if A in t and B in t: return t
+        return None
+    def fit(src, q, a):                                                        # the context cut to the window, answer kept inside it
+        room = L0 - len(q) - len(a) - 6
+        if room < 8: return None
+        B = a[:-1].strip(); src = src[-room:]
+        return (src, src.find(B)) if src.find(B) >= 0 else None
+    TE = [(qa, e) for qa, e in zip(te, hf[:len(te)])]; TR = [(qa, e) for qa, e in zip(tr, fs[:len(tr)])][:800]
+    te_src = [fit(src_of(e) or b'', *qa) if src_of(e) else None for qa, e in TE]
+    rows1 = [(c[0] + b' ' + qa[0], qa[1]) for (qa, e), c in zip(TE, te_src) if c]
+    true_dec = greedy(rows1, [(None, -1)] * len(rows1), False) if rows1 else []
+    hold, nohold = [], []                                                      # (2) the memory's recalled sentence (contextual top episode)
+    rh = []
+    for (qa, e), r in zip(TE, Rte):
+        if r[0] is None or r[4] < 0: continue
+        c = txts[Si[r[4]]]; room = L0 - len(qa[0]) - len(qa[1]) - 6
+        if room < 8: continue
+        c = c[-room:]; rh.append(((c + b' ' + qa[0], qa[1]), qa[1][:-1].strip() in c, c, qa))
+    dec_r = greedy([x[0] for x in rh], [(None, -1)] * len(rh), False) if rh else []
+    for (row, h9, c, qa), o in zip(rh, dec_r): (hold if h9 else nohold).append(o)
+    def feats(items):                                                          # trunk states of context + ' ' + question (no answer), frozen
+        out = []
+        for j0 in range(0, len(items), 32):
+            it = items[j0:j0 + 32]; X, M = _ws_batch(model, [c + b' ' + q + b' ' for c, q in it])
+            with torch.no_grad(): _ws_run(model, X, 0)
+            H = cap['h'].float()
+            for i, (c, q) in enumerate(it):
+                lq = min(len(c) + 1 + len(q) - 1, H.shape[1] - 1); out.append((H[i, lq].detach(), H[i, :min(len(c), H.shape[1])].detach()))
+        return out
+    trc = []
+    for qa, e in TR:
+        s0 = src_of(e)
+        if not s0: continue
+        c = fit(s0, *qa)
+        if c: trc.append((c[0], qa[0], c[1]))
+    if len(trc) < 16: return f"too few taught facts with a source ({len(trc)})"
+    Ftr = feats([(c, q) for c, q, p in trc]); d = Ftr[0][0].shape[0]
+    g = torch.Generator().manual_seed(int(cfg.seed) + 4242); Wq = torch.nn.Linear(d, 64).to(dev); Wk = torch.nn.Linear(d, 64).to(dev)
+    with torch.no_grad():
+        for W_ in (Wq, Wk): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
+    opt = torch.optim.Adam(list(Wq.parameters()) + list(Wk.parameters()), lr=3e-3)
+    def scores(fq, fk): return (Wk(fk) @ Wq(fq)) / 8.0
+    lt = float('nan')
+    for st in range(400):
+        bi = torch.randint(0, len(trc), (min(32, len(trc)),), generator=g).tolist(); loss = 0.0
+        for i in bi:
+            fq, fk = Ftr[i]; p = trc[i][2]
+            if p >= fk.shape[0]: continue
+            loss = loss + F.cross_entropy(scores(fq, fk)[None], torch.tensor([p], device=dev))
+        loss = loss / len(bi); opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
+    def extract(c, p):
+        for x, t in _wspans(c, len(c), 'names', win):
+            if x == p: return c[x:t + 1]
+        e9 = p
+        while e9 < len(c) and c[e9] not in b'.,;': e9 += 1
+        return c[p:e9].strip()
+    def point(items):                                                          # items: (context, question, answer bytes) -> right / pointer at start
+        F9 = feats([(c, q) for c, q, a in items]); ok, at = [], []
+        with torch.no_grad():
+            for (c, q, a), (fq, fk) in zip(items, F9):
+                p = int(scores(fq, fk).argmax()); B = a[:-1].strip(); ok.append(extract(c, p) == B); at.append(c.find(B) == p)
+        return ok, at
+    with torch.no_grad(): tr_at = [int(scores(fq, fk).argmax()) == p for (fq, fk), (c, q, p) in zip(Ftr, trc)]
+    te_true = [(c[0], qa[0], qa[1]) for (qa, e), c in zip(TE, te_src) if c]
+    pt_true, pa_true = point(te_true) if te_true else ([], [])
+    pt_rec, pa_rec = point([(c, qa[0], qa[1]) for row, h9, c, qa in rh]) if rh else ([], [])
+    pt_rec_h = [o for o, x in zip(pt_rec, rh) if x[1]]
+    return (f"held-back (n {len(TE)}): TRUE SOURCE before the question (retrieval perfect; n {len(rows1)}) - trunk decodes {f2(true_dec)} || "
+            f"the memory's RECALLED sentence (n {len(rh)}): holds the answer {f2([x[1] for x in rh])}; trunk decodes {f2(hold)} where it holds the answer, {f2(nohold)} where not || "
+            f"LEARNED POINTER (attention from the question over the context bytes; trained on {len(trc)} taught facts with their source, loss {lt:.2f}, "
+            f"taught start found {f2(tr_at)}): held-back TRUE SOURCE right {f2(pt_true)} (start found {f2(pa_true)}); RECALLED sentence right {f2(pt_rec)} "
+            f"(where it holds the answer {f2(pt_rec_h)})")
+
+
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
@@ -412,6 +498,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 k9 = ('H' if (a['A'], a['r']) in heldA else 'T') + ('H' if (b_['A'], b_['r']) in heldA else 'T'); kinds.setdefault(k9, []).append((o1, o2))
             two9 = "; ".join(f"{k9} {f2([x[1] for x in v])} (hop 1 {f2([x[0] for x in v])}, n {len(v)})" for k9, v in sorted(kinds.items()))
         te_ctx_r = [o for o, r in zip(te_ctx, Rte) if r[0] is not None]; te_rnd_r = [o for o, r in zip(te_rnd, Rte) if r[0] is not None]
+        rd9 = ''
+        if int(getattr(cfg, 'inf_epi_reading', 0)):                           # kra163g READING FROM CONTEXT readout
+            hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+            try: rd9 = _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win)
+            except Exception as e9: rd9 = f"failed: {type(e9).__name__}: {e9}"[:300]
+            finally: hk8.remove()
         trs = list(range(min(200, len(tr)))); tr_off = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], False); tr_on = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], True)
         ms = {0: [0.0, 0.0], 1: [0.0, 0.0]}                                    # MISFIRES: stored sentences with the memory read at their rarest window
         for j0 in range(0, len(smp), 32):
@@ -434,6 +526,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
               f"ABSTAIN: never-read subjects read {nr_open:.2f} (n {len(Rnr)}), look-alike spellings read {la_open:.2f} (n {len(Rla)}) || "
               f"MISFIRES on stored sentences: memory read in {fire_s:.2f}, BPC {b0:.3f} -> {b1:.3f} || V1 UNFAMILIAR QUESTIONS (held back): " + " | ".join(v1) +
               " || UNKNOWN SPANS' trunk surprise (nats per byte, median / n; abstain at >= " + f"{unk_t:g}): " + " | ".join(f"{k} {np.median(v):.2f} / {len(v)}" if v else f"{k} - / 0" for k, v in US.items()) + " || V3 THREE-WAY, same episodes (context decoding, where the memory reads): " + " | ".join(v3) + f" || TWO STEPS through the memory (context decoding twice, chains never taught): {two9} [{time.time() - t0:.0f}s]", flush=True)
+        if rd9: print(f"  [READING FROM CONTEXT | visit {vis + 1}] (kra163g) {rd9}", flush=True)
     except Exception as e:
         _fail("inference.epimem"); import traceback, os; (traceback.print_exc() if os.environ.get("EPI_TB") else None); print(f"  [EPISODIC MEMORY] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     finally:
