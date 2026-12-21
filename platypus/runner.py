@@ -300,7 +300,7 @@ def run(cfg):
             pre_visit[t][pass_i]=bpc_m[vi-1][t] if (bpc_m[vi-1][t] is not None or t not in schedule[:vi]) else bpc(model,vals[t],(_tsp_ if _tsp_ is not None else _S(t)))
         _pf9=__import__('sys').modules.get('platypus.profiling')
         if _pf9 is not None and vi>0: _pf9._ft_report(f"visit {vi-1} and its sleep")
-        print(f"\n=== Phase {vi+1}: {PILE_DOMAINS[t]}"+(f" (pass {pass_i+1}/{cfg.n_passes})" if cfg.n_passes>1 else "")+f" === [elapsed {(time.time()-_RUN_T0)/60:.1f} min]")
+        print(f"\n=== Phase {vi+1}: {PILE_DOMAINS[t]}"+(f" (pass {pass_i+1}/{cfg.n_passes})" if cfg.n_passes>1 else "")+f" === [elapsed {(time.time()-_RUN_T0)/60:.1f} min]", flush=True)
         model._curve_val=None
         # PROACTIVE difficulty-based widening: before training a HARD domain, open up
         # the shared manifold proportional to how much harder it is than the easiest

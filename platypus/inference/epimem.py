@@ -458,6 +458,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         cntf = cnt.float()
         cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}; unk_t = float(getattr(cfg, 'inf_epi_unk', 1.0)) if mode != 'names' else 0.0; UNKS = []   # kra161: name spans only -> any unknown name abstains (strict)
         Es_t = torch.tensor(Es); EW = (Es_t / Es_t.median().clamp(min=1e-6)).clamp(0, 3); gq = torch.Generator().manual_seed(int(cfg.seed) + 9696 + vis)
+        qdv9 = int(getattr(cfg, 'inf_epi_query_dev', 1)); qd9 = dev if qdv9 else torch.device('cpu')   # kra164b: the recall matrices on the model's device,
+        KKq, Vzq, Czq, EWq, cfq = (x.to(qd9) for x in (KK, Vz, Cz, EW, cntf))   #   every chosen query batched (was one CPU softmax over every episode per question)
+        oW9 = torch.argsort(Wi, stable=True); sW9 = torch.cat([torch.zeros(1, dtype=torch.long), torch.bincount(Wi, minlength=len(uw)).cumsum(0)])
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
             its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
@@ -475,7 +478,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             out = [(None, -1, float('nan'), b'', -1, -1, -1)] * len(qs)
             if not cand: return out
             Cq = fC(_mean_states(model, [c[3] for c in cand], cap))
-            sup = torch.cat([((Cq[i:i + 512] @ Cz.t()) >= famt).float() @ cntf for i in range(0, len(Cq), 512)])
+            sup = torch.cat([(((Cq[i:i + 512].to(qd9) @ Czq.t()) >= famt).float() @ cfq).cpu() for i in range(0, len(Cq), 512)])
             Kq = F.normalize(Wk(fK(torch.stack([c[2] for c in cand]))), dim=-1); best = {}; unk = set()
             for j, (qi, t, _, wb, su) in enumerate(cand):                     # kra159c: a span the memory does not know (no re-read match) means
                 s9 = float(sup[j])                                             #   an unknown name in the question: the memory ABSTAINS; else the
@@ -493,13 +496,18 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 with torch.no_grad():
                     for (qi, j), v9 in zip(sel9, st9):
                         if v9 is not None: Kq[j] = F.normalize(Wk(fK(v9[None].float())), dim=-1)[0]
+            sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}
+            for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
+                js9 = [j for qi, j in sel[c0:c0 + 256]]
+                w9 = torch.softmax(Kq[js9].to(qd9) @ KKq.t() / tau, -1)
+                we = w9 * EWq; we = we / we.sum(1, keepdim=True).clamp(min=1e-12)   # kra159d V3: CONTEXT + ENTITY PROBABILITY (trunk surprise of the span)
+                v9 = (w9 @ Vzq).cpu(); a9 = w9.argmax(1).cpu().tolist(); b9 = we.argmax(1).cpu().tolist(); del w9, we
+                for k9, (qi, j) in enumerate(sel[c0:c0 + 256]): RB[qi] = (v9[k9], a9[k9], b9[k9])
             for qi, (j, s9, su) in best.items():
                 if qi in unk: continue
-                w9 = torch.softmax(Kq[j:j + 1] @ KK.t() / tau, -1)[0]
-                we = w9 * EW; we = we / we.sum().clamp(min=1e-12)              # kra159d V3: CONTEXT + ENTITY PROBABILITY (trunk surprise of the span)
-                ws_ = wix.get(cand[j][3]); ie = torch.nonzero(Wi == ws_).squeeze(1) if ws_ is not None else torch.zeros(0, dtype=torch.long)
+                ws_ = wix.get(cand[j][3]); ie = oW9[sW9[ws_]:sW9[ws_ + 1]] if ws_ is not None else torch.zeros(0, dtype=torch.long)
                 jst = int(ie[int(torch.randint(0, len(ie), (1,), generator=gq))]) if len(ie) else -1   # V3: NAME-STRING keys (exact span bytes)
-                out[qi] = ((w9 @ Vz), cand[j][1], su, cand[j][3], int(w9.argmax()), int(we.argmax()), jst)
+                v9, a9, b9 = RB[qi]; out[qi] = (v9, cand[j][1], su, cand[j][3], a9, b9, jst)
             return out
         US = {}; bo9 = int(getattr(cfg, '_epi_build_only', 0))                     # kra162g lean sleep: build the memory, skip every readout
         with torch.no_grad():
