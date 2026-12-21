@@ -611,6 +611,13 @@ class Config:
                                    #     memory abstains) the row keeps its own stored source (0: recall always, abstain = closed-book)
     inf_distill_read_recall_on=0   #     keep the memory built in the sleep readout for the next wake (needed by inf_distill_read_recall)
     inf_epi_persist_mode='names'   #     which write gate's memory is kept
+    inf_epi_pointer=0              # kra163i THE POINTER AS THE MEMORY'S ANSWER PATH: attention from the question over the recalled sentence's bytes
+                                   #   picks the answer's start (the reader's name span there); kept across sleeps, retrained each sleep on taught
+                                   #   facts whose recall holds the answer (rd1: held back 0.72 end to end vs 0.08 for the trunk decoding)
+    inf_epi_pointer_n=800          #     taught facts per fit
+    inf_epi_pointer_steps=400      #     steps (half when warm-started)
+    inf_epi_drift_readout=0        # kra163i KEY DRIFT readout: the previous memory's span keys re-read by today's trunk, raw / rotation / ridge linear map
+    inf_epi_realign_ridge=0.1      #     ridge of the linear map
     inf_epi_reading=0              # kra163g READING FROM CONTEXT readout: decoding with the TRUE source sentence, decoding split by whether the recall
                                    #   holds the answer, and a learned pointer over the context bytes (evaluation only)
     inf_epi_retain='recent'          # kra163 RETENTION: which stored sentences the episodic memory is built from when they outnumber inf_epi_n:
