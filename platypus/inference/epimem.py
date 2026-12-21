@@ -234,7 +234,7 @@ def _drift_readout(model, cfg, cap, vis):
     old keys' whitening), raw and after a ridge LINEAR map or a ROTATION fitted on half of the spans (tested on the other half)."""
     A = _EPI.get('anc')
     if not A: return ''
-    sp, old = A['spans'], A['states'].float(); new = _mean_states(model, sp, cap).float()
+    sp, old = A['spans'][:3000], A['states'][:3000].float(); new = _mean_states(model, sp, cap).float()   # kra164c: the first 3000 (comparable with kra164)
     fC, dc = _whiten(old); Zo = F.normalize(fC(old), dim=-1); Zn = F.normalize(fC(new), dim=-1)
     n = len(sp); g = torch.Generator().manual_seed(4321 + vis); pm = torch.randperm(n, generator=g); fi, te = pm[:n // 2], pm[n // 2:]
     lam = float(getattr(cfg, 'inf_epi_realign_ridge', 0.1)); X, Y = Zn[fi].double(), Zo[fi].double()
@@ -246,6 +246,94 @@ def _drift_readout(model, cfg, cap, vis):
         out.append(f"{nm} {float(own.float().mean()):.2f} (cosine {float((Zq * Zo[te]).sum(-1).mean()):.3f})")
     return (f"  [KEY DRIFT | visit {vis + 1}] (kra163i readout) the previous memory's {n} span keys re-read by today's trunk - own span still familiar "
             f"(cos >= {famt:g}): " + ", ".join(out) + " (maps fitted on half the spans, tested on the other half)")
+
+
+def _drift_fakes(spans, known, seed, nl=800, nn=600):
+    """kra164c: one-letter look-alikes of anchor spans and invented syllable names, none of them a stored span"""
+    import random as _r; rs = _r.Random(seed); look = []
+    for s_ in rs.sample(list(spans), min(nl, len(spans))):
+        for _ in range(4):
+            j = rs.randrange(len(s_)); c = s_[j]
+            if not (65 <= c <= 90 or 97 <= c <= 122): continue
+            v = s_[:j] + bytes([rs.choice([x for x in range(97, 123) if x != (c | 32)]) - (32 if c < 97 else 0)]) + s_[j + 1:]
+            if v not in known: look.append(v); break
+    syl = ['zo', 'qui', 'fa', 'bel', 'tev', 'ra', 'mon', 'gal', 'vin', 'sen', 'pel', 'dra', 'cor', 'an', 'tar', 'ul', 'ex', 'yr']; never = []
+    while len(never) < nn:
+        v = ''.join(rs.choice(syl) for _ in range(rs.randint(2, 4))).capitalize().encode()
+        if v not in known: never.append(v)
+    return look, never
+
+
+def _drift_grid(model, cfg, cap, vis):
+    """kra164c KEY DRIFT GRID (readout only; inf_epi_drift_grid): can ANY map bring the previous sleep's keys back? The previous memory's
+    anchors (span-alone familiarity keys and contextual span-in-sentence keys) are re-read by today's trunk. Grid: whitening depth (all /
+    256 / 64 / 32 top directions of the OLD keys) x fitting anchors (1.5k / 6k / all but the test set) x map (none, rotation, ridge,
+    rank-64 ridge, small residual MLP), each scored on 4000 held-out anchors: mean cosine to the old key, nearest old key is its own (nn),
+    familiar at the fixed cut (fam), and at a cut RECALIBRATED after the map so that look-alike spellings and invented names pass
+    no more often than the OLD trunk let them (at least 2%; fam*, cut t*) - with the false share of look-alikes / invented names at the fixed cut (false)"""
+    A = _EPI.get('anc')
+    if not A or 'ctx' not in A: return []
+    t0 = time.time(); dev = next(model.parameters()).device; famt = float(getattr(cfg, 'inf_epi_fam', 0.95)); lam = float(getattr(cfg, 'inf_epi_realign_ridge', 0.1))
+    g = torch.Generator().manual_seed(4321 + vis); out = []; BF = [0.02]
+    def white(O, k):
+        mu = O.mean(0); C = torch.cov((O - mu).t()); ev, U = torch.linalg.eigh(C); ev, U = ev.flip(0), U.flip(1); k = min(k, O.shape[1])
+        W = U[:, :k] * (ev[:k].clamp(min=0) + 1e-2 * ev.mean()) ** -0.5
+        return lambda Z: F.normalize((Z - mu) @ W, dim=-1)
+    def ridge(X, Y):
+        X, Y = X.double(), Y.double(); return torch.linalg.solve(X.t() @ X + lam * torch.eye(X.shape[1], dtype=X.dtype, device=X.device), X.t() @ Y).float()
+    def mlp(X, Y):
+        d = X.shape[1]; M0 = ridge(X, Y); net = torch.nn.Sequential(torch.nn.Linear(d, 512), torch.nn.GELU(), torch.nn.Linear(512, d)).to(X.device)
+        torch.nn.init.zeros_(net[2].weight); torch.nn.init.zeros_(net[2].bias); opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+        with torch.enable_grad():
+            for _ in range(400):
+                ib = torch.randint(0, len(X), (min(1024, len(X)),), generator=g).to(X.device)
+                lo = 1 - F.cosine_similarity(X[ib] @ M0 + net(X[ib]), Y[ib], dim=-1).mean(); opt.zero_grad(); lo.backward(); opt.step()
+        net.eval(); return lambda Z: Z @ M0 + net(Z).detach()
+    def score(Zq, Zo, te, fk, alone, sid=None):
+        Zq = F.normalize(Zq, dim=-1); cos = float((Zq * Zo[te]).sum(-1).mean()); bm = torch.cat([(Zq[i:i + 2048] @ Zo.t()).max(-1).indices for i in range(0, len(Zq), 2048)])
+        bv = torch.cat([(Zq[i:i + 2048] @ Zo.t()).max(-1).values for i in range(0, len(Zq), 2048)]); own = bm == te
+        r = f"cos {cos:.2f} nn {float(own.float().mean()):.2f}" + (f" nn-span {float((sid[bm] == sid[te]).float().mean()):.2f}" if sid is not None else '')
+        if alone and fk is not None:
+            fv = (F.normalize(fk, dim=-1) @ Zo.t()).max(-1).values; ts = float(torch.quantile(fv, 1 - max(0.02, BF[0])))
+            r += f" fam {float((own & (bv >= famt)).float().mean()):.2f} fam* {float((own & (bv >= ts)).float().mean()):.2f} (t* {ts:.2f}) false {float((fv >= famt).float().mean()):.2f}"
+        return r
+    for kind in ('alone', 'ctx'):
+        sid = None
+        if kind == 'alone':
+            O = A['states'].float().to(dev); N = _mean_states(model, A['spans'], cap).float().to(dev)
+            Fo = [x for x in (A.get('lookS'), A.get('neverS')) if x is not None]; Fo = torch.cat(Fo).float().to(dev) if Fo else None
+            Fn = [_mean_states(model, A[k], cap) for k in ('look', 'never') if A.get(k)]; Fn = torch.cat(Fn).float().to(dev) if Fn else None
+        else:
+            C = A['ctx']; pos = {}; O = C['states'].float().to(dev); st = [None] * len(C['eps'])
+            for k_, (si, x, t) in enumerate(C['eps']): pos.setdefault(si, []).append((k_, x, t))
+            def fn(i, b, h, sp):
+                cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)])
+                for k_, x, t in pos.get(i, []):
+                    if t < h.shape[0]: st[k_] = ((cs[t + 1] - cs[x]) / (t + 1 - x)).float()
+            _passes(model, C['txts'], cap, fn); ok = [k_ for k_ in range(len(st)) if st[k_] is not None]
+            O = O[ok]; N = torch.stack([st[k_] for k_ in ok]).to(dev); Fo = Fn = None
+            u9 = {}; sid = torch.tensor([u9.setdefault(C['span'][k_], len(u9)) for k_ in ok], device=dev)
+        n = len(O); pm = torch.randperm(n, generator=g).to(dev); te = pm[:min(4000, n // 3)]; pool = pm[len(te):]
+        if kind == 'alone' and Fo is not None:
+            base = (white(O, 10 ** 6)(Fo) @ white(O, 10 ** 6)(O).t()).max(-1).values; BF[0] = float((base >= famt).float().mean())
+            out.append(f"  [KEY DRIFT GRID | visit {vis + 1}] (kra164c) {n} span-alone anchors, {len(Fo)} look-alike / invented names; the OLD trunk's own false familiarity at {famt:g}: {float((base >= famt).float().mean()):.2f}")
+        for k in (10 ** 6, 256, 64, 32):
+            if k < 10 ** 6 and k >= O.shape[1]: continue
+            f = white(O, k); Zo, Zn = f(O), f(N); fz = f(Fn) if Fn is not None else None; cells = []
+            cells.append('none: ' + score(Zn[te], Zo, te, fz, kind == 'alone', sid))
+            for nf in (1500, 6000, len(pool)):
+                if nf > len(pool) or (nf < len(pool) and nf * 2 > len(pool) and nf != 1500): continue
+                fi = pool[:nf]; M = ridge(Zn[fi], Zo[fi])
+                cells.append(f'ridge {nf}: ' + score(Zn[te] @ M, Zo, te, fz @ M if fz is not None else None, kind == 'alone', sid))
+            fi = pool; U_, _, Vt = torch.linalg.svd(Zn[fi].t() @ Zo[fi]); R = U_ @ Vt
+            cells.append(f'rotation {len(fi)}: ' + score(Zn[te] @ R, Zo, te, fz @ R if fz is not None else None, kind == 'alone', sid))
+            M = ridge(Zn[fi], Zo[fi]); U2, S2, V2 = torch.linalg.svd(M); r = min(64, M.shape[0]); Mr = (U2[:, :r] * S2[:r]) @ V2[:r]
+            cells.append(f'rank-{r} ridge {len(fi)}: ' + score(Zn[te] @ Mr, Zo, te, fz @ Mr if fz is not None else None, kind == 'alone', sid))
+            mp = mlp(Zn[fi], Zo[fi])
+            cells.append(f'MLP {len(fi)}: ' + score(mp(Zn[te]), Zo, te, mp(fz) if fz is not None else None, kind == 'alone', sid))
+            out.append(f"  [KEY DRIFT GRID | visit {vis + 1} | {'span alone (familiarity key)' if kind == 'alone' else 'span in its sentence (recall key)'} | whitened {min(k, O.shape[1])} of {O.shape[1]} dims] " + ' || '.join(cells))
+    out.append(f"  [KEY DRIFT GRID | visit {vis + 1}] {time.time() - t0:.0f}s (held-out {len(te)} anchors per key type; fam = own key nearest AND >= {famt:g}; fam* at the cut t* recalibrated after the map so that look-alikes / invented names pass as often as with the OLD trunk (at least 2%))")
+    return out
 
 
 def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win, sets=None, RS=None, query=None):
@@ -398,6 +486,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             try:
                 dr9 = _drift_readout(model, cfg, cap, vis)
                 if dr9: print(dr9, flush=True)
+                if int(getattr(cfg, 'inf_epi_drift_grid', 0)):
+                    for l9 in _drift_grid(model, cfg, cap, vis): print(l9, flush=True)
             except Exception as e9: print(f"  [KEY DRIFT | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         keep9 = str(getattr(cfg, 'inf_epi_retain', 'recent')); ret9 = ''
         if keep9 == 'gainneed' and len(it_all) > n9: it9, ret9 = _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf)
@@ -405,6 +495,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         txts = [b for b in (_sb(x9) for x9 in it9) if len(b) > win + 2]
         if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
         if ret9: print(ret9, flush=True)
+        XT9 = []
         Kr, Vr, Wb, Si, Es = [], [], [], [], []                                # raw keys, values, span bytes, sentence index, span surprise per episode
         def ep(i, b, h, sp):                                                   # kra159b: one episode per word / unit SPAN (key = its mean state)
             Le = h.shape[0]
@@ -414,7 +505,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             xx = torch.tensor([x for x, t in sx], device=h.device); tt = torch.tensor([t for x, t in sx], device=h.device); hi = (tt + 33).clamp(max=Le)
             Kr.append(((cs[tt + 1] - cs[xx]) / (tt + 1 - xx)[:, None].float()).half().cpu())
             v = (cs[hi] - cs[tt + 1]) / (hi - tt - 1).clamp(min=1)[:, None].float(); v = torch.where((hi - tt - 1)[:, None] > 0, v, h[tt])
-            Vr.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx); Si.extend([i] * len(sx))
+            Vr.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx); Si.extend([i] * len(sx)); XT9.extend(sx)
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
@@ -422,8 +513,19 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb])
         Cr = _mean_states(model, uw, cap)                                      # SECOND KEY: each distinct window re-read alone
         if pers9 and int(getattr(cfg, 'inf_epi_drift_readout', 0)):          # kra163i: anchors for the next sleep's KEY DRIFT readout
-            ga9 = torch.Generator().manual_seed(99 + vis); ia9 = torch.randperm(len(uw), generator=ga9)[:3000].tolist()
+            grid9 = int(getattr(cfg, 'inf_epi_drift_grid', 0)); na9 = int(getattr(cfg, 'inf_epi_drift_anchors', 24000)) if grid9 else 3000
+            ga9 = torch.Generator().manual_seed(99 + vis); ia9 = torch.randperm(len(uw), generator=ga9)[:na9].tolist()
             _EPI['anc'] = {'spans': [uw[i] for i in ia9], 'states': Cr[ia9].half()}
+            if grid9:                                                          # kra164c DRIFT GRID anchors: contextual keys (span in its sentence)
+                try:                                                           #   and look-alike spellings / invented names read by THIS trunk
+                    ie9 = torch.randperm(len(Kr), generator=ga9)[:min(na9, len(Kr))]; ss9 = sorted({Si[int(e)] for e in ie9})
+                    sl9 = {s_: k_ for k_, s_ in enumerate(ss9)}
+                    _EPI['anc']['ctx'] = {'txts': [txts[s_] for s_ in ss9], 'eps': [(sl9[Si[int(e)]],) + tuple(XT9[int(e)]) for e in ie9],
+                                          'span': [Wb[int(e)] for e in ie9], 'states': Kr[ie9].half()}
+                    lk9, nv9 = _drift_fakes(_EPI['anc']['spans'], set(uw), 99 + vis)
+                    _EPI['anc']['look'] = lk9; _EPI['anc']['lookS'] = _mean_states(model, lk9, cap).half() if lk9 else None
+                    _EPI['anc']['never'] = nv9; _EPI['anc']['neverS'] = _mean_states(model, nv9, cap).half() if nv9 else None
+                except Exception as e9: print(f"  [KEY DRIFT GRID] anchor capture failed: {type(e9).__name__}: {e9}"[:200], flush=True)
         cnt = torch.bincount(Wi, minlength=len(uw))
         fK, dk = _whiten(Kr, vf); fV, dv = _whiten(Vr, vf); fC, dc = _whiten(Cr, vf)
         K0 = fK(Kr); Vz = fV(Vr); Cz = fC(Cr); del Kr, Vr

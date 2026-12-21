@@ -620,6 +620,8 @@ class Config:
     inf_epi_pointer_steps=400      #     steps per fit (warm or new)
     inf_epi_drift_readout=0        # kra163i KEY DRIFT readout: the previous memory's span keys re-read by today's trunk, raw / rotation / ridge linear map
     inf_epi_realign_ridge=0.1      #     ridge of the linear map
+    inf_epi_drift_grid=0           # kra164c KEY DRIFT GRID readout: whitening depth x fitting anchors x map (none / rotation / ridge / rank-64 / MLP), span-alone and contextual keys
+    inf_epi_drift_anchors=24000    #     anchors kept per key type when the grid is on (3000 otherwise)
     inf_epi_reading=0              # kra163g READING FROM CONTEXT readout: decoding with the TRUE source sentence, decoding split by whether the recall
                                    #   holds the answer, and a learned pointer over the context bytes (evaluation only)
     inf_epi_retain='recent'          # kra163 RETENTION: which stored sentences the episodic memory is built from when they outnumber inf_epi_n:
