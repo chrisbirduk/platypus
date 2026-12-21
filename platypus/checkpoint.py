@@ -84,6 +84,9 @@ def _by_reference(fn):
 
 
 def _mk_fn(code, module, name, qualname, defaults, closure):
+    if module not in sys.modules and str(module).startswith('platypus.'):   # 21 Dec kra163d: a closure from a module the saving run imported on
+        try: importlib.import_module(module)                                   #   demand (epimem's recall) was rebuilt with builtins-only globals in a
+        except Exception: pass                                                 #   resumed process (NameError 'torch' on every recall): import it first
     g_ = sys.modules[module].__dict__ if module in sys.modules else {'__builtins__': __builtins__}
     f_ = types.FunctionType(marshal.loads(code), g_, name, defaults, closure)
     f_.__qualname__ = qualname
