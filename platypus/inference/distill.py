@@ -3604,7 +3604,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
                       f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
                       + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else '')
-                      + ((lambda st9: f" | RECALLED CONTEXT (kra162 step 2, inf_distill_read_recall {float(getattr(cfg, 'inf_distill_read_recall', 0.0)):g}): {st9[0]} rows read the memory's recall, {st9[1]} abstained (no source); the recalled sentence held the answer in {st9[2] / max(1, st9[0]):.2f}")(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat_last') or __import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat') or [0, 0, 0]) if float(getattr(cfg, 'inf_distill_read_recall', 0.0)) > 0 else '')
+                      + ((lambda st9: f" | RECALLED CONTEXT (kra162 step 2, inf_distill_read_recall {float(getattr(cfg, 'inf_distill_read_recall', 0.0)):g}): {st9[0]} rows read the memory's recall, {st9[1]} abstained (no source); the recalled sentence held the answer in {st9[2] / max(1, st9[0]):.2f}" + (lambda E9: f"; recalled at the first row after the sleep (kra163b): {E9.get('rpre_stat_last', E9.get('rpre_stat'))}; errors {len(E9.get('rerr') or [])} {(E9.get('rerr') or [''])[:1]}")(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI))(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat_last') or __import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat') or [0, 0, 0]) if float(getattr(cfg, 'inf_distill_read_recall', 0.0)) > 0 else '')
                       + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else '')
                       + (_swap_line(D) if float(getattr(cfg, 'inf_distill_read_swap', 0.0)) > 0 else ''), flush=True)
                 if int(getattr(cfg, 'inf_spread_readout', 0)) > 0: print(_spread_line(D, vis) + (f" | error {D['spread_err']}" if (D or {}).get('spread_err') else ''), flush=True)
@@ -4228,9 +4228,18 @@ def distill_wake_loss(model, cfg):
                         from platypus.inference.epimem import _EPI as _E9      #   generic memory RECALLS for the question (no name list), not the true
                         if _E9.get('recall') is not None:                      #   stored sentence; where the memory abstains the row has no source
                             rc9 = _E9['rcache']
+                            if not _E9.get('rpre'):                            # kra163b: RECALL EVERY POOL QUESTION ONCE, at the first row after the
+                                _E9['rpre'] = True                             #   sleep, with the trunk that built the memory (recalled during waking,
+                                qq9 = list(dict.fromkeys(bytes(x[0]) for pl9 in D['bysl'].values() for x in pl9 if len(x) > 5 and x[5] and bytes(x[0]) not in rc9))   # the drifting
+                                pe9 = []                                       #   trunk no longer matches the familiarity keys: every row abstained)
+                                for j9 in range(0, len(qq9), 256):
+                                    try:
+                                        for qx, rx in zip(qq9[j9:j9 + 256], _E9['recall'](qq9[j9:j9 + 256])): rc9[qx] = rx
+                                    except Exception as e9: pe9.append(f"{type(e9).__name__}: {e9}"[:120])
+                                _E9['rpre_stat'] = (len(qq9), sum(1 for qx in qq9 if rc9.get(qx) is not None), len(pe9), pe9[:1])
                             if q9 not in rc9:
                                 try: rc9[q9] = _E9['recall']([q9])[0]
-                                except Exception: rc9[q9] = None
+                                except Exception as e9: rc9[q9] = None; _E9.setdefault('rerr', []).append(f"{type(e9).__name__}: {e9}"[:120])
                                 if len(rc9) > 50000: rc9.clear()
                             rec9 = rc9.get(q9); st9 = _E9['rstat']
                             if rec9 is None: st9[1] += 1; src9 = b''

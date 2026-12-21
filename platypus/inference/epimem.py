@@ -274,6 +274,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 finally: hk_.remove()
                 return [txts[Si[r[4]]] if r[0] is not None and r[4] >= 0 else None for r in R_]
             _EPI['rstat_last'] = list(_EPI.get('rstat') or [0, 0, 0])      # the last wake's counts, kept before the reset (reported by the curriculum line)
+            _EPI['rpre_stat_last'] = _EPI.get('rpre_stat'); _EPI['rpre'] = False; _EPI['rpre_stat'] = None   # kra163b: recall the pool again after the next wake starts
             _EPI['recall'] = _recall; _EPI['rcache'] = {}; _EPI['rstat'] = [0, 0, 0]   # recalled / abstained / recalled sentence holds the answer
         smp = txts[-100:]
         with torch.no_grad(): Rs = query([s[:-1] for s in smp])
