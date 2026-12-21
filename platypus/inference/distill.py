@@ -3612,7 +3612,7 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                       f"last visit: {len(ob9)} open-book rows, answer loss {m9(ob9[:40]):.3f} (first 40) -> {m9(ob9[-40:]):.3f} (last 40) | closed-book rows {len(cb9)}, "
                       f"{m9(cb9[:40]):.3f} -> {m9(cb9[-40:]):.3f} (reading lowers the open-book loss below the closed-book one)"
                       + (f" | SAME-SUBJECT DISTRACTOR (inf_distill_read_same): {(D or {}).get('rd_same', [0, 0])[0]} of {(D or {}).get('rd_same', [0, 0])[1]} open-book rows got another sentence naming the same subject" if int(getattr(cfg, 'inf_distill_read_same', 0)) else '')
-                      + ((lambda st9: f" | RECALLED CONTEXT (kra162 step 2, inf_distill_read_recall {float(getattr(cfg, 'inf_distill_read_recall', 0.0)):g}): {st9[0]} rows read the memory's recall, {st9[1]} abstained (no source); the recalled sentence held the answer in {st9[2] / max(1, st9[0]):.2f}" + (lambda E9: f"; recalled at the first row after the sleep (kra163b): {E9.get('rpre_stat_last', E9.get('rpre_stat'))}; errors {len(E9.get('rerr') or [])} {(E9.get('rerr') or [''])[:1]}")(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI))(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat_last') or __import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat') or [0, 0, 0]) if float(getattr(cfg, 'inf_distill_read_recall', 0.0)) > 0 else '')
+                      + ((lambda st9: f" | RECALLED CONTEXT (kra162 step 2, inf_distill_read_recall {float(getattr(cfg, 'inf_distill_read_recall', 0.0)):g}): {st9[0]} rows read the memory's recall, {st9[1]} abstained (no source); the recalled sentence held the answer in {st9[2] / max(1, st9[0]):.2f}" + (f"; CHECKED RECALL (kra163e): {st9[3]} rows read a recall holding the answer, {st9[4]} kept their own source (recall without the answer), abstained rows kept their own source" if len(st9) > 4 and (st9[3] or st9[4]) else "") + (lambda E9: f"; recalled at the first row after the sleep (kra163b): {E9.get('rpre_stat_last', E9.get('rpre_stat'))}; errors {len(E9.get('rerr') or [])} {(E9.get('rerr') or [''])[:1]}")(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI))(__import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat_last') or __import__('platypus.inference.epimem', fromlist=['_EPI'])._EPI.get('rstat') or [0, 0, 0]) if float(getattr(cfg, 'inf_distill_read_recall', 0.0)) > 0 else '')
                       + (_xinv_line(D) if float(getattr(cfg, 'inf_distill_read_xinv', 0.0)) > 0 else '')
                       + (_swap_line(D) if float(getattr(cfg, 'inf_distill_read_swap', 0.0)) > 0 else ''), flush=True)
                 if int(getattr(cfg, 'inf_spread_readout', 0)) > 0: print(_spread_line(D, vis) + (f" | error {D['spread_err']}" if (D or {}).get('spread_err') else ''), flush=True)
@@ -4249,12 +4249,17 @@ def distill_wake_loss(model, cfg):
                                 try: rc9[q9] = _E9['recall']([q9])[0]
                                 except Exception as e9: rc9[q9] = None; _E9.setdefault('rerr', []).append(f"{type(e9).__name__}: {e9}"[:120])
                                 if len(rc9) > 50000: rc9.clear()
-                            rec9 = rc9.get(q9); st9 = _E9['rstat']
-                            if rec9 is None: st9[1] += 1; src9 = b''
+                            rec9 = rc9.get(q9); st9 = _E9['rstat']; ckr9 = int(getattr(cfg, 'inf_distill_read_recall_check', 0))
+                            if len(st9) < 5: st9.extend([0] * (5 - len(st9)))
+                            if rec9 is None:
+                                st9[1] += 1
+                                if not ckr9: src9 = b''                        # kra163e CHECKED RECALL: an abstaining memory leaves the row's own source
                             else:
-                                hit9 = a9.split(b'.')[0].strip() in rec9; st9[0] += 1; st9[2] += int(hit9); src9 = bytes(rec9)
+                                hit9 = a9.split(b'.')[0].strip() in rec9; st9[0] += 1; st9[2] += int(hit9)
+                                if hit9 or not ckr9: src9 = bytes(rec9); st9[3] += int(bool(ckr9))   # kra163e: the recall is the source only when it
+                                else: st9[4] += 1                              #   holds the answer (a clean 'read it from your recall' signal)
                                 if hit9 or not int(getattr(cfg, 'inf_epi_use_verify', 1)):   # kra163 NEED: a VERIFIED recall counts as use of the
-                                    u9 = _E9.setdefault('use', {}); u9[src9] = u9.get(src9, 0.0) + 1.0   #   recalled sentence (retention)
+                                    u9 = _E9.setdefault('use', {}); u9[bytes(rec9)] = u9.get(bytes(rec9), 0.0) + 1.0   #   recalled sentence (retention)
                     vsr9 = vsr if stg >= 2 else 0.0
                     sjs = _RD_SUBJ.get(it[3], b''); ans9 = a9.split(b'.')[0]; swp9 = False
                     if swr > 0 and rs.rand() < swr and len(sjs) >= 3 and len(ans9) >= 2 and sjs in src9 and ans9 in src9 and sjs in q9 and sjs != ans9:

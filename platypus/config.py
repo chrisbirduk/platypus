@@ -607,6 +607,8 @@ class Config:
     inf_epi_unk=1.0                #     kra159d: an unknown span makes the memory abstain only if the trunk's surprise at it reaches this (nats per byte)
     inf_distill_read_recall=0.0    #   kra162 STEP 2: share of open-book rows whose source is what the generic memory RECALLS for the question
                                    #     (the stored sentence its read attends to most; none where it abstains) - the trunk learns to answer from its own recall
+    inf_distill_read_recall_check=0  #   kra163e CHECKED RECALL: 1 = the recall is a row's source only when it holds the answer; otherwise (and where the
+                                   #     memory abstains) the row keeps its own stored source (0: recall always, abstain = closed-book)
     inf_distill_read_recall_on=0   #     keep the memory built in the sleep readout for the next wake (needed by inf_distill_read_recall)
     inf_epi_persist_mode='names'   #     which write gate's memory is kept
     inf_epi_retain='recent'          # kra163 RETENTION: which stored sentences the episodic memory is built from when they outnumber inf_epi_n:
