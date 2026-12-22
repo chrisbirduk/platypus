@@ -410,10 +410,19 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
         nq.append(_fresh_name(rs, {it[1]}) + it[0][it[4]:])
     with torch.no_grad(): Rn = query(nq)
     m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
+    rel9 = ''
+    if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0:                    # kra165g: the same questions with the relation re-rank off
+        rw0 = cfg.inf_epi_recall_rel; cfg.inf_epi_recall_rel = 0.0
+        try:
+            with torch.no_grad(): R0 = query(qs)
+            h0 = [_hold_any(r, txts, Si, it[1]) for it, r in zip(its, R0) if r[0] is not None and r[4] >= 0]
+            a0 = _ptr_answer(model, cfg, qs, R0, txts, Si, cap, win); o0 = [x is not None and x.strip() == it[1] for x, it in zip(a0, its)]
+            rel9 = f" || RELATION RE-RANK OFF (same questions): recall holds the answer {m(h0)}, right {m(o0)}"
+        finally: cfg.inf_epi_recall_rel = rw0
     return (f"  [REAL-TEXT CLOZE | visit {vis + 1}] (kra165e) held-back REAL sentences (Re-DocRED documents read once, never replayed; n {len(its)}), "
             f"asked from the first name to the last, same wording: memory reads {m(rd)} | recall holds the answer {m(hold)} | RIGHT {m(ok)} "
             f"(where the memory reads {m(okr)}) | pointer on the TRUE source {tsr:.2f} || never-read subject (invented name): memory reads "
-            f"{m([r[0] is not None for r in Rn])} (n {len(nq)}) || e.g. {[(it[0][:60].decode('latin-1'), it[1].decode('latin-1')) for it in its[:3]]}")
+            f"{m([r[0] is not None for r in Rn])} (n {len(nq)}){rel9} || e.g. {[(it[0][:60].decode('latin-1'), it[1].decode('latin-1')) for it in its[:3]]}")
 
 
 def _drift_readout(model, cfg, cap, vis):
@@ -887,7 +896,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)])
                 for x, t in _wspans(b + b'.', Le, mode, win):
                     a9 = max(1, x); su = float(sp[a9 - 1:t].mean()) if t >= a9 else 0.0
-                    cand.append((i, t, ((cs[t + 1] - cs[x]) / (t + 1 - x)).cpu(), bytes(b[x:t + 1]), su))
+                    po9 = ((cs[Le] - cs[t + 1]) / (Le - t - 1)).cpu() if Le > t + 1 else None   # kra165g: the question after the span (its relation)
+                    cand.append((i, t, ((cs[t + 1] - cs[x]) / (t + 1 - x)).cpu(), bytes(b[x:t + 1]), su, po9))
             _passes(model, qs, cap, fn)
             out = [(None, -1, float('nan'), b'', -1, -1, -1)] * len(qs)
             if not cand: return out
@@ -901,7 +911,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if not rk8: return Z                                           #   raw space (the memory's keys were built there)
                 mu8, W8, M8, mo8 = RA['MK']; Z8 = Z.to(M8.device).float(); return (((Z8 - mu8) @ W8) @ M8 + mo8).to(Z.device)
             Kq = F.normalize(Wk(fK(kmap(torch.stack([c[2] for c in cand])))), dim=-1); best = {}; unk = set()
-            for j, (qi, t, _, wb, su) in enumerate(cand):                     # kra159c: a span the memory does not know (no re-read match) means
+            for j, (qi, t, _, wb, su, _po) in enumerate(cand):                     # kra159c: a span the memory does not know (no re-read match) means
                 s9 = float(sup[j])                                             #   an unknown name in the question: the memory ABSTAINS; else the
                 if s9 < 1:                                                     #   RAREST familiar span queries it (ties: the more surprising)
                     UNKS.append(su)                                            # kra159d: only an unknown span that SURPRISES the trunk (a name it
@@ -918,11 +928,23 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     for (qi, j), v9 in zip(sel9, st9):
                         if v9 is not None: Kq[j] = F.normalize(Wk(fK(kmap(v9[None].float()))), dim=-1)[0]
             sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
+            rw9 = float(getattr(cfg, 'inf_epi_recall_rel', 0.0)); rn9 = int(getattr(cfg, 'inf_epi_recall_rel_n', 16)); RS9 = _EPI.setdefault('relstat', [0, 0])
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
                 js9 = [j for qi, j in sel[c0:c0 + 256]]
                 w9 = torch.softmax(Kq[js9].to(qd9) @ KKq.t() / tau, -1)
                 we = w9 * EWq; we = we / we.sum(1, keepdim=True).clamp(min=1e-12)   # kra159d V3: CONTEXT + ENTITY PROBABILITY (trunk surprise of the span)
                 v9 = (w9 @ Vzq).cpu(); a9 = w9.argmax(1).cpu().tolist(); b9 = we.argmax(1).cpu().tolist()
+                if rw9 > 0:                                                    # kra165g RELATION-AWARE RECALL: among the top candidates by the name
+                    try:                                                       #   key, the episode whose stored value (the state over what follows the
+                        P9 = [cand[j][5] for j in js9]; hv9 = [k for k, v in enumerate(P9) if v is not None]   #   name in its sentence) matches what follows
+                        if hv9:                                                #   the name in the question (its relation) wins: key logit + rw x cosine
+                            tn9 = w9[hv9].topk(min(rn9, w9.shape[1]), dim=1).indices
+                            Pq9 = F.normalize(fV(kmap(torch.stack([P9[k] for k in hv9]).float())).to(qd9), dim=-1)
+                            Vn9 = F.normalize(Vzq[tn9].float(), dim=-1); rel9 = (Vn9 * Pq9[:, None, :]).sum(-1)
+                            kl9 = (KKq[tn9] * Kq[[js9[k] for k in hv9]].to(qd9)[:, None, :]).sum(-1) / tau
+                            pick9 = tn9.gather(1, (kl9 + rw9 * rel9 / tau).argmax(1, keepdim=True)).squeeze(1).cpu().tolist()
+                            for k, e9 in zip(hv9, pick9): RS9[0] += int(e9 != a9[k]); RS9[1] += 1; a9[k] = e9
+                    except Exception as e8: RS9.append(f"{type(e8).__name__}: {e8}"[:120])
                 tk9 = w9.topk(min(4 * rk9, w9.shape[1]), dim=1).indices.cpu().tolist() if rk9 > 1 else None; del w9, we
                 for k9, (qi, j) in enumerate(sel[c0:c0 + 256]):
                     sk9 = None
@@ -972,7 +994,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     try: print(_rt_readout(model, cfg, query, txts, Si, cap, win, RT9, vis), flush=True)
                     finally: hk8.remove()
                 except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
-            print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}", flush=True)
+            rs8 = _EPI.get('relstat') or [0, 0]; rr8 = f"; relation re-rank changed {rs8[0]} of {rs8[1]} recalls this sleep" + (f" (errors: {rs8[2:][:2]})" if len(rs8) > 2 else '') if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0 else ''
+            _EPI['relstat'] = [0, 0]
+            print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}{rr8}", flush=True)
             return
         smp = txts[-100:]
         with torch.no_grad(): Rs = query([s[:-1] for s in smp])

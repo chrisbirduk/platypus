@@ -637,6 +637,9 @@ class Config:
     inf_epi_pointer_negs=0         # kra165e: pointer training with the OTHER recalled sentences as negatives (one softmax over every recalled sentence)
     inf_epi_rt_cloze=0             # kra165e readout: REAL-TEXT CLOZE on held-back Re-DocRED sentences read once (first name -> last name, same wording)
     inf_epi_rt_cloze_n=300
+    inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
+                                   #   logit + this x cosine between the question's state after the name and each episode's stored value
+    inf_epi_recall_rel_n=16
     inf_epi_pointer_self_recall=0  # kra165d: self-made pointer questions read through the memory's own recall (top k, as at test time)
     inf_epi_pointer_steps_scale=0  # kra165d: pointer steps in proportion to the items (inf_epi_pointer_steps per 800 items, not fewer)
     inf_mix_bymask=0               # kra165d WORD-FREE MIXING MASK: shared units from the byte reader's tokens, not alphanumeric word runs
