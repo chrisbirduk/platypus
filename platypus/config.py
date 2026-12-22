@@ -632,6 +632,7 @@ class Config:
                                    #   'A r' -> B (never-taught question states; held-back test names left out)
     inf_epi_pointer_wake=0         # kra165c WAKE POINTER REFRESH: re-fit the pointer on today's trunk states at every re-alignment refit
     inf_epi_pointer_wake_steps=100 #   steps per refresh
+    inf_epi_recall_k=1             # kra165c TOP-K RECALL: the pointer reads the k best distinct recalled sentences joined (best last); 1 = the top one
     inf_epi_wake_readout=0         # kra165 MEMORY AFTER THE WAKE readout: the previous memory asked the same questions by the trunk the wake left behind (fixed cut vs re-aligned)
     inf_epi_drift_grid=0           # kra164c KEY DRIFT GRID readout: whitening depth x fitting anchors x map (none / rotation / ridge / rank-64 / MLP), span-alone and contextual keys
     inf_epi_drift_anchors=24000    #     anchors kept per key type when the grid is on (3000 otherwise)

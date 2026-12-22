@@ -157,6 +157,13 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     return [it_all[j] for j in sel], rep
 
 
+def _ctx_of(r, txts, Si):
+    """kra165c: the context the pointer reads for a recall - the top recalled sentence, or (inf_epi_recall_k > 1) the top k distinct
+    recalled sentences joined, the best one LAST (a cut from the left keeps it)"""
+    if len(r) > 7 and r[7]: return b' '.join(bytes(txts[k]) for k in r[7])
+    return txts[Si[r[4]]]
+
+
 def _ptr_feats(model, items, cap):
     """trunk states (frozen) of context + ' ' + question: (state at the question's last byte, the context's byte states)"""
     from platypus.inference.closed_form import _ws_batch, _ws_run
@@ -220,7 +227,7 @@ def _ptr_items(cfg, qa, R, txts, Si):
         if r[0] is None or r[4] < 0: continue
         room = L0 - len(q) - len(a) - 6
         if room < 8: continue
-        c = txts[Si[r[4]]][-room:]; p = c.find(a[:-1].strip())
+        c = _ctx_of(r, txts, Si)[-room:]; p = c.find(a[:-1].strip())
         if p >= 0: items.append((c, q, p))
     return items
 
@@ -278,7 +285,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None):
         if r[0] is None or r[4] < 0: continue
         room = L0 - len(q) - len(a) - 6
         if room < 8: continue
-        c = txts[Si[r[4]]][-room:]; p = c.find(a[:-1].strip())
+        c = _ctx_of(r, txts, Si)[-room:]; p = c.find(a[:-1].strip())
         if p >= 0: items.append((c, q, p))
     items = items[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]
     if len(items) < 16: return f"too few taught facts whose recall holds the answer ({len(items)})"
@@ -303,7 +310,7 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
         if r[0] is None or r[4] < 0: continue
         room = L0 - len(q) - 40
         if room < 8: continue
-        items.append((txts[Si[r[4]]][-room:], q)); idx.append(i)
+        items.append((_ctx_of(r, txts, Si)[-room:], q)); idx.append(i)
     ans = [None] * len(qs)
     if items:
         Fz = _ptr_feats(model, items, cap)
@@ -404,18 +411,19 @@ def _wq_ask(model, cfg, W):
         with torch.no_grad():
             Rte = W['q']([q for q, a in W['te']]); Rn = W['q'](W['nrq']) if W['nrq'] else []; Rl = W['q'](W['la']) if W['la'] else []
         rd = [r for r in Rte if r[0] is not None and r[4] >= 0]
-        hold = [a[:-1].strip() in W['txts'][W['Si'][r[4]]] for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
+        hold = [a[:-1].strip() in _ctx_of(r, W['txts'], W['Si']) for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
+        hold1 = [a[:-1].strip() in W['txts'][W['Si'][r[4]]] for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
         an = _ptr_answer(model, cfg, [q for q, a in W['te']], Rte, W['txts'], W['Si'], W['cap'], W['win'])
         ok = [x == a[:-1].strip() for x, (q, a) in zip(an, W['te'])]
     finally: hk.remove()
     m = lambda v: float(np.mean(v)) if len(v) else float('nan')
-    return {'read': len(rd) / max(1, len(Rte)), 'hold': m(hold), 'ptr': m(ok), 'never': m([r[0] is not None for r in Rn]), 'look': m([r[0] is not None for r in Rl]), 'n': len(Rte)}
+    return {'read': len(rd) / max(1, len(Rte)), 'hold': m(hold), 'hold1': m(hold1), 'ptr': m(ok), 'never': m([r[0] is not None for r in Rn]), 'look': m([r[0] is not None for r in Rl]), 'n': len(Rte)}
 
 
 def _wake_readout(model, cfg, vis):
     """kra165 MEMORY AFTER THE WAKE (readout; inf_epi_wake_readout): the previous sleep's memory asked the same questions again by the trunk
     the wake left behind - with the fixed familiarity cut (as before kra165) and with the live re-aligned gate (inf_epi_realign)"""
-    W = _EPI['wq']; RA = W['RA']; b = W['build']; f = lambda r: f"read {r['read']:.2f}, recall holds the answer {r['hold']:.2f}, pointer right {r['ptr']:.2f} | never-read read {r['never']:.2f}, look-alikes read {r['look']:.2f}"
+    W = _EPI['wq']; RA = W['RA']; b = W['build']; f = lambda r: f"read {r['read']:.2f}, recall holds the answer {r['hold']:.2f}" + (f" (top 1 alone {r['hold1']:.2f})" if int(getattr(cfg, 'inf_epi_recall_k', 1)) > 1 else '') + f", pointer right {r['ptr']:.2f} | never-read read {r['never']:.2f}, look-alikes read {r['look']:.2f}"
     out = [f"  [MEMORY AFTER THE WAKE | visit {vis + 1}] (kra165) the previous memory, {b['n']} held-back questions + never-read + look-alikes || AT THE SLEEP THAT BUILT IT: {f(b)}"]
     was = RA['live'] if RA is not None else None
     if RA is not None: RA['live'] = False
@@ -603,7 +611,7 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
             for (q, a), r, e in zip(v9, RS[k9], ev9):
                 room = L0 - len(q) - len(a) - 6
                 if room < 8: continue
-                if r[0] is not None and r[4] >= 0: rec9.append((txts[Si[r[4]]][-room:], q, a))
+                if r[0] is not None and r[4] >= 0: rec9.append((_ctx_of(r, txts, Si)[-room:], q, a))
                 s0 = src_of(e); c0 = fit(s0, q, a) if s0 else None
                 if c0: tru9.append((c0[0], q, a))
             pr9 = point(rec9)[0] if rec9 else []; pt9 = point(tru9)[0] if tru9 else []
@@ -623,7 +631,7 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
                 if r[0] is None or r[4] < 0: continue
                 room = L0 - len(q) - 40
                 if room < 8: continue
-                items.append((txts[Si[r[4]]][-room:], q)); idx.append(i)
+                items.append((_ctx_of(r, txts, Si)[-room:], q)); idx.append(i)
             ans = [None] * len(qs)
             if items:
                 F9 = feats(items)
@@ -802,18 +810,27 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 with torch.no_grad():
                     for (qi, j), v9 in zip(sel9, st9):
                         if v9 is not None: Kq[j] = F.normalize(Wk(fK(kmap(v9[None].float()))), dim=-1)[0]
-            sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}
+            sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
                 js9 = [j for qi, j in sel[c0:c0 + 256]]
                 w9 = torch.softmax(Kq[js9].to(qd9) @ KKq.t() / tau, -1)
                 we = w9 * EWq; we = we / we.sum(1, keepdim=True).clamp(min=1e-12)   # kra159d V3: CONTEXT + ENTITY PROBABILITY (trunk surprise of the span)
-                v9 = (w9 @ Vzq).cpu(); a9 = w9.argmax(1).cpu().tolist(); b9 = we.argmax(1).cpu().tolist(); del w9, we
-                for k9, (qi, j) in enumerate(sel[c0:c0 + 256]): RB[qi] = (v9[k9], a9[k9], b9[k9])
+                v9 = (w9 @ Vzq).cpu(); a9 = w9.argmax(1).cpu().tolist(); b9 = we.argmax(1).cpu().tolist()
+                tk9 = w9.topk(min(4 * rk9, w9.shape[1]), dim=1).indices.cpu().tolist() if rk9 > 1 else None; del w9, we
+                for k9, (qi, j) in enumerate(sel[c0:c0 + 256]):
+                    sk9 = None
+                    if tk9 is not None:                                        # kra165c TOP-K RECALL: the k best distinct sentences, best last
+                        sk9 = []
+                        for e9 in tk9[k9]:
+                            if Si[e9] not in sk9: sk9.append(Si[e9])
+                            if len(sk9) >= rk9: break
+                        sk9 = sk9[::-1]
+                    RB[qi] = (v9[k9], a9[k9], b9[k9], sk9)
             for qi, (j, s9, su) in best.items():
                 if qi in unk: continue
                 ws_ = wix.get(cand[j][3]); ie = oW9[sW9[ws_]:sW9[ws_ + 1]] if ws_ is not None else torch.zeros(0, dtype=torch.long)
                 jst = int(ie[int(torch.randint(0, len(ie), (1,), generator=gq))]) if len(ie) else -1   # V3: NAME-STRING keys (exact span bytes)
-                v9, a9, b9 = RB[qi]; out[qi] = (v9, cand[j][1], su, cand[j][3], a9, b9, jst)
+                v9, a9, b9, sk9 = RB[qi]; out[qi] = (v9, cand[j][1], su, cand[j][3], a9, b9, jst) + ((sk9,) if sk9 else ())
             return out
         US = {}; bo9 = int(getattr(cfg, '_epi_build_only', 0))                     # kra162g lean sleep: build the memory, skip every readout
         with torch.no_grad():

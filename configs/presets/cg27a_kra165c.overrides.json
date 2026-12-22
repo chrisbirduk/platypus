@@ -678,5 +678,6 @@
  "inf_epi_realign_recall": 1,
  "inf_epi_pointer_self": 1.0,
  "inf_epi_pointer_wake": 1,
- "inf_epi_pointer_wake_steps": 100
+ "inf_epi_pointer_wake_steps": 100,
+ "inf_epi_recall_k": 3
 }
