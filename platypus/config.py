@@ -633,6 +633,8 @@ class Config:
     inf_epi_pointer_wake=0         # kra165c WAKE POINTER REFRESH: re-fit the pointer on today's trunk states at every re-alignment refit
     inf_epi_pointer_wake_steps=100 #   steps per refresh
     inf_epi_recall_k=1             # kra165c TOP-K RECALL: the pointer reads the k best distinct recalled sentences joined (best last); 1 = the top one
+    inf_epi_pointer_self_recall=0  # kra165d: self-made pointer questions read through the memory's own recall (top k, as at test time)
+    inf_epi_pointer_steps_scale=0  # kra165d: pointer steps in proportion to the items (inf_epi_pointer_steps per 800 items, not fewer)
     inf_mix_bymask=0               # kra165d WORD-FREE MIXING MASK: shared units from the byte reader's tokens, not alphanumeric word runs
     inf_store_split_readout=0      # kra165d readout: the store's sentence split by LEARNED boundaries (a separator / edge byte other than the
                                    #   inner one, followed by it or a line end in >= 0.9 of reads, ending lines at >= 2x the mean) vs the [.!?] rule, on the windows read

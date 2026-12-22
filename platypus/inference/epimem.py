@@ -276,7 +276,7 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
     return P, warm, lt, acc
 
 
-def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None):
+def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
     """kra163i THE POINTER AS THE MEMORY'S ANSWER PATH (inf_epi_pointer): attention from the question's last state over the byte states of the
     memory's recalled sentence picks where the answer starts. Kept across sleeps (_EPI['ptr'], warm start) and retrained each sleep on TAUGHT
     facts whose recalled sentence holds the answer (check before strengthening: a recall without the answer teaches nothing). Trunk frozen."""
@@ -292,14 +292,28 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None):
     nsw = 0; ntau = len(items); nself = 0; win8 = int(getattr(cfg, 'inf_epi_win', 6))
     if float(getattr(cfg, 'inf_epi_pointer_self', 0.0)) > 0:               # kra165c: + self-made questions from the memory's own sentences
         si8 = _self_items(cfg, txts, win8, excl or set(), int(ntau * float(getattr(cfg, 'inf_epi_pointer_self', 0.0))), int(cfg.seed) + 6161 + vis, str(getattr(cfg, 'inf_epi_persist_mode', 'names')))
+        nrec8 = 0
+        if query is not None and int(getattr(cfg, 'inf_epi_pointer_self_recall', 0)) and si8:   # kra165d: the self-made question read through the
+            L8 = int(getattr(cfg, 'seq_len', 256))                             #   MEMORY'S OWN RECALL (top k sentences, as at test time) - the pointer
+            with torch.no_grad(): R8 = query([q for c, q, p in si8])          #   learns to pick the right sentence among the recalled ones
+            for k8, ((c, q, p), r) in enumerate(zip(si8, R8)):
+                if r[0] is None or r[4] < 0: continue
+                a8 = c[p:]; e8 = 0
+                while e8 < len(a8) and a8[e8:e8 + 1] not in (b'.', b',', b';'): e8 += 1
+                a8 = a8[:e8].strip(); room = L8 - len(q) - len(a8) - 6
+                if len(a8) < 2 or room < 8: continue
+                c2 = _ctx_of(r, txts, Si)[-room:]; p2 = c2.rfind(a8)
+                if p2 >= 0: si8[k8] = (c2, q, p2); nrec8 += 1
         nself = len(si8); items = items + si8
     if float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)) > 0:               # kra165b: + name-swapped copies (the answer only in the context)
         import random as _r; rsw = _r.Random(int(cfg.seed) + 5151 + vis); win9 = int(getattr(cfg, 'inf_epi_win', 6))
         sw = _swap_items(items, win9, rsw); rsw.shuffle(sw); sw = sw[:int(len(items) * float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)))]; nsw = len(sw); items = items + sw
-    P, warm, lt, acc = _ptr_train(model, cfg, items, cap, int(getattr(cfg, 'inf_epi_pointer_steps', 400)), int(cfg.seed) + 77 + vis)   # full steps when warm too
+    st8 = int(getattr(cfg, 'inf_epi_pointer_steps', 400))
+    if int(getattr(cfg, 'inf_epi_pointer_steps_scale', 0)): st8 = max(st8, int(round(st8 * len(items) / 800.0)))   # kra165d: steps in proportion to the items
+    P, warm, lt, acc = _ptr_train(model, cfg, items, cap, st8, int(cfg.seed) + 77 + vis)   # full steps when warm too
     P['fits'] = int(P.get('fits', 0)) + 1; _EPI['ptr'] = P
     if int(getattr(cfg, 'inf_epi_pointer_wake', 0)): _EPI['ptr_items'] = list(items); _EPI['ptr_wake'] = [0, float('nan')]   # kra165c: kept for the wake refresh
-    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {ntau} taught facts whose recall holds the answer" + (f" + {nself} SELF-MADE questions from stored sentences" if nself else '') + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
+    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {ntau} taught facts whose recall holds the answer" + (f" + {nself} SELF-MADE questions from stored sentences" + (f" ({nrec8} read through the memory's recall)" if int(getattr(cfg, 'inf_epi_pointer_self_recall', 0)) else '') if nself else '') + (f" | {st8} steps" if int(getattr(cfg, 'inf_epi_pointer_steps_scale', 0)) else '') + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
 
 
 def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
@@ -857,7 +871,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             pt9 = ''
             if int(getattr(cfg, 'inf_epi_pointer', 0)):                        # kra163i: the pointer is trained every sleep, lean or not
                 with torch.no_grad(): Rtr9 = query([q for q, a in tr[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]])
-                pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9)
+                pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9, query=query)
             if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
             print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}", flush=True)
             return
@@ -997,7 +1011,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         if int(getattr(cfg, 'inf_epi_pointer', 0)):                            # kra163i POINTER ANSWER PATH (held back: facts only read)
             hk7 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
             try:
-                fr9 = _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=EX9)
+                fr9 = _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=EX9, query=query)
                 an9 = _ptr_answer(model, cfg, [q for q, a in te], Rte, txts, Si, cap, win)
                 ok9 = [x == a[:-1].strip() for x, (q, a) in zip(an9, te)]; okr9 = [o for o, x in zip(ok9, an9) if x is not None]
                 ant9 = _ptr_answer(model, cfg, [q for q, a in tr[:200]], Rtr[:200], txts, Si, cap, win)
