@@ -593,6 +593,7 @@ def _jd_pair_gain(model,cfg,S_,recs_):
     """cg26k: the both-ways gain in bits of each pair, measured as the dream judge measures it (bits of B given A against bits of B given
     baseline sentences, and the reverse; copied common words excluded; the weaker side) but with the baseline sentences FIXED in the record,
     so a measurement at a later sleep is comparable with the one taken when the pair was dreamed"""
+    from platypus.inference.selftaught import _MIXBY; _MIXBY['on']=bool(int(getattr(cfg,'inf_mix_bymask',0)))   # kra165d word-free mixing mask
     df_=S_.get('df',{}); dm_=int(cfg.inf_df); kp_=(lambda w_: 0<df_.get(w_,0)<=dm_) if int(getattr(cfg,'inf_mix_rarecopy',0)) else None
     res_={}; by_={}
     for i_,r_ in enumerate(recs_):

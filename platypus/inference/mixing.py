@@ -52,6 +52,7 @@ def _mx_names(t_,df_,dm_,word_,minl_=4):
 def _inf_mix(model,cfg,S_,ts):
     """kra120 wrapper: the dream-pair selection (_inf_mix_run) with the word-free names switch and its readout"""
     on_=bool(int(getattr(cfg,'inf_mix_bynames',0))); _MXB['on']=on_
+    from platypus.inference.selftaught import _MIXBY; _MIXBY['on']=bool(int(getattr(cfg,'inf_mix_bymask',0)))   # kra165d word-free mixing mask
     _MXB['st']=dict(n=0,w=0,b=0,both=0,wany=0,bany=0,ex=[],err=None) if on_ else None
     try: return _inf_mix_run(model,cfg,S_,ts)
     finally:

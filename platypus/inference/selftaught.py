@@ -183,9 +183,21 @@ def _spec_pass(SC_,txts_):
         ix_=[voc_[w_.group(0)] for w_ in _UWORD.finditer(t_) if w_.group(0) in voc_]
         if ix_: wt_=SC_[4][ix_]; out_[j_]=(Phi_[ix_]*wt_[:,None]).sum(0)/wt_.sum()   # IDF-weighted: rare words carry identity
     return F.normalize(out_,dim=-1)
+_MIXBY={'on':False}                                                     # kra165d: shared units from the byte reader's lexicon (inf_mix_bymask)
 def _mix_mask(ctx_,tgt_,keep_=None):
     """True for target bytes NOT inside a word (3+ chars) that also occurs in the context - so copying a shared word earns nothing
-    (keep_: a test for shared words that DO count - rare words, i.e. a shared entity name, which is the link itself)"""
+    (keep_: a test for shared words that DO count - rare words, i.e. a shared entity name, which is the link itself).
+    kra165d WORD-FREE (inf_mix_bymask): the shared units are the byte reader's tokens (learned separators and edge bytes), not
+    alphanumeric runs; before the first lexicon the word rule stays (visit 1)"""
+    if _MIXBY['on']:
+        from platypus.inference.bytenames import _BY, _tokens
+        if _BY.get('INNER') is not None and _BY.get('raw', True):
+            sj_=_BY['SEP']; ib_=_BY['INNER']; eb_=_BY.get('EB') or set(); k_=np.ones(len(tgt_),bool)
+            cs_=bytes(ctx_).decode('latin-1'); ts_=bytes(tgt_).decode('latin-1')
+            sh_={cs_[a:b] for a,b,_ in _tokens(cs_,sj_,ib_,eb_) if b-a>=3 and not (keep_ and keep_(cs_[a:b].encode('latin-1')))}
+            for a,b,_ in _tokens(ts_,sj_,ib_,eb_):
+                if ts_[a:b] in sh_: k_[a:b]=False
+            return k_
     sh_={w_.group(0) for w_ in _UWORD.finditer(ctx_) if len(w_.group(0))>=3 and not (keep_ and keep_(w_.group(0)))}; k_=np.ones(len(tgt_),bool)
     for w_ in _UWORD.finditer(tgt_):
         if w_.group(0) in sh_: k_[w_.start():w_.end()]=False

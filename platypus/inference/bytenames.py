@@ -211,6 +211,7 @@ def by_refresh(cfg, vis, force=False):
           f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
+    by_split_readout(vis)
     if _BY.get('burst'):                                                      # kra78 readout
         B = _BY.get('B') or {}; rj = _BY.get('brej') or collections.Counter(); bs = [x for x in (by_burst(w) for w in list((B.get('tf') or {}))[:20000]) if x is not None]
         print(f"  [BYTE NAMES, BURSTINESS | visit {vis + 1}] {B.get('ep', 0)} episodes of {_BY['ep']} sentences, {len(B.get('tf') or {})} tokens counted; "
@@ -316,6 +317,36 @@ def _tokens(s, SEP, IN, EB):
         while j < n and s[j] not in SEP and s[j] not in EB: j += 1
         out.append((i, j, gap if out else 'break')); gap = 'break'; i = j
     return out
+
+
+def by_split_note(w, ss):
+    """kra165d STORE SPLIT READOUT: per candidate byte (a learned separator or edge byte other than the inner one) its reads, the share
+    followed by the inner separator and the share followed by a line break or the window end; and the boundaries a LEARNED rule finds
+    (candidates followed by the inner separator or a line end in >= 0.9 of reads, and ending a line at >= 2x the candidates' mean rate) against the [.!?] rule"""
+    if _BY.get('INNER') is None: return
+    R = _BY.setdefault('split_ro', {'c': collections.Counter(), 'fi': collections.Counter(), 'fe': collections.Counter(), 'tp': 0, 'fp': 0, 'fn': 0, 'n': 0})
+    t = bytes(w).decode('latin-1'); IN = _BY['INNER']; cand = (set(_BY['SEP']) | set(_BY.get('EB') or set())) - {IN}
+    for i, ch in enumerate(t):
+        if ch in cand:
+            R['c'][ch] += 1; nx = t[i + 1] if i + 1 < len(t) else ''
+            R['fi'][ch] += (nx == IN); R['fe'][ch] += (nx in ('', '\n', '\r'))
+    rule = set(m.end() for m in re.finditer(r'(?<=[.!?])\s+', t))
+    tot = sum(R['c'].values()) or 1; fe_all = sum(R['fe'].values()) / tot
+    TERM = {c for c, n in R['c'].items() if n >= 50 and (R['fi'][c] + R['fe'][c]) / n >= 0.9 and R['fe'][c] / n >= 2 * fe_all}
+    lrn = set(i + 2 for i, ch in enumerate(t[:-1]) if ch in TERM and t[i + 1] in (IN, '\n', '\r'))
+    R['tp'] += len(rule & lrn); R['fp'] += len(lrn - rule); R['fn'] += len(rule - lrn); R['n'] += 1; R['TERM'] = TERM
+
+
+def by_split_readout(vis):
+    R = _BY.get('split_ro')
+    if not R or not R['n']: return
+    tot = sum(R['c'].values()) or 1; fe_all = sum(R['fe'].values()) / tot
+    rows = ' | '.join(f"{c!r} {n}: then inner {R['fi'][c] / n:.2f}, line end {R['fe'][c] / n:.2f}" for c, n in R['c'].most_common(8))
+    p = R['tp'] / max(1, R['tp'] + R['fp']); r = R['tp'] / max(1, R['tp'] + R['fn'])
+    print(f"  [STORE SPLIT, LEARNED BOUNDARIES | visit {vis + 1}] (kra165d readout; nothing stored changes) {R['n']} windows | candidates (learned separators / edge bytes, "
+          f"not the inner {_BY['INNER']!r}): {rows} (line end over all candidates {fe_all:.3f}) || LEARNED terminal bytes {sorted(R.get('TERM') or [])}: boundaries vs the "
+          f"[.!?] rule precision {p:.2f}, recall {r:.2f} (agree {R['tp']}, learned only {R['fp']}, rule only {R['fn']})", flush=True)
+    _BY['split_ro'] = None
 
 
 def by_alltokens(o):

@@ -68,6 +68,10 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         w2_=_re_inf.sub(rb'[A-Za-z]*$',b'',w2_)                                       #   nor one cut by the window end
         w2_=_re_inf.sub(rb'[A-Za-z]*\x00+[A-Za-z]*',b'. ',w2_)                       # blanked (unverified) runs: hard sentence breaks, adjacent word fragments dropped
         pv_=None; ss_=_INF_SENT.split(w2_)
+        if int(getattr(cfg,'inf_store_split_readout',0)) and _byt_:            # kra165d readout: learned sentence boundaries vs the [.!?] rule
+            try:
+                from platypus.inference.bytenames import by_split_note; by_split_note(w2_, ss_)
+            except Exception: pass
         if int(getattr(cfg,'inf_drop_cut',0)) and len(ss_)>1:                   # CUT FRAGMENTS: the window's first and last pieces are sentences cut by the window
             ss_=ss_[1:] if (int(getattr(cfg,'inf_drop_cut',0))==2 or not w2_[:1].isupper()) else ss_   #   ('Anrisul is a partner ' with its object cut off): never stored;
                                                                                 #   13 Dec inf_drop_cut 2 = WORD-FREE: the first piece always goes (no capital check)
