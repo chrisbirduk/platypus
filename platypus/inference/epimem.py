@@ -179,6 +179,52 @@ def _ptr_extract(c, p, win):
     return c[p:e9].strip()
 
 
+def _fresh_name(rs, avoid):
+    syl = ['zo', 'qui', 'fa', 'bel', 'tev', 'ra', 'mon', 'gal', 'vin', 'sen', 'pel', 'dra', 'cor', 'an', 'tar', 'ul', 'ex', 'yr', 'lo', 'mi', 'ke', 'su']
+    while True:
+        v = ''.join(rs.choice(syl) for _ in range(rs.randint(2, 4))).capitalize().encode()
+        if v not in avoid: return v
+
+
+def _swap_items(items, win, rs, subj=True):
+    """kra165b NAME-SWAPPED POINTER ITEMS: the answer in the context (and, where found, the subject in the context and the question) replaced
+    by fresh invented names - the answer then exists only in the context, so the question state cannot already hold it (no shortcut)"""
+    out = []
+    for c, q, p in items:
+        e = p
+        while e < len(c) and c[e] not in b'.,;': e += 1
+        a = c[p:e].strip()
+        if len(a) < 2: continue
+        a2 = _fresh_name(rs, {a}); c2 = c.replace(a, a2); q2 = q
+        if subj:
+            sp = [(x, t) for x, t in _wspans(q, len(q), 'names', win) if x == 0]
+            if sp:
+                A = q[:sp[0][1] + 1]
+                if len(A) >= 3 and A in c2 and A != a: A2 = _fresh_name(rs, {a, a2, A}); c2 = c2.replace(A, A2); q2 = A2 + q[len(A):]
+        p2 = c2.find(a2)
+        if p2 >= 0: out.append((c2, q2, p2))
+    return out
+
+
+def _ptr_start_acc(model, items, cap):
+    """share of items where the pointer's top position is the answer start"""
+    P = _EPI.get('ptr')
+    if P is None or not items: return float('nan')
+    Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap)
+    with torch.no_grad(): return float(np.mean([int((P['Wk'](fk) @ P['Wq'](fq)).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)]))
+
+
+def _ptr_items(cfg, qa, R, txts, Si):
+    L0 = int(getattr(cfg, 'seq_len', 256)); items = []
+    for (q, a), r in zip(qa, R):
+        if r[0] is None or r[4] < 0: continue
+        room = L0 - len(q) - len(a) - 6
+        if room < 8: continue
+        c = txts[Si[r[4]]][-room:]; p = c.find(a[:-1].strip())
+        if p >= 0: items.append((c, q, p))
+    return items
+
+
 def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis):
     """kra163i THE POINTER AS THE MEMORY'S ANSWER PATH (inf_epi_pointer): attention from the question's last state over the byte states of the
     memory's recalled sentence picks where the answer starts. Kept across sleeps (_EPI['ptr'], warm start) and retrained each sleep on TAUGHT
@@ -192,6 +238,10 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis):
         if p >= 0: items.append((c, q, p))
     items = items[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]
     if len(items) < 16: return f"too few taught facts whose recall holds the answer ({len(items)})"
+    nsw = 0
+    if float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)) > 0:               # kra165b: + name-swapped copies (the answer only in the context)
+        import random as _r; rsw = _r.Random(int(cfg.seed) + 5151 + vis); win9 = int(getattr(cfg, 'inf_epi_win', 6))
+        sw = _swap_items(items, win9, rsw); rsw.shuffle(sw); sw = sw[:int(len(items) * float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)))]; nsw = len(sw); items = items + sw
     Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap); d = Fz[0][0].shape[0]
     P = _EPI.get('ptr'); warm = P is not None and P['Wq'].in_features == d
     if not warm:
@@ -208,7 +258,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis):
         if n9: loss = loss / n9; opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
     with torch.no_grad(): acc = np.mean([int((P['Wk'](fk) @ P['Wq'](fq)).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)])
     P['fits'] = int(P.get('fits', 0)) + 1; _EPI['ptr'] = P
-    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {len(items)} taught facts whose recall holds the answer: loss {lt:.2f}, answer start found {acc:.2f}"
+    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {len(items) - nsw} taught facts whose recall holds the answer" + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
 
 
 def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
@@ -861,6 +911,14 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 okt9 = [x == a[:-1].strip() for x, (q, a) in zip(ant9, tr[:200])]
                 pa9 = (f"  [POINTER ANSWER PATH | visit {vis + 1}] (kra163i, inf_epi_pointer) {fr9} || HELD-BACK facts (only read; n {len(te)}): "
                        f"right {f2(ok9)} (where the memory reads: {f2(okr9)}, n {len(okr9)}); TAUGHT (n {len(okt9)}): right {f2(okt9)}")
+                if int(getattr(cfg, 'inf_epi_pointer_shortcut', 0)):            # kra165b SHORTCUT TEST: answer start found on recalls holding the answer,
+                    import random as _r; rsc = _r.Random(4711 + vis)            #   as read vs with the answer (and subject) swapped for fresh names - a
+                    it_t = _ptr_items(cfg, tr[:300], Rtr[:300], txts, Si); it_h = _ptr_items(cfg, te, Rte, txts, Si)   #   pointer that reads keeps its
+                    sc9 = []                                                    #   score, one that matches an answer the question already knows drops
+                    for nm9, it9 in (('TAUGHT', it_t), ('HELD-BACK', it_h)):
+                        s_a = _ptr_start_acc(model, it9, cap); s_b = _ptr_start_acc(model, _swap_items(it9, win, rsc, subj=False), cap); s_c = _ptr_start_acc(model, _swap_items(it9, win, rsc), cap)
+                        sc9.append(f"{nm9} (n {len(it9)}): as read {s_a:.2f}, answer swapped {s_b:.2f}, answer and subject swapped {s_c:.2f}")
+                    pa9 += " || SHORTCUT TEST (kra165b; answer start found on recalls holding the answer): " + " | ".join(sc9)
             except Exception as e9: pa9 = f"  [POINTER ANSWER PATH | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300]
             finally: hk7.remove()
         rd9 = ''

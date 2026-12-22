@@ -620,6 +620,8 @@ class Config:
     inf_epi_pointer_steps=400      #     steps per fit (warm or new)
     inf_epi_drift_readout=0        # kra163i KEY DRIFT readout: the previous memory's span keys re-read by today's trunk, raw / rotation / ridge linear map
     inf_epi_realign_ridge=0.1      #     ridge of the linear map
+    inf_epi_pointer_swap=0.0       # kra165b: + name-swapped copies of the pointer's training items (share of the items; the answer exists only in the context)
+    inf_epi_pointer_shortcut=0     # kra165b SHORTCUT TEST readout: pointer answer start found as read vs with the answer / the subject swapped for fresh names
     inf_epi_realign=0              # kra165 LIVE RE-ALIGNMENT of the familiarity gate during the wake: ridge map (top inf_epi_realign_dims whitened directions, inf_epi_realign_n anchors) + cut recalibrated on look-alikes
     inf_epi_realign_dims=256
     inf_epi_realign_n=1500
