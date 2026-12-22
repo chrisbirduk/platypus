@@ -137,6 +137,16 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
         b = bs[j]; sp9 = spc.get(b)
         if sp9 is None: sp9 = spc[b] = frozenset(bytes(b[x:t + 1]) for x, t in _wspans(b, len(b), 'names', win))
         if sp9 and not sp9 <= cov: keep.append((len(sp9 - cov), j)); cov |= sp9
+    if int(getattr(cfg, 'inf_epi_retain_pairs', 0)):                         # kra165h PAIR FLOOR: also the best sentence of each pair of neighbouring
+        pcv = set(); pk = []; ks0 = {j for nw, j in keep}; ppc = _EPI.setdefault('pairs', {})   #   name spans (a fact names two), so a read fact's own
+        for j in order:                                                        #   sentence is not evicted while its subject's other sentences stay
+            b = bs[j]; pp9 = ppc.get(b)
+            if pp9 is None:
+                sx9 = [bytes(b[x:t + 1]) for x, t in _wspans(b, len(b), 'names', win)]; pp9 = ppc[b] = frozenset(zip(sx9, sx9[1:]))
+            if j in ks0: pcv |= pp9; continue
+            if pp9 and not pp9 <= pcv: pk.append((len(pp9 - pcv), j)); pcv |= pp9
+        npair = len(pk); keep = keep + [(0.5 * nw / (1.0 + nw), j) for nw, j in pk]   # below every span-floor sentence (>= 1), then by new pairs
+        if len(ppc) > 400000: ppc.clear()
     nfloor = len(keep)                                                         # floor over room: the sentences that covered the most new spans first
     keep = [j for nw, j in sorted(keep, key=lambda x: (-x[0], -sc[x[1]]))][:n9]; ks = set(keep)
     kb = {bs[j] for j in ks}
@@ -151,7 +161,7 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     for j in sel: v_ = int(it_all[j].get('v', -1)); vh[v_] = vh.get(v_, 0) + 1
     nu = sum(1 for b in use if use[b] > 0)
     rep = (f"  [EPISODIC MEMORY, RETENTION | visit {vis + 1}] (kra163 inf_epi_retain gainneed) {len(bs)} stored sentences, room {n9}: kept by novelty tag + verified use "
-           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}; "
+           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans{', + one per neighbouring name pair, ' + str(npair) + ' more' if int(getattr(cfg, 'inf_epi_retain_pairs', 0)) else ''}){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}; "
            f"{len(set(sel) & rec)} of the kept are among the most recent {n9}; kept by visit read {dict(sorted(vh.items()))}; sentences with verified use {nu}; "
            f"newly tagged {len(new)} || EVALUATION: held-back subjects present in the memory's sentences {c_gn:.2f} vs most recent only {c_rc:.2f} (n {len(subs)}) [{time.time() - t0:.0f}s]")
     return [it_all[j] for j in sel], rep
@@ -424,13 +434,17 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     with torch.no_grad(): Rn = query(nq)
     m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
     rel9 = ''
+    try:                                                                       # kra165h EVALUATION ONLY: the cloze sentence's subject and answer still
+        jt9 = [bytes(t) for t in txts]                                         #   in one stored sentence
+        st9 = [any(it[1] in t and it[0][:it[4]] in t for t in jt9) for it in its]; rel9 = f" || SOURCE STILL STORED (subject and answer in one stored sentence) {m(st9)}"
+    except Exception: pass
     if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0:                    # kra165g: the same questions with the relation re-rank off
         rw0 = cfg.inf_epi_recall_rel; cfg.inf_epi_recall_rel = 0.0
         try:
             with torch.no_grad(): R0 = query(qs)
             h0 = [_hold_any(r, txts, Si, it[1]) for it, r in zip(its, R0) if r[0] is not None and r[4] >= 0]
             a0 = _ptr_answer(model, cfg, qs, R0, txts, Si, cap, win); o0 = [x is not None and x.strip() == it[1] for x, it in zip(a0, its)]
-            rel9 = f" || RELATION RE-RANK OFF (same questions): recall holds the answer {m(h0)}, right {m(o0)}"
+            rel9 += f" || RELATION RE-RANK OFF (same questions): recall holds the answer {m(h0)}, right {m(o0)}"
         finally: cfg.inf_epi_recall_rel = rw0
     return (f"  [REAL-TEXT CLOZE | visit {vis + 1}] (kra165e) held-back REAL sentences (Re-DocRED documents read once, never replayed; n {len(its)}), "
             f"asked from the first name to the last, same wording: memory reads {m(rd)} | recall holds the answer {m(hold)} | RIGHT {m(ok)} "
@@ -890,6 +904,22 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         Es_t = torch.tensor(Es); EW = (Es_t / Es_t.median().clamp(min=1e-6)).clamp(0, 3); gq = torch.Generator().manual_seed(int(cfg.seed) + 9696 + vis)
         qdv9 = int(getattr(cfg, 'inf_epi_query_dev', 1)); qd9 = dev if qdv9 else torch.device('cpu')   # kra164b: the recall matrices on the model's device,
         KKq, Vzq, Czq, EWq, cfq = (x.to(qd9) for x in (KK, Vz, Cz, EW, cntf))   #   every chosen query batched (was one CPU softmax over every episode per question)
+        FA9 = ''
+        fq9 = float(getattr(cfg, 'inf_epi_fam_q', 0.0))
+        if fq9 > 0:                                                            # kra165h ADAPTIVE FAMILIARITY CUT: as the memory grows, more invented
+            try:                                                               #   names land near some stored span; the cut rises so that ANAGRAMS of
+                import random as _r                                            #   stored name spans (byte-shuffled, not stored; label-free nulls, a
+                rs9 = _r.Random(int(cfg.seed) + 8383 + vis); us9 = set(uw); an9 = []   #   different construction from the readouts' invented names) pass
+                for w9 in rs9.sample(uw, min(4000, len(uw))):                  #   at most inf_epi_fam_q of the time
+                    if len(w9) < 4 or len(an9) >= 800: continue
+                    b9 = list(w9[1:]); rs9.shuffle(b9); v9 = w9[:1] + bytes(b9)
+                    if v9 != w9 and v9 not in us9: an9.append(v9)
+                if len(an9) >= 100:
+                    Fa9 = fC(_mean_states(model, an9, cap)).to(qd9)
+                    mx9 = torch.cat([(Fa9[i:i + 512] @ Czq.t()).max(-1).values for i in range(0, len(Fa9), 512)]).float().cpu()
+                    t9 = float(torch.quantile(mx9, 1 - fq9)); f0 = famt; famt = max(famt, t9)
+                    FA9 = f"; familiarity cut {f0:.3f} -> {famt:.3f} ({len(an9)} anagram nulls pass {float((mx9 >= famt).float().mean()):.3f}, at {f0:.3f} {float((mx9 >= f0).float().mean()):.3f})"
+            except Exception as e9: FA9 = f"; familiarity cut adaptation failed ({type(e9).__name__})"
         oW9 = torch.argsort(Wi, stable=True); sW9 = torch.cat([torch.zeros(1, dtype=torch.long), torch.bincount(Wi, minlength=len(uw)).cumsum(0)])
         RA = None
         if pers9 and int(getattr(cfg, 'inf_epi_realign', 0)):                # kra165 LIVE RE-ALIGNMENT of the familiarity gate (kra164c grid, GPU visit 2:
@@ -1009,7 +1039,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
             rs8 = _EPI.get('relstat') or [0, 0]; rr8 = f"; relation re-rank changed {rs8[0]} of {rs8[1]} recalls this sleep" + (f" (errors: {rs8[2:][:2]})" if len(rs8) > 2 else '') if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0 else ''
             _EPI['relstat'] = [0, 0]
-            print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}{rr8}", flush=True)
+            print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}{rr8}{FA9}", flush=True)
             return
         smp = txts[-100:]
         with torch.no_grad(): Rs = query([s[:-1] for s in smp])

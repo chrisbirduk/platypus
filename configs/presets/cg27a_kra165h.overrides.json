@@ -685,5 +685,7 @@
  "inf_epi_pointer_self": 1.0,
  "inf_epi_pointer_self_recall": 1,
  "inf_epi_pointer_steps_scale": 1,
- "inf_epi_pointer_batched": 1
+ "inf_epi_pointer_batched": 1,
+ "inf_epi_fam_q": 0.02,
+ "inf_epi_retain_pairs": 1
 }

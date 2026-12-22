@@ -641,6 +641,8 @@ class Config:
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value
     inf_epi_recall_rel_n=16
     inf_epi_pointer_batched=0      # kra165h: the pointer's training steps in one padded pass (speed; same items and loss)
+    inf_epi_fam_q=0.0              # kra165h ADAPTIVE FAMILIARITY CUT: raised each build so anagrams of stored name spans pass at most this share
+    inf_epi_retain_pairs=0         # kra165h PAIR FLOOR in retention: also keep the best sentence of each neighbouring name-span pair
     inf_epi_pointer_self_recall=0  # kra165d: self-made pointer questions read through the memory's own recall (top k, as at test time)
     inf_epi_pointer_steps_scale=0  # kra165d: pointer steps in proportion to the items (inf_epi_pointer_steps per 800 items, not fewer)
     inf_mix_bymask=0               # kra165d WORD-FREE MIXING MASK: shared units from the byte reader's tokens, not alphanumeric word runs
