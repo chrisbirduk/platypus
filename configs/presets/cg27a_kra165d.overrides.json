@@ -683,5 +683,6 @@
  "inf_mix_bymask": 1,
  "inf_store_split_readout": 1,
  "inf_epi_pointer_self_recall": 1,
- "inf_epi_pointer_steps_scale": 1
+ "inf_epi_pointer_steps_scale": 1,
+ "inf_epi_recall_sep": 1
 }

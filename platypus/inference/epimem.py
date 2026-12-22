@@ -157,11 +157,29 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     return [it_all[j] for j in sel], rep
 
 
-def _ctx_of(r, txts, Si):
+def _ctx_of(r, txts, Si, ans=None):
     """kra165c: the context the pointer reads for a recall - the top recalled sentence, or (inf_epi_recall_k > 1) the top k distinct
-    recalled sentences joined, the best one LAST (a cut from the left keeps it)"""
-    if len(r) > 7 and r[7]: return b' '.join(bytes(txts[k]) for k in r[7])
+    recalled sentences joined, the best one LAST (a cut from the left keeps it). kra165d SEPARATE READING (inf_epi_recall_sep): the k
+    sentences are read one at a time - for training (answer given) the best-ranked one holding the answer, else the top one"""
+    if len(r) > 7 and r[7]:
+        if _EPI.get('sep'):
+            if ans is not None:
+                for k in r[7][::-1]:
+                    if ans in txts[k]: return txts[k]
+            return txts[Si[r[4]]]
+        return b' '.join(bytes(txts[k]) for k in r[7])
     return txts[Si[r[4]]]
+
+
+def _sents_of(r, txts, Si):
+    """kra165d: the recalled sentences read one at a time (separate reading), best first; else the single context"""
+    if _EPI.get('sep') and len(r) > 7 and r[7]: return [txts[k] for k in r[7][::-1]]
+    return [_ctx_of(r, txts, Si)]
+
+
+def _hold_any(r, txts, Si, ans):
+    if len(r) > 7 and r[7]: return any(ans in txts[k] for k in r[7])
+    return ans in txts[Si[r[4]]]
 
 
 def _ptr_feats(model, items, cap):
@@ -227,7 +245,7 @@ def _ptr_items(cfg, qa, R, txts, Si):
         if r[0] is None or r[4] < 0: continue
         room = L0 - len(q) - len(a) - 6
         if room < 8: continue
-        c = _ctx_of(r, txts, Si)[-room:]; p = c.find(a[:-1].strip())
+        c = _ctx_of(r, txts, Si, a[:-1].strip())[-room:]; p = c.find(a[:-1].strip())
         if p >= 0: items.append((c, q, p))
     return items
 
@@ -285,7 +303,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
         if r[0] is None or r[4] < 0: continue
         room = L0 - len(q) - len(a) - 6
         if room < 8: continue
-        c = _ctx_of(r, txts, Si)[-room:]; p = c.find(a[:-1].strip())
+        c = _ctx_of(r, txts, Si, a[:-1].strip())[-room:]; p = c.find(a[:-1].strip())
         if p >= 0: items.append((c, q, p))
     items = items[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]
     if len(items) < 16: return f"too few taught facts whose recall holds the answer ({len(items)})"
@@ -302,7 +320,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
                 while e8 < len(a8) and a8[e8:e8 + 1] not in (b'.', b',', b';'): e8 += 1
                 a8 = a8[:e8].strip(); room = L8 - len(q) - len(a8) - 6
                 if len(a8) < 2 or room < 8: continue
-                c2 = _ctx_of(r, txts, Si)[-room:]; p2 = c2.rfind(a8)
+                c2 = _ctx_of(r, txts, Si, a8)[-room:]; p2 = c2.rfind(a8)
                 if p2 >= 0: si8[k8] = (c2, q, p2); nrec8 += 1
         nself = len(si8); items = items + si8
     if float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)) > 0:               # kra165b: + name-swapped copies (the answer only in the context)
@@ -324,12 +342,15 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
         if r[0] is None or r[4] < 0: continue
         room = L0 - len(q) - 40
         if room < 8: continue
-        items.append((_ctx_of(r, txts, Si)[-room:], q)); idx.append(i)
-    ans = [None] * len(qs)
+        for c9 in _sents_of(r, txts, Si): items.append((c9[-room:], q)); idx.append(i)
+    ans = [None] * len(qs); best = {}
     if items:
         Fz = _ptr_feats(model, items, cap)
         with torch.no_grad():
-            for (c, q), (fq, fk), i in zip(items, Fz, idx): ans[i] = _ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win)
+            for (c, q), (fq, fk), i in zip(items, Fz, idx):                    # kra165d: separate reading - the most confident sentence wins
+                sc = P['Wk'](fk) @ P['Wq'](fq); m9 = float(sc.max())
+                if i not in best or m9 > best[i][0]: best[i] = (m9, c, int(sc.argmax()))
+        for i, (m9, c, p9) in best.items(): ans[i] = _ptr_extract(c, p9, win)
     return ans
 
 
@@ -425,7 +446,7 @@ def _wq_ask(model, cfg, W):
         with torch.no_grad():
             Rte = W['q']([q for q, a in W['te']]); Rn = W['q'](W['nrq']) if W['nrq'] else []; Rl = W['q'](W['la']) if W['la'] else []
         rd = [r for r in Rte if r[0] is not None and r[4] >= 0]
-        hold = [a[:-1].strip() in _ctx_of(r, W['txts'], W['Si']) for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
+        hold = [_hold_any(r, W['txts'], W['Si'], a[:-1].strip()) for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
         hold1 = [a[:-1].strip() in W['txts'][W['Si'][r[4]]] for (q, a), r in zip(W['te'], Rte) if r[0] is not None and r[4] >= 0]
         an = _ptr_answer(model, cfg, [q for q, a in W['te']], Rte, W['txts'], W['Si'], W['cap'], W['win'])
         ok = [x == a[:-1].strip() for x, (q, a) in zip(an, W['te'])]
@@ -645,12 +666,15 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
                 if r[0] is None or r[4] < 0: continue
                 room = L0 - len(q) - 40
                 if room < 8: continue
-                items.append((_ctx_of(r, txts, Si)[-room:], q)); idx.append(i)
-            ans = [None] * len(qs)
+                for c9 in _sents_of(r, txts, Si): items.append((c9[-room:], q)); idx.append(i)
+            ans = [None] * len(qs); best = {}
             if items:
                 F9 = feats(items)
                 with torch.no_grad():
-                    for (c, q), (fq, fk), i in zip(items, F9, idx): ans[i] = extract(c, int(scores(fq, fk).argmax()))
+                    for (c, q), (fq, fk), i in zip(items, F9, idx):            # kra165d: separate reading - the most confident sentence wins
+                        sc = scores(fq, fk); m9 = float(sc.max())
+                        if i not in best or m9 > best[i][0]: best[i] = (m9, c, int(sc.argmax()))
+                for i, (m9, c, p9) in best.items(): ans[i] = extract(c, p9)
             return ans
         if ch:
             q1 = [(f"{a['A']} {a['r']} ").encode('latin-1', 'replace') for a, b in ch]; a1 = hop(q1)
@@ -674,6 +698,7 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
+    _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0)))
     try:
         from platypus.inference.closed_form import _ws_batch, _ws_run
         n9 = int(getattr(cfg, 'inf_epi_n', 30000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))
