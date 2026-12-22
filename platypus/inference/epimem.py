@@ -225,7 +225,51 @@ def _ptr_items(cfg, qa, R, txts, Si):
     return items
 
 
-def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis):
+def _self_items(cfg, txts, win, excl, n, seed, mode='names'):
+    """kra165c SELF-MADE POINTER QUESTIONS (inf_epi_pointer_self): stored sentences 'A r B.' turned into 'A r' -> find B in the sentence. The
+    trunk was never taught these questions, so their question states look like a held-back fact's (no answer already in the question state);
+    word-free (the byte reader's name spans), label-free, any number. Sentences naming a held-back test subject are left out."""
+    import random as _r
+    rs = _r.Random(seed); L0 = int(getattr(cfg, 'seq_len', 256)); ix = list(range(len(txts))); rs.shuffle(ix); out = []
+    for i in ix:
+        if len(out) >= n: break
+        b = bytes(txts[i]); e9 = b.find(b'. ')
+        if e9 > 0: b = b[:e9 + 1]                                              # one sentence
+        if len(b) < 12 or any(A in b for A in excl): continue
+        sp = _wspans(b, len(b), mode, win)
+        if len(sp) < 2 or sp[0][0] != 0: continue
+        xB, tB = sp[-1]
+        if xB <= sp[0][1] + 2 or tB - xB < 1: continue
+        q = b[:xB].strip(); a = b[xB:tB + 1]; room = L0 - len(q) - len(a) - 6
+        if room < 8 or len(q) < 4: continue
+        c = b[-room:]; p = c.find(a)
+        if p > 0: out.append((c, q, p))
+    return out
+
+
+def _ptr_train(model, cfg, items, cap, steps, seed):
+    """the pointer's training loop (trunk frozen): warm start from _EPI['ptr'] when present; returns (P, warm, last loss, accuracy)"""
+    dev = model.embed.weight.device
+    Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap); d = Fz[0][0].shape[0]
+    P = _EPI.get('ptr'); warm = P is not None and P['Wq'].in_features == d
+    if not warm:
+        g = torch.Generator().manual_seed(int(cfg.seed) + 4243); P = {'Wq': torch.nn.Linear(d, 64).to(dev), 'Wk': torch.nn.Linear(d, 64).to(dev), 'fits': 0}
+        with torch.no_grad():
+            for W_ in (P['Wq'], P['Wk']): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
+    opt = torch.optim.Adam(list(P['Wq'].parameters()) + list(P['Wk'].parameters()), lr=3e-3); g2 = torch.Generator().manual_seed(seed); lt = float('nan')
+    with torch.enable_grad():
+        for st in range(steps):
+            bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2).tolist(); loss = 0.0; n9 = 0
+            for i in bi:
+                fq, fk = Fz[i]; p = items[i][2]
+                if p >= fk.shape[0]: continue
+                loss = loss + F.cross_entropy(((P['Wk'](fk) @ P['Wq'](fq)) / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
+            if n9: loss = loss / n9; opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
+    with torch.no_grad(): acc = np.mean([int((P['Wk'](fk) @ P['Wq'](fq)).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)])
+    return P, warm, lt, acc
+
+
+def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None):
     """kra163i THE POINTER AS THE MEMORY'S ANSWER PATH (inf_epi_pointer): attention from the question's last state over the byte states of the
     memory's recalled sentence picks where the answer starts. Kept across sleeps (_EPI['ptr'], warm start) and retrained each sleep on TAUGHT
     facts whose recalled sentence holds the answer (check before strengthening: a recall without the answer teaches nothing). Trunk frozen."""
@@ -238,27 +282,17 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis):
         if p >= 0: items.append((c, q, p))
     items = items[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]
     if len(items) < 16: return f"too few taught facts whose recall holds the answer ({len(items)})"
-    nsw = 0
+    nsw = 0; ntau = len(items); nself = 0; win8 = int(getattr(cfg, 'inf_epi_win', 6))
+    if float(getattr(cfg, 'inf_epi_pointer_self', 0.0)) > 0:               # kra165c: + self-made questions from the memory's own sentences
+        si8 = _self_items(cfg, txts, win8, excl or set(), int(ntau * float(getattr(cfg, 'inf_epi_pointer_self', 0.0))), int(cfg.seed) + 6161 + vis, str(getattr(cfg, 'inf_epi_persist_mode', 'names')))
+        nself = len(si8); items = items + si8
     if float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)) > 0:               # kra165b: + name-swapped copies (the answer only in the context)
         import random as _r; rsw = _r.Random(int(cfg.seed) + 5151 + vis); win9 = int(getattr(cfg, 'inf_epi_win', 6))
         sw = _swap_items(items, win9, rsw); rsw.shuffle(sw); sw = sw[:int(len(items) * float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)))]; nsw = len(sw); items = items + sw
-    Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap); d = Fz[0][0].shape[0]
-    P = _EPI.get('ptr'); warm = P is not None and P['Wq'].in_features == d
-    if not warm:
-        g = torch.Generator().manual_seed(int(cfg.seed) + 4243); P = {'Wq': torch.nn.Linear(d, 64).to(dev), 'Wk': torch.nn.Linear(d, 64).to(dev), 'fits': 0}
-        with torch.no_grad():
-            for W_ in (P['Wq'], P['Wk']): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
-    opt = torch.optim.Adam(list(P['Wq'].parameters()) + list(P['Wk'].parameters()), lr=3e-3); g2 = torch.Generator().manual_seed(int(cfg.seed) + 77 + vis); lt = float('nan')
-    for st in range(int(getattr(cfg, 'inf_epi_pointer_steps', 400))):   # full steps when warm too (k163 visit 5: half steps left loss 1.20, held back 0.70 vs 0.77)
-        bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2).tolist(); loss = 0.0; n9 = 0
-        for i in bi:
-            fq, fk = Fz[i]; p = items[i][2]
-            if p >= fk.shape[0]: continue
-            loss = loss + F.cross_entropy(((P['Wk'](fk) @ P['Wq'](fq)) / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
-        if n9: loss = loss / n9; opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
-    with torch.no_grad(): acc = np.mean([int((P['Wk'](fk) @ P['Wq'](fq)).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)])
+    P, warm, lt, acc = _ptr_train(model, cfg, items, cap, int(getattr(cfg, 'inf_epi_pointer_steps', 400)), int(cfg.seed) + 77 + vis)   # full steps when warm too
     P['fits'] = int(P.get('fits', 0)) + 1; _EPI['ptr'] = P
-    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {len(items) - nsw} taught facts whose recall holds the answer" + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
+    if int(getattr(cfg, 'inf_epi_pointer_wake', 0)): _EPI['ptr_items'] = list(items); _EPI['ptr_wake'] = [0, float('nan')]   # kra165c: kept for the wake refresh
+    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {ntau} taught facts whose recall holds the answer" + (f" + {nself} SELF-MADE questions from stored sentences" if nself else '') + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
 
 
 def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
@@ -324,6 +358,35 @@ def _ra_fit(model, cfg, RA, cap, nq):
     RA['t'] = float(torch.quantile(fv.float().cpu(), 1 - max(0.02, RA['bf']))); RA['M'] = M; RA['since'] = 0; RA['fits'] += 1
     raw = float((F.normalize(X.float(), dim=-1) * Y.float()).sum(-1).mean()); mp = float((F.normalize(X.float() @ M, dim=-1) * Y.float()).sum(-1).mean())
     RA['last'] = f"fit {RA['fits']}: anchor cosine {raw:.2f} -> {mp:.2f}, cut {RA['t']:.2f} (old gate false share {RA['bf']:.2f})"
+    if RA.get('rk') is not None:                                               # kra165c RECALL RE-ALIGNMENT (inf_epi_realign_recall): the contextual
+        try:                                                                   #   query state (span in its question) mapped to the OLD trunk's raw
+            K = RA['rk']; new = _ctx_states(model, K['txts'], K['eps'], cap).to(K['old'].device).double(); old = K['old'].double()   #   space, from the
+            mu = new.mean(0); C9 = torch.cov((new - mu).t()); ev, U = torch.linalg.eigh(C9); ev, U = ev.flip(0), U.flip(1); k9 = min(int(RA['dims']), new.shape[1])   #   memory's own
+            Wn = U[:, :k9] * (ev[:k9].clamp(min=0) + 1e-2 * ev.mean()) ** -0.5; X9 = (new - mu) @ Wn; mo = old.mean(0)   #   episodes re-read (ridge in the
+            MK = torch.linalg.solve(X9.t() @ X9 + lam * torch.eye(k9, dtype=X9.dtype, device=X9.device), X9.t() @ (old - mo))   #   new top-k whitened dims)
+            RA['MK'] = (mu.float(), Wn.float(), MK.float(), mo.float())
+            rc = float(F.cosine_similarity(new.float() - mu.float(), old.float() - mo.float(), dim=-1).mean()); mc = float(F.cosine_similarity((X9 @ MK).float(), old.float() - mo.float(), dim=-1).mean())
+            RA['last'] += f" | recall keys {len(old)} anchors, cosine {rc:.2f} -> {mc:.2f}"
+        except Exception as e9: RA['MK'] = None; RA['last'] += f" | recall map failed ({type(e9).__name__})"
+    if int(getattr(cfg, 'inf_epi_pointer_wake', 0)) and _EPI.get('ptr_items') and _EPI.get('ptr') is not None:   # kra165c WAKE POINTER REFRESH: a short
+        try:                                                                   #   re-fit on today's trunk states (the trunk keeps learning during the wake)
+            P, warm, lt, acc = _ptr_train(model, cfg, _EPI['ptr_items'], cap, int(getattr(cfg, 'inf_epi_pointer_wake_steps', 100)), int(cfg.seed) + 313 + RA['fits'])
+            _EPI['ptr'] = P; pw = _EPI.setdefault('ptr_wake', [0, float('nan')]); pw[0] += 1; pw[1] = acc
+            RA['last'] += f" | pointer refreshed ({pw[0]}x, answer start found {acc:.2f})"
+        except Exception as e9: RA['last'] += f" | pointer refresh failed ({type(e9).__name__})"
+
+
+def _ctx_states(model, txts, eps, cap):
+    """kra165c: the mean state of each episode's span (sentence index, x, t) read in its sentence by today's trunk"""
+    by = {}
+    for k, (si, x, t) in enumerate(eps): by.setdefault(si, []).append((k, x, t))
+    out = [None] * len(eps)
+    def fn(i, b, h, sp):
+        for k, x, t in by.get(i, []):
+            t2 = min(t, h.shape[0] - 1); out[k] = h[x:t2 + 1].mean(0).cpu() if t2 >= x else h[min(x, h.shape[0] - 1)].cpu()
+    _passes(model, txts, cap, fn)
+    d = next(v for v in out if v is not None).shape[0]
+    return torch.stack([v if v is not None else torch.zeros(d) for v in out]).float()
 
 
 def _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA):
@@ -648,7 +711,13 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 except Exception as e9: print(f"  [KEY DRIFT GRID] anchor capture failed: {type(e9).__name__}: {e9}"[:200], flush=True)
         cnt = torch.bincount(Wi, minlength=len(uw))
         fK, dk = _whiten(Kr, vf); fV, dv = _whiten(Vr, vf); fC, dc = _whiten(Cr, vf)
-        K0 = fK(Kr); Vz = fV(Vr); Cz = fC(Cr); del Kr, Vr
+        K0 = fK(Kr); Vz = fV(Vr); Cz = fC(Cr)
+        RK9 = None
+        if pers9 and int(getattr(cfg, 'inf_epi_realign', 0)) and int(getattr(cfg, 'inf_epi_realign_recall', 0)):   # kra165c: contextual anchors for the
+            gk9 = torch.Generator().manual_seed(88 + vis); ek9 = torch.randperm(len(Kr), generator=gk9)[:min(int(getattr(cfg, 'inf_epi_realign_n', 1500)), len(Kr))]   #   recall map
+            ss8 = sorted({Si[int(e)] for e in ek9}); sl8 = {s_: k_ for k_, s_ in enumerate(ss8)}
+            RK9 = {'txts': [txts[s_] for s_ in ss8], 'eps': [(sl8[Si[int(e)]],) + tuple(XT9[int(e)]) for e in ek9], 'old': Kr[ek9].float()}
+        del Kr, Vr
         # KEY MAP: InfoNCE over windows that recur 2..cmax times in different sentences (byte identity as a training signal only)
         order = torch.argsort(Wi); starts = torch.cat([torch.zeros(1, dtype=torch.long), cnt.cumsum(0)])
         okw = torch.nonzero((cnt >= 2) & (cnt <= cmax)).squeeze(1)
@@ -666,6 +735,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         # QUESTIONS: taught facts fit the adapter; held-back facts (only read) test it; never-read subjects and look-alikes should abstain
         def qa(e): return (f"{e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')
         tr = [qa(e) for e in fs][:2000]; te = [qa(e) for e in hf][:300]
+        EX9 = {str(e['A']).encode('latin-1', 'replace') for e in hf} | {str(e['ans']).encode('latin-1', 'replace') for e in hf}   # kra165c: held-back test names
+        EX9 = {x for x in EX9 if len(x) >= 3}
         rels = sorted({e['r'] for e in fs}) or ['is connected to']; rsN = np.random.RandomState(int(cfg.seed) + 9292 + vis)
         nrq = [(f"{n} {rels[rsN.randint(len(rels))]} ").encode('latin-1', 'replace') for n in list(NRn)[:150]]
         def lookalike(n):
@@ -686,7 +757,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         RA = None
         if pers9 and int(getattr(cfg, 'inf_epi_realign', 0)):                # kra165 LIVE RE-ALIGNMENT of the familiarity gate (kra164c grid, GPU visit 2:
             try:                                                               #   ridge map in the old keys' top 256 whitened directions from 1500 anchors +
-                RA = _ra_build(model, cfg, Cr, uw, fC, Czq, famt, qd9, cap, vis)  #   a cut recalibrated on look-alikes: familiar 0.00 -> 0.87, false as before)
+                RA = _ra_build(model, cfg, Cr, uw, fC, Czq, famt, qd9, cap, vis)
+                if RK9 is not None: RA['rk'] = RK9; RA['MK'] = None  #   a cut recalibrated on look-alikes: familiar 0.00 -> 0.87, false as before)
             except Exception as e9: print(f"  [RE-ALIGNMENT | visit {vis + 1}] setup failed: {type(e9).__name__}: {e9}"[:300], flush=True); RA = None
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
@@ -709,7 +781,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 _ra_fit(model, cfg, RA, cap, len(qs)); Gq = F.normalize(RA['f'](Cq0.to(qd9)) @ RA['M'], dim=-1)
                 sup = torch.cat([(((Gq[i:i + 512] @ RA['Z'].t()) >= RA['t']).float() @ cfq).cpu() for i in range(0, len(Gq), 512)])
             else: sup = torch.cat([(((Cq[i:i + 512].to(qd9) @ Czq.t()) >= famt).float() @ cfq).cpu() for i in range(0, len(Cq), 512)])
-            Kq = F.normalize(Wk(fK(torch.stack([c[2] for c in cand]))), dim=-1); best = {}; unk = set()
+            rk8 = RA is not None and RA['live'] and RA.get('MK') is not None
+            def kmap(Z):                                                       # kra165c: raw contextual states of today's trunk -> the OLD trunk's
+                if not rk8: return Z                                           #   raw space (the memory's keys were built there)
+                mu8, W8, M8, mo8 = RA['MK']; Z8 = Z.to(M8.device).float(); return (((Z8 - mu8) @ W8) @ M8 + mo8).to(Z.device)
+            Kq = F.normalize(Wk(fK(kmap(torch.stack([c[2] for c in cand])))), dim=-1); best = {}; unk = set()
             for j, (qi, t, _, wb, su) in enumerate(cand):                     # kra159c: a span the memory does not know (no re-read match) means
                 s9 = float(sup[j])                                             #   an unknown name in the question: the memory ABSTAINS; else the
                 if s9 < 1:                                                     #   RAREST familiar span queries it (ties: the more surprising)
@@ -725,7 +801,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if tx9: _passes(model, tx9, cap, fn9)
                 with torch.no_grad():
                     for (qi, j), v9 in zip(sel9, st9):
-                        if v9 is not None: Kq[j] = F.normalize(Wk(fK(v9[None].float())), dim=-1)[0]
+                        if v9 is not None: Kq[j] = F.normalize(Wk(fK(kmap(v9[None].float()))), dim=-1)[0]
             sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
                 js9 = [j for qi, j in sel[c0:c0 + 256]]
@@ -764,7 +840,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             pt9 = ''
             if int(getattr(cfg, 'inf_epi_pointer', 0)):                        # kra163i: the pointer is trained every sleep, lean or not
                 with torch.no_grad(): Rtr9 = query([q for q, a in tr[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]])
-                pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis)
+                pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9)
             if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
             print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}", flush=True)
             return
@@ -904,7 +980,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         if int(getattr(cfg, 'inf_epi_pointer', 0)):                            # kra163i POINTER ANSWER PATH (held back: facts only read)
             hk7 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
             try:
-                fr9 = _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis)
+                fr9 = _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=EX9)
                 an9 = _ptr_answer(model, cfg, [q for q, a in te], Rte, txts, Si, cap, win)
                 ok9 = [x == a[:-1].strip() for x, (q, a) in zip(an9, te)]; okr9 = [o for o, x in zip(ok9, an9) if x is not None]
                 ant9 = _ptr_answer(model, cfg, [q for q, a in tr[:200]], Rtr[:200], txts, Si, cap, win)

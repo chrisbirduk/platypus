@@ -626,6 +626,12 @@ class Config:
     inf_epi_realign_dims=256
     inf_epi_realign_n=1500
     inf_epi_realign_every=4000     #     refit after this many queried questions
+    inf_epi_realign_recall=0       #   kra165c RECALL RE-ALIGNMENT: the contextual query state mapped to the old trunk's raw space (ridge from the new
+                                   #     top inf_epi_realign_dims whitened dims, on the memory's own episodes re-read), refit with the gate
+    inf_epi_pointer_self=0.0       # kra165c SELF-MADE POINTER QUESTIONS: + this share (of the taught items) of stored sentences 'A r B.' asked as
+                                   #   'A r' -> B (never-taught question states; held-back test names left out)
+    inf_epi_pointer_wake=0         # kra165c WAKE POINTER REFRESH: re-fit the pointer on today's trunk states at every re-alignment refit
+    inf_epi_pointer_wake_steps=100 #   steps per refresh
     inf_epi_wake_readout=0         # kra165 MEMORY AFTER THE WAKE readout: the previous memory asked the same questions by the trunk the wake left behind (fixed cut vs re-aligned)
     inf_epi_drift_grid=0           # kra164c KEY DRIFT GRID readout: whitening depth x fitting anchors x map (none / rotation / ridge / rank-64 / MLP), span-alone and contextual keys
     inf_epi_drift_anchors=24000    #     anchors kept per key type when the grid is on (3000 otherwise)
