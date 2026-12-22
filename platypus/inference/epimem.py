@@ -292,8 +292,21 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
         with torch.no_grad():
             for W_ in (P['Wq'], P['Wk']): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
     opt = torch.optim.Adam(list(P['Wq'].parameters()) + list(P['Wk'].parameters()), lr=3e-3); g2 = torch.Generator().manual_seed(seed); lt = float('nan')
+    bat9 = int(getattr(cfg, 'inf_epi_pointer_batched', 0)) and not NG       # kra165h BATCHED POINTER TRAINING: one padded pass per step (same items,
+    if bat9:                                                                   #   same loss up to the order of float sums); negatives keep the loop
+        from torch.nn.utils.rnn import pad_sequence
+        FQ9 = torch.stack([fq for fq, fk in Fz]).float(); LK9 = torch.tensor([fk.shape[0] for fq, fk in Fz]); PP9 = torch.tensor([it[2] for it in items])
+        with torch.enable_grad():
+            for st in range(steps):
+                bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2)
+                ok9 = PP9[bi] < LK9[bi]; bi = bi[ok9]
+                if not len(bi): continue
+                K9 = pad_sequence([Fz[int(i)][1] for i in bi], batch_first=True).float(); L9 = LK9[bi].to(dev)
+                lg = torch.einsum('bld,bd->bl', P['Wk'](K9), P['Wq'](FQ9[bi].to(dev))) / 8.0
+                lg = lg.masked_fill(torch.arange(K9.shape[1], device=dev)[None, :] >= L9[:, None], float('-inf'))
+                loss = F.cross_entropy(lg, PP9[bi].to(dev)); opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
     with torch.enable_grad():
-        for st in range(steps):
+        for st in (range(0) if bat9 else range(steps)):
             bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2).tolist(); loss = 0.0; n9 = 0
             for i in bi:
                 fq, fk = Fz[i]; p = items[i][2]
