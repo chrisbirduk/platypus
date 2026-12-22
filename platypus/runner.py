@@ -485,6 +485,18 @@ def run(cfg):
                                  +f' || final features {pr[-1][0]:.0f}, logit range {pr[-1][1]:.0f}')
             print('  [dream KL] mean KL to main weights on each old domain\'s DREAMS (weight %.1f): '%cfg.dream_weight
                   +' '.join(f'{_lab(cfg,d)} {w_:.4f}' for d,w_ in sorted(dream_log[vi].items())))
+            if int(getattr(cfg,'dream_forget_readout',0)):                   # kra167 readout: the label-free forgetting signal per old domain
+                try:
+                    RK9_=model.__dict__.get('_rowkl',{}); PS9_=model.__dict__.pop('_pool_stat',{}) or {}; SS9_=model.__dict__.pop('_shoff_stat',None)
+                    SL9_=model.__dict__.get('_share_last',{}) or {}; tp9_=max(1,sum(PS9_.values()))
+                    def _rk9(d):
+                        v_=RK9_.get(d)
+                        if v_ is None: return 'n/a'
+                        v_=v_[torch.isfinite(v_)]; return f"{float(v_.mean()):.4f} ({int(v_.numel())} rows scored)" if v_.numel() else 'n/a'
+                    print('  [FORGETTING SIGNAL | visit %d] per old domain: dream KL %s | mean row KL to stored targets, share of the domain draw, share of the POOLED rows: '%(vi+1,'(above)')
+                          +' | '.join(f"{_lab(cfg,d)} {_rk9(d)}, {SL9_.get(d,float('nan')):.2f}, {PS9_.get(d,0)/tp9_:.2f}" for d in sorted(dream_log[vi]))
+                          +(f" || SHARED-TRUNK REPLAY rows (private parts off): {SS9_[0]} of {SS9_[1]} ({SS9_[0]/max(1,SS9_[1]):.2f})" if SS9_ else ''),flush=True)
+                except Exception as e9_: print(f"  [FORGETTING SIGNAL] unavailable ({type(e9_).__name__}: {e9_})"[:200],flush=True)
             if cfg.share_mode=='kl':                                         # cg10: next visits' dream shares follow the smoothed dream KL
                 SG_=model.__dict__.setdefault('_share_sig',{})
                 for d,w_ in dream_log[vi].items():

@@ -35,8 +35,12 @@ _SLP={'n':[0,0]}
 _HCAP={'on':False,'h':None}                                              # cg-gate: capture of the head input (protected gate)
 _BUFDET={'on':False}                                                    # v9g: per-domain parameters detached (buffered windows)
 _PUOFF={'d':None}                                                        # cg19: domain whose private units are switched OFF
+from platypus.protection import _SHOFF                                   # kra167: per-row keep mask (shared-trunk replay)
 def pu_term(b,hn,ns_=None):
     r_=_pu_term0(b,hn,ns_); d_=_PUOFF['d']
+    m9_=_SHOFF['m']
+    if m9_ is not None and torch.is_tensor(r_) and r_.dim()>=1 and r_.shape[0]==m9_.shape[0]:   # kra167 shared-trunk replay rows
+        r_=r_*m9_.to(r_.device,r_.dtype).view(-1,*([1]*(r_.dim()-1)))
     if d_ is None or not torch.is_tensor(r_): return r_
     tag=_XDG['rows'] if _XDG['rows'] is not None else _XDG['cur']
     if isinstance(tag,(list,tuple)):

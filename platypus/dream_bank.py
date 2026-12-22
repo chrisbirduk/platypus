@@ -415,6 +415,25 @@ def bank_dream_batch(model, cfg, olds):
                 p_=np.where(ok_,p_,p_[ok_].mean()); p_=np.maximum(p_,1e-6); return lo_+int(r_.choice(n_-lo_,p=p_/p_.sum()))
         return r_.randint(lo_,n_)
     ri=[_pick(d) for d in dm]
+    pp9_=float(getattr(cfg,'dream_pool_prio',0.0))
+    if pp9_>0 and PH_:                                                   # kra167 POOLED FORGETTING-STEERED ROWS: a share of the rows drawn from all
+        cd9_=[]                                                          #   old banks pooled, by each row's KL to its stored targets (no domain
+        for d in ol:                                                     #   in the choice; never-scored rows at their bank's mean)
+            if d not in PH_: continue
+            lo_=H0_(d); p_=PH_[d][lo_:BK[d].shape[0]].astype(np.float64); ok_=np.isfinite(p_)
+            if ok_.any(): cd9_.append((d,lo_,np.maximum(np.where(ok_,p_,p_[ok_].mean()),1e-6)))
+        if cd9_:
+            rp9_=model.__dict__.get('_dpp')
+            if rp9_ is None: rp9_=np.random.RandomState(cfg.seed+71); model.__dict__['_dpp']=rp9_
+            P9_=np.concatenate([c_[2] for c_ in cd9_]); P9_=P9_/P9_.sum(); of9_=np.cumsum([0]+[len(c_[2]) for c_ in cd9_])
+            sw9_=[j for j in range(len(dm)) if rp9_.rand()<pp9_]
+            if sw9_:
+                kk9_=rp9_.choice(len(P9_),size=len(sw9_),p=P9_)
+                st9_=model.__dict__.setdefault('_pool_stat',{})
+                for j,k_ in zip(sw9_,kk9_):
+                    c_=int(np.searchsorted(of9_,k_,side='right')-1); dm[j]=cd9_[c_][0]; ri[j]=cd9_[c_][1]+int(k_-of9_[c_])
+                    st9_[dm[j]]=st9_.get(dm[j],0)+1
+                o9_=sorted(range(len(dm)),key=lambda j:dm[j]); dm=[dm[j] for j in o9_]; ri=[ri[j] for j in o9_]
     SEM_=({})
     sj_={}                                                                      # SEMANTIC ROWS: slot j -> semantic row index (its domain's bank)
     for j,d in enumerate(dm):
@@ -430,7 +449,14 @@ def bank_dream_batch(model, cfg, olds):
         of_=[Tq_ if j in pj_ else 0 for j in range(len(dm))]
         model.__dict__['_pairA']=(pj_,X[pj_,:Tq_].contiguous(),[dm[j] for j in pj_]) if pj_ else None
         X=torch.stack([X[j,o:o+Tq_] for j,o in enumerate(of_)])
-    model.__dict__['_bank_ri']=(list(dm),list(ri)) if pf_>0 else None          # cg16: the rows drawn (after pairing), for their priorities
+    model.__dict__['_bank_ri']=(list(dm),list(ri)) if (pf_>0 or pp9_>0) else None   # cg16: the rows drawn (after pairing), for their priorities
+    ds9_=float(getattr(cfg,'dream_shared',0.0))
+    if ds9_>0:                                                                 # kra167 SHARED-TRUNK REPLAY: rows replayed with private parts off
+        rs9_=model.__dict__.get('_dsh')
+        if rs9_ is None: rs9_=np.random.RandomState(cfg.seed+67); model.__dict__['_dsh']=rs9_
+        kp9_=torch.tensor([0.0 if rs9_.rand()<ds9_ else 1.0 for _ in dm],device=X.device)
+        model.__dict__['_shoff_keep']=(id(X),kp9_); sh9_=model.__dict__.setdefault('_shoff_stat',[0,0]); sh9_[0]+=int((kp9_==0).sum()); sh9_[1]+=len(dm)
+    else: model.__dict__['_shoff_keep']=None
     if float(cfg.prot_decay)<1.0:                                              # PROTECTION DECAYS WITH DISUSE: rows weighted decay ** (visits since last)
         SH_=model.__dict__.get('_slot_hist',[])
         def _age(d):

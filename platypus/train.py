@@ -19,6 +19,7 @@ from platypus.protection import (
     _HJ,
     _KF,
     _STF,
+    _SHOFF,
     _kl_topk,
     aff_weights,
     head_center_,
@@ -477,8 +478,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                     if _cs_:                                                                    #   real + dream forward (most steps once dreams exist); the
                         from platypus.inference.carry import carry_arm                          #   loss reads only the real rows (the first x.shape[0])
                         carry_arm(model,cfg)
+                    sk9_=model.__dict__.get('_shoff_keep')                                  # kra167 shared-trunk replay rows: private parts off
+                    if sk9_ is not None and sk9_[0]==id(sbp_[0]):
+                        _SHOFF['m']=torch.cat([torch.ones(x.shape[0],device=x.device),sk9_[1],torch.ones(sbp_[0].shape[0]-sk9_[1].shape[0],device=x.device)])
                     try: Hall=model.features(torch.cat([x,sbp_[0]]),route=rtp_,nstat=x.shape[0])
-                    finally: _carry_off(cfg)
+                    finally: _carry_off(cfg); _SHOFF['m']=None
                     _KF['on']=False; _KF['dream']=False; _KF['real_off']=False
                     model.__dict__['_s0_dom']=None
                     h_=Hall[:x.shape[0]]; pre_=(sbp_,Hall[x.shape[0]:])
@@ -581,7 +585,12 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                         wasd=model.training; model.eval(); fsd=model.feat_scale.clone()
                         model.__dict__['_s0_dom']=list(dm_)+[None]*(xd.shape[0]-len(dm_))
                         _STF['dream_call']=True
-                        with _rf('dream_forward'): hfd=model.features(xd,route=rt_)
+                        sk9_=model.__dict__.get('_shoff_keep')                              # kra167 shared-trunk replay rows: private parts off
+                        if sk9_ is not None and sk9_[0]==id(xd):
+                            _SHOFF['m']=torch.cat([sk9_[1],torch.ones(xd.shape[0]-sk9_[1].shape[0],device=xd.device)])
+                        try:
+                            with _rf('dream_forward'): hfd=model.features(xd,route=rt_)
+                        finally: _SHOFF['m']=None
                         _STF['dream_call']=False; model.__dict__['_s0_dom']=None
                         model.feat_scale.copy_(fsd); model.train(wasd)
                     if shb_:
@@ -591,8 +600,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                         if j==n1_ or dm_[j]!=dm_[i0]: spans.append((dm_[i0],i0,j)); i0=j
                     if ex_ is None:
                         hh_=hfd                 # OLD HEADS learn from their own dreams (option)
+                        sk9_=model.__dict__.get('_shoff_keep'); sk9_=sk9_[1] if (sk9_ is not None and sk9_[0]==id(xd)) else None
                         def _dz(d,a,b):
                             hq_=priv(model,xd[a:b],hh_[a:b],d)
+                            if sk9_ is not None and b<=sk9_.shape[0]:                         # kra167: private n-grams off on shared-trunk rows
+                                m9_=sk9_[a:b].to(hq_.dtype).view(-1,*([1]*(hq_.dim()-1))); hq_=hh_[a:b]+(hq_-hh_[a:b])*m9_
                             z_=model.heads[d](hq_)
                             return z_
                         vv_=model.__dict__.get('_bank_vi'); vv_=vv_ if (vv_ is not None and spans and vv_[0].shape[0]==spans[-1][2]) else None
@@ -613,12 +625,16 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                         if bw_ is not None and bw_.shape[0]==ktk.shape[0]: ktk=ktk*bw_[:,None]
                         kr_=ktk.detach().mean(-1)
                         bri_=model.__dict__.pop('_bank_ri',None)
-                        if bri_ is not None and len(bri_[1])==kr_.shape[0] and float(cfg.dream_prio)>0:   # cg16: each row's KL (no sync) for its priority
+                        if bri_ is not None and len(bri_[1])==kr_.shape[0] and (float(cfg.dream_prio)>0 or float(getattr(cfg,'dream_pool_prio',0.0))>0):   # cg16: each row's KL (no sync) for its priority
                             RK_=model.__dict__.setdefault('_rowkl',{}); BKp_=model.__dict__.get('_bank',{})
                             for d_p,a_p,b_p in spans:
                                 if d_p not in BKp_: continue
                                 if d_p not in RK_: RK_[d_p]=torch.full((BKp_[d_p].shape[0],),float('nan'),device=kr_.device)
-                                RK_[d_p][torch.as_tensor(bri_[1][a_p:b_p],device=kr_.device)]=kr_[a_p:b_p].float()
+                                ix7_=torch.as_tensor(bri_[1][a_p:b_p],device=kr_.device); v7_=kr_[a_p:b_p].float()
+                                sk7_=model.__dict__.get('_shoff_keep'); sk7_=sk7_[1] if (sk7_ is not None and sk7_[0]==id(xd)) else None
+                                if sk7_ is not None and b_p<=sk7_.shape[0]:                     # kra167: rows replayed with private parts off
+                                    k7_=sk7_[a_p:b_p]>0; ix7_=ix7_[k7_]; v7_=v7_[k7_]               #   keep their earlier priority
+                                RK_[d_p][ix7_]=v7_
                             pc_=model.__dict__.get('_rowkl_n',0)+1; model.__dict__['_rowkl_n']=pc_
                             if pc_%max(1,int(cfg.dream_prio_sync))==0:
                                 model.__dict__['_rowkl_h']={k_p:v_p.cpu().numpy() for k_p,v_p in RK_.items()}
@@ -675,8 +691,13 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                     model.__dict__['_dk_last']=_dk_
                     model.__dict__['_dstep_k']=int(_dk_)            # this step carries dreams standing for k steps
                     loss=loss+_iar('dream KL',wdr*kdr*(cfg.shunt_T**2)); _dwk_=kdr.detach()   # (11 Nov: the dream KL of this step, read by inf_gate_beta)
+                    sk8_=model.__dict__.get('_shoff_keep'); sk8_=sk8_[1] if (sk8_ is not None and sk8_[0]==id(xd)) else None
                     for d,a,b in spans:
-                        kd_=kr_[a:b].mean(); ds=model.__dict__.setdefault('_dreamstat',{}).setdefault(d,[0.0,0,0.0,0.0,0])
+                        kd_=kr_[a:b].mean()
+                        if sk8_ is not None and b<=sk8_.shape[0]:                             # kra167: the drift signal from rows replayed
+                            m8_=sk8_[a:b].to(kr_.dtype)                                       #   WITH private parts (as calA measures it)
+                            kd_=torch.where(m8_.sum()>0,(kr_[a:b]*m8_).sum()/m8_.sum().clamp(min=1),kd_)
+                        ds=model.__dict__.setdefault('_dreamstat',{}).setdefault(d,[0.0,0,0.0,0.0,0])
                         ds[0]+=kd_; ds[1]+=1; ds[2]+=wdr; ds[3]+=kd_; ds[4]+=(kd_>1.0).float()
                         dm=model.__dict__.setdefault('_dmax',{}); dm[d]=torch.maximum(dm[d],kd_) if d in dm else kd_
             if cfg.dream and getattr(model,'_dreams',None):

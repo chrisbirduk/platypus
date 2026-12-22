@@ -1314,6 +1314,12 @@ class Config:
                                     #   the last time it was used (rows never used: the domain's mean; no extra forward), the rest uniformly. Local dream_test:
                                     #   forgetting -8% (4 rows/step), -2% (every 2nd step), -3% (16 rows), no cost to learning
     dream_prio_sync=8               #   priorities copied to the host every this many dream steps (one sync)
+    dream_shared=0.0                #   kra167 SHARED-TRUNK REPLAY: this share of the dream-bank rows is replayed with its slot's PRIVATE parts switched
+                                    #   off (private units, private n-grams, FiLM code), so matching the stored targets must come from the shared
+                                    #   trunk (graduation through replay); 0 = off
+    dream_pool_prio=0.0             #   kra167 POOLED FORGETTING-STEERED ROWS: this share of the dream rows is drawn from ALL old banks pooled,
+                                    #   in proportion to each row's current KL to its stored targets (no domain enters the choice); 0 = off
+    dream_forget_readout=0          #   kra167 readout: per old domain, the dream-row drift (KL to stored targets) vs its real held-out BPC rise
                                     #   bank write only the rest is re-sampled, and ALL rows get fresh targets from the current weights (the GPU writes a
                                     #   domain's bank right after its own visit, so stale pass-1 targets would pull towards the weaker pass-1 model). Local
                                     #   prot2 test (anchored inputs AND targets): drift +0.031 vs +0.119 regenerated, +0.010 fully fixed

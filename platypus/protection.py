@@ -181,6 +181,7 @@ def sim_diag(model,cfg,seen,tag):
     print("  [simjson] "+_js.dumps({'tag':tag,'doms':ds,'out':{f"{d},{e}":v for (d,e),v in OUT.items()},
                                      'rep':{f"{d},{e}":v for (d,e),v in REP.items()},'fis':{f"{d},{e}":v for (d,e),v in FIS.items()}}))
 _FILM={'mask':None}
+_SHOFF={'m':None}                                                        # kra167: per-row keep mask (1 = private parts on, 0 = off; shared-trunk replay)
 _DP2={'on':False}
 @torch.no_grad()
 def aff_weights(model,cfg,x,y,olds,tau):
@@ -209,7 +210,10 @@ def film_mod(b,hn,ns_=None):
             cur=_XDG['cur'] if _XDG['cur'] is not None else 0
             ix=torch.tensor([d if d is not None else cur for d in tag],device=hn.device)
         if ix.shape[0]!=hn.shape[0]: return hn
-        c_=C[ix]; g_=(c_@b.film_g.t())[:,None,:]; o_=(c_@b.film_b.t())[:,None,:]
+        c_=C[ix]
+        m9_=_SHOFF['m']
+        if m9_ is not None and m9_.shape[0]==c_.shape[0]: c_=c_*m9_.to(c_.device,c_.dtype)[:,None]   # kra167: FiLM code off on shared-trunk replay rows
+        g_=(c_@b.film_g.t())[:,None,:]; o_=(c_@b.film_b.t())[:,None,:]
     else:
         c_=C[tag]; g_=c_@b.film_g.t(); o_=c_@b.film_b.t()
     if hj_==2 and z_ is not None: g_=g_+gk_; o_=o_+ok_                       # inf_hjepa 2: label code + key
