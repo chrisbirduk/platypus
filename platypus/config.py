@@ -634,6 +634,9 @@ class Config:
     inf_epi_pointer_wake_steps=100 #   steps per refresh
     inf_epi_recall_k=1             # kra165c TOP-K RECALL: the pointer reads the k best distinct recalled sentences joined (best last); 1 = the top one
     inf_epi_recall_sep=0           # kra165d SEPARATE READING: the k recalled sentences read one at a time, the pointer's most confident one wins (training: the one holding the answer)
+    inf_epi_pointer_negs=0         # kra165e: pointer training with the OTHER recalled sentences as negatives (one softmax over every recalled sentence)
+    inf_epi_rt_cloze=0             # kra165e readout: REAL-TEXT CLOZE on held-back Re-DocRED sentences read once (first name -> last name, same wording)
+    inf_epi_rt_cloze_n=300
     inf_epi_pointer_self_recall=0  # kra165d: self-made pointer questions read through the memory's own recall (top k, as at test time)
     inf_epi_pointer_steps_scale=0  # kra165d: pointer steps in proportion to the items (inf_epi_pointer_steps per 800 items, not fewer)
     inf_mix_bymask=0               # kra165d WORD-FREE MIXING MASK: shared units from the byte reader's tokens, not alphanumeric word runs

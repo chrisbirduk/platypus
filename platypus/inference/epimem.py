@@ -177,6 +177,12 @@ def _sents_of(r, txts, Si):
     return [_ctx_of(r, txts, Si)]
 
 
+def _negs_of(r, txts, Si, ans, room):
+    """kra165e: the recalled sentences that do NOT hold the answer (separate reading), as the pointer's negatives"""
+    if not (_EPI.get('sep') and len(r) > 7 and r[7]): return []
+    return [bytes(txts[k])[-room:] for k in r[7][::-1] if ans not in txts[k]]
+
+
 def _hold_any(r, txts, Si, ans):
     if len(r) > 7 and r[7]: return any(ans in txts[k] for k in r[7])
     return ans in txts[Si[r[4]]]
@@ -215,8 +221,8 @@ def _swap_items(items, win, rs, subj=True):
     """kra165b NAME-SWAPPED POINTER ITEMS: the answer in the context (and, where found, the subject in the context and the question) replaced
     by fresh invented names - the answer then exists only in the context, so the question state cannot already hold it (no shortcut)"""
     out = []
-    for c, q, p in items:
-        e = p
+    for it9 in items:
+        c, q, p = it9[:3]; e = p
         while e < len(c) and c[e] not in b'.,;': e += 1
         a = c[p:e].strip()
         if len(a) < 2: continue
@@ -275,7 +281,11 @@ def _self_items(cfg, txts, win, excl, n, seed, mode='names'):
 def _ptr_train(model, cfg, items, cap, steps, seed):
     """the pointer's training loop (trunk frozen): warm start from _EPI['ptr'] when present; returns (P, warm, last loss, accuracy)"""
     dev = model.embed.weight.device
-    Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap); d = Fz[0][0].shape[0]
+    Fz = _ptr_feats(model, [(it[0], it[1]) for it in items], cap); d = Fz[0][0].shape[0]
+    NG = {}; nl9 = [(i, nc, it[1]) for i, it in enumerate(items) if len(it) > 3 for nc in it[3]]   # kra165e: negatives (other recalled sentences)
+    if nl9:
+        Fn = _ptr_feats(model, [(nc, q) for i, nc, q in nl9], cap)
+        for (i, nc, q), f in zip(nl9, Fn): NG.setdefault(i, []).append(f)
     P = _EPI.get('ptr'); warm = P is not None and P['Wq'].in_features == d
     if not warm:
         g = torch.Generator().manual_seed(int(cfg.seed) + 4243); P = {'Wq': torch.nn.Linear(d, 64).to(dev), 'Wk': torch.nn.Linear(d, 64).to(dev), 'fits': 0}
@@ -288,9 +298,13 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
             for i in bi:
                 fq, fk = Fz[i]; p = items[i][2]
                 if p >= fk.shape[0]: continue
-                loss = loss + F.cross_entropy(((P['Wk'](fk) @ P['Wq'](fq)) / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
+                lg = P['Wk'](fk) @ P['Wq'](fq)
+                if i in NG: lg = torch.cat([lg] + [P['Wk'](fkn) @ P['Wq'](fqn) for fqn, fkn in NG[i]])   # one softmax over every recalled sentence
+                loss = loss + F.cross_entropy((lg / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
             if n9: loss = loss / n9; opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
-    with torch.no_grad(): acc = np.mean([int((P['Wk'](fk) @ P['Wq'](fq)).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)])
+    with torch.no_grad():
+        acc = np.mean([int(torch.cat([P['Wk'](fk) @ P['Wq'](fq)] + [P['Wk'](b_) @ P['Wq'](a_) for a_, b_ in NG.get(i, [])]).argmax()) == it[2]
+                       for i, ((fq, fk), it) in enumerate(zip(Fz, items))])
     return P, warm, lt, acc
 
 
@@ -304,7 +318,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
         room = L0 - len(q) - len(a) - 6
         if room < 8: continue
         c = _ctx_of(r, txts, Si, a[:-1].strip())[-room:]; p = c.find(a[:-1].strip())
-        if p >= 0: items.append((c, q, p))
+        if p >= 0: items.append((c, q, p) + ((_negs_of(r, txts, Si, a[:-1].strip(), room),) if int(getattr(cfg, 'inf_epi_pointer_negs', 0)) else ()))
     items = items[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]
     if len(items) < 16: return f"too few taught facts whose recall holds the answer ({len(items)})"
     nsw = 0; ntau = len(items); nself = 0; win8 = int(getattr(cfg, 'inf_epi_win', 6))
@@ -313,7 +327,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
         nrec8 = 0
         if query is not None and int(getattr(cfg, 'inf_epi_pointer_self_recall', 0)) and si8:   # kra165d: the self-made question read through the
             L8 = int(getattr(cfg, 'seq_len', 256))                             #   MEMORY'S OWN RECALL (top k sentences, as at test time) - the pointer
-            with torch.no_grad(): R8 = query([q for c, q, p in si8])          #   learns to pick the right sentence among the recalled ones
+            with torch.no_grad(): R8 = query([it[1] for it in si8])          #   learns to pick the right sentence among the recalled ones
             for k8, ((c, q, p), r) in enumerate(zip(si8, R8)):
                 if r[0] is None or r[4] < 0: continue
                 a8 = c[p:]; e8 = 0
@@ -321,7 +335,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
                 a8 = a8[:e8].strip(); room = L8 - len(q) - len(a8) - 6
                 if len(a8) < 2 or room < 8: continue
                 c2 = _ctx_of(r, txts, Si, a8)[-room:]; p2 = c2.rfind(a8)
-                if p2 >= 0: si8[k8] = (c2, q, p2); nrec8 += 1
+                if p2 >= 0: si8[k8] = (c2, q, p2) + ((_negs_of(r, txts, Si, a8, room),) if int(getattr(cfg, 'inf_epi_pointer_negs', 0)) else ()); nrec8 += 1
         nself = len(si8); items = items + si8
     if float(getattr(cfg, 'inf_epi_pointer_swap', 0.0)) > 0:               # kra165b: + name-swapped copies (the answer only in the context)
         import random as _r; rsw = _r.Random(int(cfg.seed) + 5151 + vis); win9 = int(getattr(cfg, 'inf_epi_win', 6))
@@ -331,7 +345,7 @@ def _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=None, query=None):
     P, warm, lt, acc = _ptr_train(model, cfg, items, cap, st8, int(cfg.seed) + 77 + vis)   # full steps when warm too
     P['fits'] = int(P.get('fits', 0)) + 1; _EPI['ptr'] = P
     if int(getattr(cfg, 'inf_epi_pointer_wake', 0)): _EPI['ptr_items'] = list(items); _EPI['ptr_wake'] = [0, float('nan')]   # kra165c: kept for the wake refresh
-    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {ntau} taught facts whose recall holds the answer" + (f" + {nself} SELF-MADE questions from stored sentences" + (f" ({nrec8} read through the memory's recall)" if int(getattr(cfg, 'inf_epi_pointer_self_recall', 0)) else '') if nself else '') + (f" | {st8} steps" if int(getattr(cfg, 'inf_epi_pointer_steps_scale', 0)) else '') + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
+    return f"pointer fitted ({'warm start, fit ' + str(P['fits']) if warm else 'new'}) on {ntau} taught facts whose recall holds the answer" + (f" + {nself} SELF-MADE questions from stored sentences" + (f" ({nrec8} read through the memory's recall)" if int(getattr(cfg, 'inf_epi_pointer_self_recall', 0)) else '') if nself else '') + (f" | {st8} steps" if int(getattr(cfg, 'inf_epi_pointer_steps_scale', 0)) else '') + (f" + {nsw} name-swapped copies (the answer only in the context)" if nsw else '') + (f" | {sum(len(it[3]) for it in items if len(it) > 3)} other recalled sentences as negatives" if int(getattr(cfg, 'inf_epi_pointer_negs', 0)) else '') + f": loss {lt:.2f}, answer start found {acc:.2f}"
 
 
 def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
@@ -352,6 +366,54 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
                 if i not in best or m9 > best[i][0]: best[i] = (m9, c, int(sc.argmax()))
         for i, (m9, c, p9) in best.items(): ans[i] = _ptr_extract(c, p9, win)
     return ans
+
+
+def _rt_items(cfg, model, win, n, seed):
+    """kra165e REAL-TEXT CLOZE ITEMS (inf_epi_rt_cloze): sentences of the real-text benchmark documents (Re-DocRED Wikipedia paragraphs) that
+    were READ ONCE (the half never replayed), of the domains visited so far; the question runs from the sentence's first name span (byte
+    reader) up to its last one, the answer is that last name span. Same wording as read (stage 1). Evaluation only: the [.!?] split here
+    picks test sentences, nothing the model learns from."""
+    import re as _re, random as _r
+    from platypus.inference.probes import _bench
+    from platypus.inference.distill import _rtx_rep
+    G = _bench(cfg); seen = sorted(int(k) for k in (model.__dict__.get('_t2s') or {}).keys()); out = []
+    for d in seen:
+        for di, doc in enumerate(G['docs'].get(str(d), [])):
+            if _rtx_rep(d, di): continue
+            for s in _re.split(rb'(?<=[.!?])\s+', doc.encode('utf-8')):
+                if len(s) < 20 or len(s) > 300: continue
+                sp = _wspans(s, len(s), 'names', win)
+                if len(sp) < 2: continue
+                xa, ta = sp[0]; xb, tb = sp[-1]
+                if xb <= ta + 2: continue
+                q = s[xa:xb].strip(); a = s[xb:tb + 1].strip()
+                if len(q) < 8 or len(a) < 3 or a in q: continue
+                out.append((q + b' ', a, s, d, ta + 1 - xa))
+    _r.Random(seed).shuffle(out); return out[:n]
+
+
+def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
+    """kra165e REAL-TEXT CLOZE READOUT: the memory's own path (familiar span -> recall -> pointer) on held-back real sentences read once"""
+    if not its: return f"  [REAL-TEXT CLOZE | visit {vis + 1}] (kra165e) no items (no benchmark documents read yet)"
+    L0 = int(getattr(cfg, 'seq_len', 256)); qs = [it[0] for it in its]
+    with torch.no_grad(): R = query(qs)
+    rd = [r[0] is not None and r[4] >= 0 for r in R]
+    hold = [_hold_any(r, txts, Si, it[1]) for it, r in zip(its, R) if r[0] is not None and r[4] >= 0]
+    an = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); ok = [x is not None and x.strip() == it[1] for x, it in zip(an, its)]
+    okr = [o for o, x in zip(ok, an) if x is not None]
+    P = _EPI.get('ptr'); tsr = float('nan')
+    if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
+        ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
+        with torch.no_grad(): tsr = float(np.mean([_ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win).strip() == it[1] for (c, q), (fq, fk), it in zip(ti, Fz, its)]))
+    import random as _r; rs = _r.Random(8181 + vis); nq = []                   # never-read control: the subject replaced by an invented name
+    for it in its[:150]:
+        nq.append(_fresh_name(rs, {it[1]}) + it[0][it[4]:])
+    with torch.no_grad(): Rn = query(nq)
+    m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
+    return (f"  [REAL-TEXT CLOZE | visit {vis + 1}] (kra165e) held-back REAL sentences (Re-DocRED documents read once, never replayed; n {len(its)}), "
+            f"asked from the first name to the last, same wording: memory reads {m(rd)} | recall holds the answer {m(hold)} | RIGHT {m(ok)} "
+            f"(where the memory reads {m(okr)}) | pointer on the TRUE source {tsr:.2f} || never-read subject (invented name): memory reads "
+            f"{m([r[0] is not None for r in Rn])} (n {len(nq)}) || e.g. {[(it[0][:60].decode('latin-1'), it[1].decode('latin-1')) for it in its[:3]]}")
 
 
 def _drift_readout(model, cfg, cap, vis):
@@ -784,6 +846,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         tr = [qa(e) for e in fs][:2000]; te = [qa(e) for e in hf][:300]
         EX9 = {str(e['A']).encode('latin-1', 'replace') for e in hf} | {str(e['ans']).encode('latin-1', 'replace') for e in hf}   # kra165c: held-back test names
         EX9 = {x for x in EX9 if len(x) >= 3}
+        RT9 = []
+        if int(getattr(cfg, 'inf_epi_rt_cloze', 0)):                         # kra165e: real-text cloze items; their names kept out of pointer training
+            try:
+                RT9 = _rt_items(cfg, model, win, int(getattr(cfg, 'inf_epi_rt_cloze_n', 300)), int(cfg.seed) + 7171 + vis)
+                EX9 |= {it[1] for it in RT9 if len(it[1]) >= 3} | {it[0][:it[4]] for it in RT9 if it[4] >= 3}
+            except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] items failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         rels = sorted({e['r'] for e in fs}) or ['is connected to']; rsN = np.random.RandomState(int(cfg.seed) + 9292 + vis)
         nrq = [(f"{n} {rels[rsN.randint(len(rels))]} ").encode('latin-1', 'replace') for n in list(NRn)[:150]]
         def lookalike(n):
@@ -898,6 +966,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 with torch.no_grad(): Rtr9 = query([q for q, a in tr[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]])
                 pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9, query=query)
             if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
+            if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
+                try:
+                    hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+                    try: print(_rt_readout(model, cfg, query, txts, Si, cap, win, RT9, vis), flush=True)
+                    finally: hk8.remove()
+                except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
             print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}", flush=True)
             return
         smp = txts[-100:]
@@ -1037,6 +1111,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             hk7 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
             try:
                 fr9 = _ptr_fit(model, cfg, tr, Rtr, txts, Si, cap, vis, excl=EX9, query=query)
+                if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
+                    try: print(_rt_readout(model, cfg, query, txts, Si, cap, win, RT9, vis), flush=True)
+                    except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                 an9 = _ptr_answer(model, cfg, [q for q, a in te], Rte, txts, Si, cap, win)
                 ok9 = [x == a[:-1].strip() for x, (q, a) in zip(an9, te)]; okr9 = [o for o, x in zip(ok9, an9) if x is not None]
                 ant9 = _ptr_answer(model, cfg, [q for q, a in tr[:200]], Rtr[:200], txts, Si, cap, win)
