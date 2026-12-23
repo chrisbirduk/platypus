@@ -653,6 +653,7 @@ class Config:
     inf_epi_ans_join_rec=0         # kra165o: the whole-name join goes on only while the longer name occurs as a unit in another stored sentence
     inf_epi_ans_join_rare=0        # kra165p: the join also goes on when the next name span is itself rare (reads within the byte reader's rarity limit)
     inf_epi_ans_learned_sep=0      # kra165p: the pointer's fallback answer ends at the byte reader's learned separators, not at a fixed '.', ',' or ';'
+    inf_epi_query_fast=0           # kra165q SPEED: the memory query's per-span values copied to the host once per question (identical values)
     inf_epi_unk_tok_spans=0        # kra165n: the never-read-token rule (when active) looks only at the tokens of the question's name spans
     inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value

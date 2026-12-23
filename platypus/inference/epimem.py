@@ -1298,6 +1298,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 RA = _ra_build(model, cfg, Cr, uw, fC, Czq, famt, qd9, cap, vis)
                 if RK9 is not None: RA['rk'] = RK9; RA['MK'] = None  #   a cut recalibrated on look-alikes: familiar 0.00 -> 0.87, false as before)
             except Exception as e9: print(f"  [RE-ALIGNMENT | visit {vis + 1}] setup failed: {type(e9).__name__}: {e9}"[:300], flush=True); RA = None
+        fastq9 = bool(int(getattr(cfg, 'inf_epi_query_fast', 0)))
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
             its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
@@ -1308,6 +1309,17 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 Le = h.shape[0]
                 if Le < 3: return
                 cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)])
+                if fastq9:                                                     # kra165q ONE TRANSFER PER QUESTION: the same values per span, computed on the
+                    sx9 = list(_wspans(b + b'.', Le, mode, win))               #   device and copied together (was three device-to-host copies per span,
+                    if not sx9: return                                         #   kra165g on: step-2 precompute 42 s -> 154-225 s a visit)
+                    z9 = torch.zeros((), device=h.device); zd9 = torch.zeros(h.shape[1], device=h.device); K9, P9, U9 = [], [], []
+                    for x, t in sx9:
+                        a9 = max(1, x); U9.append(sp[a9 - 1:t].mean() if t >= a9 else z9)
+                        P9.append((cs[Le] - cs[t + 1]) / (Le - t - 1) if Le > t + 1 else zd9); K9.append((cs[t + 1] - cs[x]) / (t + 1 - x))
+                    KP9 = torch.stack(K9 + P9).cpu(); U9 = torch.stack(U9).float().cpu().tolist(); n9 = len(sx9)
+                    for k9, (x, t) in enumerate(sx9):
+                        cand.append((i, t, KP9[k9], bytes(b[x:t + 1]), U9[k9] if t >= max(1, x) else 0.0, KP9[n9 + k9] if Le > t + 1 else None))
+                    return
                 for x, t in _wspans(b + b'.', Le, mode, win):
                     a9 = max(1, x); su = float(sp[a9 - 1:t].mean()) if t >= a9 else 0.0
                     po9 = ((cs[Le] - cs[t + 1]) / (Le - t - 1)).cpu() if Le > t + 1 else None   # kra165g: the question after the span (its relation)
