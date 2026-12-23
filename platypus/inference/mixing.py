@@ -130,8 +130,10 @@ def _inf_mix_run(model,cfg,S_,ts):
                     def nms9_(t_): return _mx_names(t_,dfq9_,dm9_,lambda t_: {w_.group(0) for w_ in _UWORD.finditer(t_) if len(w_.group(0))>=4 and w_.group(0)[:1].isupper() and w_.group(0)[1:].isalpha() and w_.group(0)[1:].islower() and 0<dfq9_.get(w_.group(0),0)<=dm9_ and dfq9_.get(w_.group(0).lower(),0)<=dm9_})
                     qn9_=set().union(*[nms9_(it_[i_]['s']) for i_ in Q_]) if Q_ else set(); hit9_=[]
                     if qn9_:
+                        from platypus.inference.bytenames import _BY as _BY9, by_ready, by_names
+                        wf9_=bool(_BY9.get('wfd')) and by_ready()                  # kra165j WORD-FREE (inf_wf_dream): a candidate's byte-reader names, not its word runs
                         for i_ in old_+ext8_:
-                            if any(w_.group(0) in qn9_ for w_ in _UWORD.finditer(it_[i_]['s'])): hit9_.append(i_)
+                            if (bool(by_names(it_[i_]['s'])&qn9_) if wf9_ else any(w_.group(0) in qn9_ for w_ in _UWORD.finditer(it_[i_]['s']))): hit9_.append(i_)
                     hit9_=hit9_[-1000:]; sh9_=set(hit9_); C_=hit9_+[i_ for i_ in C_ if i_ not in sh9_][:max(0,1500-len(hit9_))]
                     model.__dict__['_nameidx']=(len(qn9_),len(hit9_))
                 except Exception as e9_: _fail('inference.mixing:89'); print(f"  [inference MIXING] name index unavailable ({type(e9_).__name__}: {e9_})"[:200],flush=True)

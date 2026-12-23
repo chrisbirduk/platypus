@@ -111,6 +111,32 @@ def _whiten(ref, vf=1.0, eps=1e-2):
     return (lambda Z: F.normalize((Z - mu) @ Wm, dim=-1)), Wm.shape[1]
 
 
+def _splice_nulls(uw, rs, n, us):
+    """kra165j SPLICED NULLS for the familiarity cut (inf_epi_fam_null 'splice'): never-read names that look like read ones - two different
+    stored name spans joined (all but the last byte-reader token of one + the last token of the other, when both have 2+ tokens; else the first
+    part of one + the last part of the other, cut near the middle in bytes). Label-free (no readout names, no word rule); exact stored spans left out."""
+    try:
+        from platypus.inference.bytenames import _BY, _tokens
+        SEP, IN, EB = _BY.get('SEP'), _BY.get('INNER'), _BY.get('EB') or set()
+    except Exception: SEP = IN = None; EB = set()
+    def tk(b):
+        if not SEP or IN is None: return []
+        try: return _tokens(bytes(b).decode('latin-1'), SEP, IN, EB)
+        except Exception: return []
+    out, seen = [], set(); L = [w for w in uw if len(w) >= 4]
+    if len(L) < 2: return out
+    for _ in range(n * 8):
+        if len(out) >= n: break
+        a, b = rs.sample(L, 2)
+        ta, tb = tk(a), tk(b)
+        if len(ta) >= 2 and len(tb) >= 2: v = a[:ta[-1][0]] + b[tb[-1][0]:]
+        else:
+            i = rs.randint(max(2, int(len(a) * 0.35)), max(2, int(len(a) * 0.65))); j = rs.randint(max(1, int(len(b) * 0.35)), max(1, int(len(b) * 0.65)))
+            v = a[:i] + b[j:]
+        if len(v) >= 4 and v not in us and v not in seen and v != a and v != b: out.append(v); seen.add(v)
+    return out
+
+
 def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     """kra163 RETENTION (inf_epi_retain 'gainneed'; offline neuro_mem: recall 0.92 vs 0.38 for the most recent, at a quarter of the room).
     NOVELTY TAG, set once when a sentence is first a candidate: the trunk's surprise on it (bits per byte relative to the median of the
@@ -148,7 +174,8 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
         npair = len(pk); keep = keep + [(0.5 * nw / (1.0 + nw), j) for nw, j in pk]   # below every span-floor sentence (>= 1), then by new pairs
         if len(ppc) > 400000: ppc.clear()
     nfloor = len(keep)                                                         # floor over room: the sentences that covered the most new spans first
-    keep = [j for nw, j in sorted(keep, key=lambda x: (-x[0], -sc[x[1]]))][:n9]; ks = set(keep)
+    fm9 = float(getattr(cfg, 'inf_epi_retain_floor_max', 0.0)); nfl9 = int(fm9 * n9) if fm9 > 0 else n9   # kra165j FLOOR CAP: the floors take at most this
+    keep = [j for nw, j in sorted(keep, key=lambda x: (-x[0], -sc[x[1]]))][:min(n9, nfl9)]; ks = set(keep)   #   share of the room, the rest by score (need + novelty)
     kb = {bs[j] for j in ks}
     for j in order:                                                            # the rest by score; an exact repeat of a kept sentence takes no room
         if len(ks) >= n9: break
@@ -161,7 +188,7 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     for j in sel: v_ = int(it_all[j].get('v', -1)); vh[v_] = vh.get(v_, 0) + 1
     nu = sum(1 for b in use if use[b] > 0)
     rep = (f"  [EPISODIC MEMORY, RETENTION | visit {vis + 1}] (kra163 inf_epi_retain gainneed) {len(bs)} stored sentences, room {n9}: kept by novelty tag + verified use "
-           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans{', + one per neighbouring name pair, ' + str(npair) + ' more' if int(getattr(cfg, 'inf_epi_retain_pairs', 0)) else ''}){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}; "
+           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans{', + one per neighbouring name pair, ' + str(npair) + ' more' if int(getattr(cfg, 'inf_epi_retain_pairs', 0)) else ''}){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}{f' - floors capped at {nfl9} ({fm9:g} of the room), {n9 - min(nfloor, nfl9)} places by score' if nfl9 < n9 else ''}; "
            f"{len(set(sel) & rec)} of the kept are among the most recent {n9}; kept by visit read {dict(sorted(vh.items()))}; sentences with verified use {nu}; "
            f"newly tagged {len(new)} || EVALUATION: held-back subjects present in the memory's sentences {c_gn:.2f} vs most recent only {c_rc:.2f} (n {len(subs)}) [{time.time() - t0:.0f}s]")
     return [it_all[j] for j in sel], rep
@@ -1023,11 +1050,15 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     if len(w9) < 4 or len(an9) >= 800: continue
                     b9 = list(w9[1:]); rs9.shuffle(b9); v9 = w9[:1] + bytes(b9)
                     if v9 != w9 and v9 not in us9: an9.append(v9)
+                sp9 = _splice_nulls(uw, rs9, 800, us9) if str(getattr(cfg, 'inf_epi_fam_null', 'anagram')) == 'splice' else []   # kra165j
                 if len(an9) >= 100:
-                    Fa9 = fC(_mean_states(model, an9, cap)).to(qd9)
-                    mx9 = torch.cat([(Fa9[i:i + 512] @ Czq.t()).max(-1).values for i in range(0, len(Fa9), 512)]).float().cpu()
-                    t9 = float(torch.quantile(mx9, 1 - fq9)); f0 = famt; famt = max(famt, t9)
-                    FA9 = f"; familiarity cut {f0:.3f} -> {famt:.3f} ({len(an9)} anagram nulls pass {float((mx9 >= famt).float().mean()):.3f}, at {f0:.3f} {float((mx9 >= f0).float().mean()):.3f})"
+                    mxf = lambda L9: torch.cat([(F9[i:i + 512] @ Czq.t()).max(-1).values for F9 in [fC(_mean_states(model, L9, cap)).to(qd9)] for i in range(0, len(F9), 512)]).float().cpu()
+                    mx9 = mxf(an9); ms9 = mxf(sp9) if len(sp9) >= 100 else None; f0 = famt
+                    t9 = float(torch.quantile(ms9 if ms9 is not None else mx9, 1 - fq9)); famt = max(famt, t9)
+                    fc9 = float(getattr(cfg, 'inf_epi_fam_cap', 1.0)); famt = min(famt, max(fc9, f0))   # kra165j: a ceiling (never below the base cut)
+                    FA9 = (f"; familiarity cut {f0:.3f} -> {famt:.3f} ({len(an9)} anagram nulls pass {float((mx9 >= famt).float().mean()):.3f}, at {f0:.3f} {float((mx9 >= f0).float().mean()):.3f}"
+                           + (f"; {len(sp9)} SPLICED nulls (the cut's null) pass {float((ms9 >= famt).float().mean()):.3f}, at {f0:.3f} {float((ms9 >= f0).float().mean()):.3f}, e.g. {[x.decode('latin-1')[:24] for x in sp9[:3]]}" if ms9 is not None else '')
+                           + (f"; capped at {fc9:g}" if famt >= fc9 > f0 else '') + ")")
             except Exception as e9: FA9 = f"; familiarity cut adaptation failed ({type(e9).__name__})"
         oW9 = torch.argsort(Wi, stable=True); sW9 = torch.cat([torch.zeros(1, dtype=torch.long), torch.bincount(Wi, minlength=len(uw)).cumsum(0)])
         RA = None

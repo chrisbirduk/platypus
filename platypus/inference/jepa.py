@@ -455,8 +455,16 @@ def _tfidf_sim(S_,qa_,ca_,dfmax_,names_=False):
     """TF-IDF cosine between cue passages and candidate passages: words of 3+ letters seen in 2..(2 pct of the store) sentences, weight
     log(N / store frequency); binary term counts (rare shared words = names dominate)"""
     df_=S_.get('df',{}); N_=max(1,len(S_.get('it',[]))); mx_=max(5,int(0.02*N_))
-    def vec_(t_):
+    from platypus.inference.bytenames import _BY as _BY9, by_ready, by_names, by_alltokens, by_df
+    wf9_=bool(_BY9.get('wfd')) and by_ready()                                  # kra165j WORD-FREE (inf_wf_dream): terms are the byte reader's tokens (names mode:
+    def vec_(t_):                                                              #   its name spans, rarity by reads), not alphanumeric words / capital letters
         v_={}
+        if wf9_:
+            for w_ in ({n_ for n_ in by_names(t_) if len(n_)>=4} if names_ else {x_ for x_ in by_alltokens(t_) if len(x_)>=3}):
+                c_=by_df(df_,w_)
+                if names_ and c_>dfmax_: continue
+                if 2<=c_<=mx_: v_[w_]=math.log(N_/c_)
+            n_=math.sqrt(sum(x_*x_ for x_ in v_.values())) or 1.0; return {k_:x_/n_ for k_,x_ in v_.items()}
         for w_ in set(m_.group(0) for m_ in _UWORD.finditer(t_) if len(m_.group(0))>=3 and (not names_ or (len(m_.group(0))>=4 and m_.group(0)[:1].isupper() and m_.group(0)[1:].isalpha() and m_.group(0)[1:].islower()))):
             c_=df_.get(w_,0)
             if names_ and df_.get(w_.lower(),0)>dfmax_: continue                  # cg24: a capitalised COMMON word ('First', 'Category') is not a name
@@ -620,8 +628,10 @@ def _jd_negs(S_,P_,k_,rs_,cfg,extra_=None,nr_=0):
     if sq9_>0:                                                                  # cg26l SAME-DOCUMENT NEGATIVES: JEPAs latch onto slow features (Sobal et al. 2022) - here the
         for i9_,t9_ in enumerate(it_):                                          #   topic of a document - so the sentences stored next to the cue (same visit and domain:
             if not t9_.get('gone'): TX9_.setdefault(t9_['s'].strip(),i9_)        #   same document, same topic, almost never a real link) are its first negatives
-    for a_,b_ in P_:
-        nm_={w_.group(0) for w_ in _UWORD.finditer(a_) if rare_(w_.group(0))}; C_=[]
+    from platypus.inference.bytenames import _BY as _BY9, by_ready, by_rare_names
+    wf9_=bool(_BY9.get('wfd')) and by_ready()                                  # kra165j WORD-FREE (inf_wf_dream): rare names from the byte reader (the keys of the
+    for a_,b_ in P_:                                                           #   store's name index), not a rare capitalised word
+        nm_=by_rare_names(a_,df_,dm_,4) if wf9_ else {w_.group(0) for w_ in _UWORD.finditer(a_) if rare_(w_.group(0))}; C_=[]
         ex9_=kn9_.get(a_.strip(),set())|{a_.strip(),b_.strip()}
         J9_=[x_ for x_ in ((extra_ or {}).get(a_.strip()) or []) if x_.strip() not in ex9_][:k_]   # cg26j: partners the dream judge REJECTED for this cue come first
         for n_ in nm_:

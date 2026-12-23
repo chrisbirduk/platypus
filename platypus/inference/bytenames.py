@@ -499,6 +499,33 @@ class ByRel:
         return True if (1 <= len(r.strip()) <= 40 and not re.search(r'[.!?\n]', r)) else None
 
 
+def by_ready():
+    """kra165j: the byte reader is on and has a lexicon (before its first lexicon, callers keep their earlier rule)"""
+    return bool(_BY.get('on') and _BY.get('C') is not None)
+
+
+def by_names(t):
+    """kra165j: the byte reader's name spans of a text (set of bytes)"""
+    return {bytes(m.group(0)) for m in ByName().finditer(t)}
+
+
+def by_rare_names(t, df, dm, minl=4):
+    """kra165j: name spans of 0 < reads <= dm (a multi-token name: its rarest token), as the dream-pair names (mixing._mx_names)"""
+    out = set()
+    for n in by_names(t):
+        if len(n) < minl: continue
+        d = df.get(n)
+        if d is None: d = min((df.get(x, 0) for x in (by_alltokens(n) or [n])), default=0)
+        if 0 < d <= dm: out.add(n)
+    return out
+
+
+def by_df(df, n):
+    """kra165j: reads of a span (a multi-token name: its rarest token)"""
+    d = df.get(n)
+    return d if d is not None else min((df.get(x, 0) for x in (by_alltokens(n) or [n])), default=0)
+
+
 def by_install(S_=None, cfg=None):
     """switch the memory path to byte names (idempotent)"""
     from platypus.common import _set_global
@@ -512,3 +539,4 @@ def by_install(S_=None, cfg=None):
     if S_ is not None: _BY['df'] = S_.setdefault('df', {}); _BY['sticky'] = S_.get('sticky')
     if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40))
     if cfg is not None: _BY['chainread'] = int(getattr(cfg, 'inf_bytes_chainread', 0))
+    if cfg is not None: _BY['wfd'] = bool(int(getattr(cfg, 'inf_wf_dream', 0)))   # kra165j: byte names in dream-pair similarity, hard negatives, name pool
