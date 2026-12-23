@@ -672,7 +672,7 @@
  "inf_epi_realign_n": 6000,
  "inf_epi_realign_every": 4000,
  "inf_epi_wake_readout": 1,
- "inf_epi_n": 80000,
+ "inf_epi_n": 120000,
  "inf_epi_pointer_swap": 1.0,
  "inf_epi_pointer_shortcut": 1,
  "inf_epi_realign_recall": 1,
