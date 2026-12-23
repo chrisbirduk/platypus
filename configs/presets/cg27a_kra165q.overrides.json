@@ -696,7 +696,7 @@
  "inf_wf_dream": 1,
  "inf_epi_retain_used": 1,
  "inf_epi_rt3": 1,
- "inf_epi_unk_tok": 1,
+ "inf_epi_unk_tok": 2,
  "inf_epi_recall_lex": 1.0,
  "inf_epi_recall_lex_m": 8,
  "inf_epi_ans_join": 1,
@@ -705,6 +705,6 @@
  "inf_epi_ans_join_rec": 1,
  "inf_epi_ans_join_rare": 1,
  "inf_epi_ans_learned_sep": 1,
- "inf_epi_unk_tok_spans": 1,
+ "inf_epi_unk_tok_spans": 0,
  "inf_epi_query_fast": 1
 }
