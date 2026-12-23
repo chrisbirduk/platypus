@@ -650,6 +650,7 @@ class Config:
     inf_epi_recall_lex_m=8
     inf_epi_ans_join=0             # kra165m WHOLE-NAME ANSWERS: the pointer's name span joined with the following ones across the byte reader's inner separator
     inf_epi_ptr_nstart=0           # kra165n NAME-START POINTER: the pointer chooses only among positions where the byte reader's name spans start (training: + the answer's start)
+    inf_epi_ans_join_rec=0         # kra165o: the whole-name join goes on only while the longer name occurs as a unit in another stored sentence
     inf_epi_unk_tok_spans=0        # kra165n: the never-read-token rule (when active) looks only at the tokens of the question's name spans
     inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value
