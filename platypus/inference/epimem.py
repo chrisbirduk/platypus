@@ -284,17 +284,29 @@ def _ptr_extract(c, p, win):
                     from platypus.inference.bytenames import _BY as _BYj        #   ('Diana' + 'Wynne' + 'Jones'); at most 4 spans
                     inn = _BYj.get('INNER'); inn = inn.encode('latin-1') if isinstance(inn, str) else inn
                     bl9 = _EPI.get('blob')                                     # kra165o STOPPING RULE (inf_epi_ans_join_rec): only while the longer name
-                    for x2, t2 in sx9[k9 + 1:k9 + 4]:                          #   recurs as a unit in another stored sentence (twice in the memory)
-                        if inn is not None and x2 == t + 2 and c[t + 1:t + 2] == inn:
+                    rr9 = _EPI.get('join_rare')                                #   recurs as a unit in another stored sentence (twice in the memory)
+                    for x2, t2 in sx9[k9 + 1:k9 + 4]:                          # kra165p (inf_epi_ans_join_rare): OR the next span is itself a rare name
+                        if inn is not None and x2 == t + 2 and c[t + 1:t + 2] == inn:   #   (read at most the byte reader's own rarity limit: 'Torbern' + 'Bergman')
                             if bl9 is not None:
                                 nb9 = bytes(c[x:t2 + 1]); f9 = bl9.find(nb9)
-                                if f9 < 0 or bl9.find(nb9, f9 + 1) < 0: break
+                                if f9 < 0 or bl9.find(nb9, f9 + 1) < 0:
+                                    ok9 = False
+                                    if rr9:
+                                        from platypus.inference.bytenames import by_df as _bydf
+                                        d9 = _bydf(_BYj.get('df') or {}, bytes(c[x2:t2 + 1])); ok9 = 0 < d9 <= int(_BYj.get('mx', 40))
+                                    if not ok9: break
                             t = t2
                         else: break
                 except Exception: pass
             return c[x:t + 1]
-    e9 = p
-    while e9 < len(c) and c[e9] not in b'.,;': e9 += 1
+    e9 = p; st9 = b'.,;'
+    if _EPI.get('learned_sep'):                                                # kra165p: the fallback answer ends at one of the byte reader's LEARNED
+        try:                                                                   #   separators (not its inner one), not at a fixed '.', ',' or ';'
+            from platypus.inference.bytenames import _BY as _BYs
+            sp9 = _BYs.get('SEP'); in9 = _BYs.get('INNER')
+            if sp9: st9 = bytes(ord(ch) for ch in sp9 if ch != in9 and ord(ch) < 256) or st9
+        except Exception: pass
+    while e9 < len(c) and c[e9] not in st9: e9 += 1
     return c[p:e9].strip()
 
 
@@ -1182,7 +1194,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) else None); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) else None); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
