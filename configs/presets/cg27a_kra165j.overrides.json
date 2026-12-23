@@ -693,5 +693,6 @@
  "inf_epi_retain_floor_max": 0.7,
  "inf_epi_fam_null": "splice",
  "inf_epi_fam_cap": 0.98,
- "inf_wf_dream": 1
+ "inf_wf_dream": 1,
+ "inf_epi_retain_used": 1
 }

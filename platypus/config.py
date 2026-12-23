@@ -639,7 +639,8 @@ class Config:
     inf_epi_rt_cloze_n=300
     inf_epi_rt2=0                  # kra165i readout: REAL-TEXT CLOZE STAGE 2 - gold entity mentions as question and answer (every type), SQuAD EM / F1, by type
     inf_epi_rt2_n=400
-    inf_epi_retain_floor_max=0.0   # kra165j: the retention floors (one sentence per name span, + pairs) take at most this share of the room; the rest by score (0 = no cap)
+    inf_epi_retain_floor_max=0.0   # kra165j PAIR CAP: the pair floor only fills spare room - span floor + pairs at most this share of the room (the span floor is never cut by it; 0 = no cap)
+    inf_epi_retain_used=0          # kra165j: sentences with verified use are kept before the floors
     inf_epi_fam_null='anagram'     # kra165j: the adaptive familiarity cut's null - 'anagram' (kra165h) or 'splice' (two stored name spans joined: harder, label-free)
     inf_epi_fam_cap=1.0            # kra165j: ceiling on the adaptive familiarity cut (1.0 = none; never below the base cut)
     inf_wf_dream=0                 # kra165j WORD-FREE DREAMS: byte-reader tokens / names in the dream-pair TF-IDF, the JEPA judge's hard negatives and the name-indexed pool (not word runs or capitals)

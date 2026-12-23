@@ -174,8 +174,15 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
         npair = len(pk); keep = keep + [(0.5 * nw / (1.0 + nw), j) for nw, j in pk]   # below every span-floor sentence (>= 1), then by new pairs
         if len(ppc) > 400000: ppc.clear()
     nfloor = len(keep)                                                         # floor over room: the sentences that covered the most new spans first
-    fm9 = float(getattr(cfg, 'inf_epi_retain_floor_max', 0.0)); nfl9 = int(fm9 * n9) if fm9 > 0 else n9   # kra165j FLOOR CAP: the floors take at most this
-    keep = [j for nw, j in sorted(keep, key=lambda x: (-x[0], -sc[x[1]]))][:min(n9, nfl9)]; ks = set(keep)   #   share of the room, the rest by score (need + novelty)
+    fm9 = float(getattr(cfg, 'inf_epi_retain_floor_max', 0.0)); nfl9 = int(fm9 * n9) if fm9 > 0 else n9; npk9 = None
+    if fm9 > 0:                                                                # kra165j PAIR CAP: the pair floor only fills spare room - span floor + pairs at most
+        sp9 = [x for x in keep if x[0] >= 1]; pq9 = sorted([x for x in keep if x[0] < 1], key=lambda x: (-x[0], -sc[x[1]]))   #   this share of the room (the
+        pq9 = pq9[:max(0, nfl9 - len(sp9))]; npk9 = len(pq9); keep = sp9 + pq9    #   span floor itself is never cut by it: never less than kra165g kept)
+    nuse9 = 0
+    if int(getattr(cfg, 'inf_epi_retain_used', 0)):                           # kra165j: sentences with VERIFIED use (their recall held a step-2 row's answer) first
+        ku9 = {j for nw, j in keep}; uj9 = [j for j in order if use.get(bs[j], 0.0) > 0]
+        keep = [(1e9, j) for j in uj9] + [(nw, j) for nw, j in keep if j not in set(uj9)]; nuse9 = len(uj9)
+    keep = [j for nw, j in sorted(keep, key=lambda x: (-x[0], -sc[x[1]]))][:n9]; ks = set(keep)
     kb = {bs[j] for j in ks}
     for j in order:                                                            # the rest by score; an exact repeat of a kept sentence takes no room
         if len(ks) >= n9: break
@@ -188,7 +195,7 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     for j in sel: v_ = int(it_all[j].get('v', -1)); vh[v_] = vh.get(v_, 0) + 1
     nu = sum(1 for b in use if use[b] > 0)
     rep = (f"  [EPISODIC MEMORY, RETENTION | visit {vis + 1}] (kra163 inf_epi_retain gainneed) {len(bs)} stored sentences, room {n9}: kept by novelty tag + verified use "
-           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans{', + one per neighbouring name pair, ' + str(npair) + ' more' if int(getattr(cfg, 'inf_epi_retain_pairs', 0)) else ''}){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}{f' - floors capped at {nfl9} ({fm9:g} of the room), {n9 - min(nfloor, nfl9)} places by score' if nfl9 < n9 else ''}; "
+           f"(lam {lam:g}) with a floor of {nfloor} sentences (one per name span, {len(cov)} spans{', + one per neighbouring name pair, ' + str(npair) + ' more' if int(getattr(cfg, 'inf_epi_retain_pairs', 0)) else ''}){' - FLOOR OVER ROOM, cut by score' if nfloor > n9 else ''}{f' - PAIR CAP: span floor + pairs at most {nfl9} ({fm9:g} of the room), {npk9} pair sentences kept' if npk9 is not None else ''}{f'; {nuse9} sentences with verified use kept first' if int(getattr(cfg, 'inf_epi_retain_used', 0)) else ''}; "
            f"{len(set(sel) & rec)} of the kept are among the most recent {n9}; kept by visit read {dict(sorted(vh.items()))}; sentences with verified use {nu}; "
            f"newly tagged {len(new)} || EVALUATION: held-back subjects present in the memory's sentences {c_gn:.2f} vs most recent only {c_rc:.2f} (n {len(subs)}) [{time.time() - t0:.0f}s]")
     return [it_all[j] for j in sel], rep
