@@ -245,10 +245,49 @@ def _ptr_feats(model, items, cap):
     return out
 
 
+def _lex_index(txts, Si):
+    """kra165m HYBRID RECALL index (inf_epi_recall_lex): the stored sentences' BYTE-READER tokens (3+ bytes; word-free) in an inverted index
+    with document frequencies (BM25 statistics within the memory), and one episode per sentence"""
+    import collections as _co
+    from platypus.inference.bytenames import by_alltokens, by_ready
+    if not by_ready(): return None
+    inv, df, L = {}, _co.Counter(), []
+    for i, t in enumerate(txts):
+        tk = [x for x in by_alltokens(t) if len(x) >= 3]; L.append(len(tk))
+        for w, c in _co.Counter(tk).items(): df[w] += 1; inv.setdefault(w, []).append((i, c))
+    fe = {}
+    for e, si in enumerate(Si):
+        if si not in fe: fe[si] = e
+    return {'inv': inv, 'df': df, 'N': len(txts), 'L': L, 'avg': max(1.0, float(np.mean(L)) if L else 1.0), 'fe': fe}
+
+
+def _lex_top(LX, q, m):
+    """kra165m: BM25 over byte-reader tokens - the m best stored sentences for a question, with their scores"""
+    import math, collections as _co
+    from platypus.inference.bytenames import by_alltokens
+    inv, df, N, L, avg = LX['inv'], LX['df'], LX['N'], LX['L'], LX['avg']; sc = _co.defaultdict(float)
+    cap = max(50, int(0.01 * N))                                               # speed: the question's 8 RAREST tokens, each in at most 1% of the
+    tq = sorted((df.get(x, 0), x) for x in {x for x in by_alltokens(q) if len(x) >= 3})   #   sentences (offline, 122k sentences: top-1 0.90 vs 0.94 for all tokens, 0.4 ms a question)
+    for d, w in [(d, w) for d, w in tq if 0 < d <= cap][:8]:
+        idf = math.log(1 + (N - d + 0.5) / (d + 0.5))
+        for i, c in inv[w]: sc[i] += idf * c * 2.2 / (c + 1.2 * (0.25 + 0.75 * L[i] / avg))
+    return sorted(sc.items(), key=lambda x: -x[1])[:m]
+
+
 def _ptr_extract(c, p, win):
     """the answer at position p: the byte reader's name span starting there, else the bytes up to the next '.', ',' or ';' (no name list)"""
-    for x, t in _wspans(c, len(c), 'names', win):
-        if x == p: return c[x:t + 1]
+    sx9 = _wspans(c, len(c), 'names', win)
+    for k9, (x, t) in enumerate(sx9):
+        if x == p:
+            if _EPI.get('join'):                                               # kra165m WHOLE-NAME ANSWERS (inf_epi_ans_join): the following name spans
+                try:                                                           #   joined while one byte - the byte reader's INNER separator - lies between
+                    from platypus.inference.bytenames import _BY as _BYj        #   ('Diana' + 'Wynne' + 'Jones'); at most 4 spans
+                    inn = _BYj.get('INNER'); inn = inn.encode('latin-1') if isinstance(inn, str) else inn
+                    for x2, t2 in sx9[k9 + 1:k9 + 4]:
+                        if inn is not None and x2 == t + 2 and c[t + 1:t + 2] == inn: t = t2
+                        else: break
+                except Exception: pass
+            return c[x:t + 1]
     e9 = p
     while e9 < len(c) and c[e9] not in b'.,;': e9 += 1
     return c[p:e9].strip()
@@ -1110,6 +1149,10 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0)))
+        if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
+            try: LX9 = _lex_index(txts, Si)
+            except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
         uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb])
         Cr = _mean_states(model, uw, cap)                                      # SECOND KEY: each distinct window re-read alone
@@ -1278,10 +1321,23 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                         P9 = [cand[j][5] for j in js9]; hv9 = [k for k, v in enumerate(P9) if v is not None]   #   name in its sentence) matches what follows
                         if hv9:                                                #   the name in the question (its relation) wins: key logit + rw x cosine
                             tn9 = w9[hv9].topk(min(rn9, w9.shape[1]), dim=1).indices
+                            lx9 = None
+                            if LX9 is not None:                                # kra165m HYBRID RECALL: + the episodes of the question's best stored
+                                mx9 = int(getattr(cfg, 'inf_epi_recall_lex_m', 8)); qx9 = [sel[c0 + k][0] for k in hv9]   #   sentences by BM25 over byte-reader
+                                tl9 = [_lex_top(LX9, qs[qi], mx9) for qi in qx9]   #   tokens; score + w x BM25 (scaled to the question's best = 1)
+                                ex9 = torch.tensor([[LX9['fe'].get(si, int(tn9[k, 0])) for si, _ in t9] + [int(tn9[k, 0])] * (mx9 - len(t9)) for k, t9 in enumerate(tl9)], dtype=torch.long, device=tn9.device)
+                                tn9 = torch.cat([tn9, ex9], 1)
+                                bm9 = torch.zeros(tn9.shape, device=tn9.device)
+                                for k, t9 in enumerate(tl9):
+                                    if not t9: continue
+                                    mxs = max(v for _, v in t9); d9 = {si: v / mxs for si, v in t9}
+                                    bm9[k] = torch.tensor([d9.get(Si[int(e)], 0.0) for e in tn9[k].tolist()], device=tn9.device)
+                                lx9 = bm9
                             Pq9 = F.normalize(fV(kmap(torch.stack([P9[k] for k in hv9]).float())).to(qd9), dim=-1)
                             Vn9 = F.normalize(Vzq[tn9].float(), dim=-1); rel9 = (Vn9 * Pq9[:, None, :]).sum(-1)
                             kl9 = (KKq[tn9] * Kq[[js9[k] for k in hv9]].to(qd9)[:, None, :]).sum(-1) / tau
-                            pick9 = tn9.gather(1, (kl9 + rw9 * rel9 / tau).argmax(1, keepdim=True)).squeeze(1).cpu().tolist()
+                            sc9 = kl9 + rw9 * rel9 / tau + (lxw9 * lx9 / tau if lx9 is not None else 0.0)
+                            pick9 = tn9.gather(1, sc9.argmax(1, keepdim=True)).squeeze(1).cpu().tolist()
                             for k, e9 in zip(hv9, pick9): RS9[0] += int(e9 != a9[k]); RS9[1] += 1; a9[k] = e9
                     except Exception as e8: RS9.append(f"{type(e8).__name__}: {e8}"[:120])
                 tk9 = w9.topk(min(4 * rk9, w9.shape[1]), dim=1).indices.cpu().tolist() if rk9 > 1 else None; del w9, we

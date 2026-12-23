@@ -646,6 +646,9 @@ class Config:
     inf_wf_dream=0                 # kra165j WORD-FREE DREAMS: byte-reader tokens / names in the dream-pair TF-IDF, the JEPA judge's hard negatives and the name-indexed pool (not word runs or capitals)
     inf_epi_rt3=0                  # kra165k readout: REAL-TEXT STAGE 3 - paraphrased gold-relation questions, a BM25 retrieval baseline, how stage-2 answers go wrong
     inf_epi_unk_tok=0              # kra165l: a byte-reader token (4+ bytes) never counted in anything read makes the memory abstain, as an unknown name span does (2 = measure only)
+    inf_epi_recall_lex=0.0         # kra165m HYBRID RECALL: weight of BM25 over byte-reader tokens (scaled to the question's best = 1) in the recall re-rank, its best sentences added as candidates
+    inf_epi_recall_lex_m=8
+    inf_epi_ans_join=0             # kra165m WHOLE-NAME ANSWERS: the pointer's name span joined with the following ones across the byte reader's inner separator
     inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value
     inf_epi_recall_rel_n=16
