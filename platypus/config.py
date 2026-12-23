@@ -654,6 +654,13 @@ class Config:
     inf_epi_ans_join_rare=0        # kra165p: the join also goes on when the next name span is itself rare (reads within the byte reader's rarity limit)
     inf_epi_ans_learned_sep=0      # kra165p: the pointer's fallback answer ends at the byte reader's learned separators, not at a fixed '.', ',' or ';'
     inf_epi_query_fast=0           # kra165q SPEED: the memory query's per-span values copied to the host once per question (identical values)
+    inf_epi_ptr_tokstart=0         # kra165r TOKEN-START POINTER: with inf_epi_ptr_nstart, the pointer may also choose the start of ANY byte-reader token (a name
+                                   #   stops being a name once read more than inf_df times: '2018', 'India' - then it could not be pointed at)
+    inf_bytes_sep_class=0.0        # kra165r SEPARATOR CLASS TEST: a NEW learned separator mostly (share >= this) inside runs of 3+ bytes of its own learned
+                                   #   byte class (classes from the byte before and the byte after; median of 8 class models) is refused - digits in numbers; from the second
+                                   #   lexicon refresh (the first sleep unchanged); 0 = off
+    inf_epi_ans_unit=0             # kra165r: an answer starting at a token that is not a name: the longest run of 1-4 tokens (inner separator between) that
+                                   #   recurs as a unit in the stored sentences ('1980 Summer Olympics'), else the token alone
     inf_epi_unk_tok_spans=0        # kra165n: the never-read-token rule (when active) looks only at the tokens of the question's name spans
     inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value

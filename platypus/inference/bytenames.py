@@ -157,6 +157,17 @@ def by_refresh(cfg, vis, force=False):
             sh_ = max(ow_ / aw_ if aw_ else 1.0, ok_ / al_ if al_ else 0.0)    #   punctuation 0.59-0.96, '$' 0.59-0.89)
             if sh_ < 0.5: _BY['sep_rej'][c] = round(sh_, 2)
         SEP = SEP - set(_BY['sep_rej'])
+    _BY['sep_cls'] = {}
+    ct_ = float(getattr(cfg, 'inf_bytes_sep_class', 0.0))
+    if ct_ > 0 and len(SEP) > 1 and SEP0:                                             # 23 Dec kra165r SEPARATOR CLASS TEST (GPU kra165o visit 4: after ArXiv
+        top_ = max(SEP, key=lambda c: occ[c]); nw_ = sorted(SEP - SEP0 - {top_})   #   and PubMed the digits 0 1 2 were learned as separators, every
+        if nw_:                                                                #   year shredded, date answers EM 0.32 -> 0.00): BYTE CLASSES learned
+            import numpy as _np                                                #   from two context views (the byte before, the byte
+            R_ = [_sep_class_runs(T, nw_, K_, seed=sd_) for K_ in (6, 8, 10, 12) for sd_ in (0, 1)]   # 8 class models (4 class counts x 2 starts):
+            sh_ = {c: float(_np.median([r_.get(c, 0.0) for r_ in R_])) for c in nw_}   #   their MEDIAN share (one class count alone is fragile)
+            for c in nw_:                                                      #   after); a NEW separator mostly inside runs of 3+ bytes of its own
+                if sh_.get(c, 0.0) >= ct_: _BY['sep_cls'][c] = round(sh_[c], 2)   #   class (2+ different bytes: '2018') is refused; one read before
+            SEP = SEP - set(_BY['sep_cls'])                                    #   stays (offline: digits 0.36-0.83, brackets and commas 0.00-0.24)
     _BY['erate'] = {c: round(edg[c] / occ[c], 2) for c, _ in occ.most_common(6)}   #   rate stays above inf_bytes_sep_keep (a lexicon of phrases on LaTeX-heavy text
     INNER = max(SEP, key=lambda c: occ[c]) if SEP else None                    #   once took the space out: kra66-B safety run, visit 3); edge rates printed
     if _BY.get('INNER') in SEP: INNER = _BY['INNER']                           #   the byte inside names stays the same while it is still a separator
@@ -208,7 +219,7 @@ def by_refresh(cfg, vis, force=False):
         if t_ is not None and (t_.group(1), t_.group(2), t_.group(3)) == (mm.group(1), mm.group(2), mm.group(3)): ok_ += 1
         elif len(bad_) < 4: bad_.append((o.decode('latin-1'), tuple(x.decode('latin-1') for x in (t_.group(1), t_.group(2), t_.group(3))) if t_ else None))
     print(f"  [BYTE NAMES | visit {vis + 1}] lexicon {len(lex)} units learned on {len(T)} sentences read ({'raw bytes' if _BY['raw'] else 'lower-cased, spaces removed'}; refresh {_BY['nref']}) | "
-          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
+          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}{(', REFUSED as separators (class test, share inside class runs) ' + str(_BY['sep_cls'])) if _BY.get('sep_cls') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
     by_split_readout(vis)
@@ -354,6 +365,37 @@ def by_alltokens(o):
     every word, not only names (kra66-B local: counting names only left common words 'rare' and wrote 885 junk conclusions)"""
     if _BY.get('INNER') is None or not _BY.get('raw', True): return ByName().findall(o)
     s = bytes(o).decode('latin-1'); return [s[a:b].encode('latin-1') for a, b, _ in _tokens(s, _BY['SEP'], _BY['INNER'], _BY.get('EB') or set()) if b - a >= 3]
+
+
+def _sep_class_runs(T, cands, K, seed=0):
+    """kra165r: learned byte classes (k-means on each byte's distributions of the byte before and the byte after, Hellinger) and, per
+    candidate byte, the share of its reads inside a run of 3+ bytes of its own class with 2+ different bytes"""
+    import numpy as _np
+    occ = collections.Counter()
+    for t in T: occ.update(t)
+    V = [b for b, n in occ.most_common() if n >= 50]; ix = {b: i for i, b in enumerate(V)}; n = len(V)
+    if n < K + 2: return {}
+    Lc = _np.zeros((n, n)); Rc = _np.zeros((n, n))
+    for t in T:
+        for x, y in zip(t, t[1:]):
+            i, j = ix.get(x), ix.get(y)
+            if i is not None and j is not None: Rc[i, j] += 1; Lc[j, i] += 1
+    X = _np.sqrt(_np.hstack([Lc / (Lc.sum(1, keepdims=True) + 1), Rc / (Rc.sum(1, keepdims=True) + 1)]))
+    rng = _np.random.default_rng(seed); C = X[rng.choice(n, K, replace=False)]
+    for _ in range(50):
+        lab = ((X[:, None, :] - C[None]) ** 2).sum(-1).argmin(1)
+        C = _np.stack([X[lab == k].mean(0) if (lab == k).any() else C[k] for k in range(K)])
+    cl = {V[i]: int(lab[i]) for i in range(n)}; cs = set(cands); tot = collections.Counter(); inr = collections.Counter()
+    for t in T:
+        i = 0; L = len(t)
+        while i < L:
+            k = cl.get(t[i]); j = i + 1
+            while j < L and k is not None and cl.get(t[j]) == k: j += 1
+            run = t[i:j]; long_ = j - i >= 3 and len(set(run)) >= 2
+            for c in run:
+                if c in cs: tot[c] += 1; inr[c] += long_
+            i = j
+    return {c: inr[c] / tot[c] for c in cands if tot[c]}
 
 
 def _ents_tok(s):

@@ -299,6 +299,9 @@ def _ptr_extract(c, p, win):
                         else: break
                 except Exception: pass
             return c[x:t + 1]
+    if _EPI.get('unit'):                                                       # kra165r: a token start that is not a name -> its recurring unit
+        u9 = _unit_ans(c, p)
+        if u9: return u9
     e9 = p; st9 = b'.,;'
     if _EPI.get('learned_sep'):                                                # kra165p: the fallback answer ends at one of the byte reader's LEARNED
         try:                                                                   #   separators (not its inner one), not at a fixed '.', ',' or ';'
@@ -337,11 +340,36 @@ def _swap_items(items, win, rs, subj=True):
     return out
 
 
+def _tok_spans(c):
+    """kra165r: the byte reader's tokens of a text, (start, end exclusive, gap), positions as its name spans' (no name rule)"""
+    from platypus.inference import bytenames as _bn
+    if _bn._BY.get('C') is None or not _bn._BY.get('SEP') or _bn._BY.get('INNER') is None: return []
+    try:
+        st, ix, units = _bn._seg_o(bytes(c))
+        return _bn._tokens(st, _bn._BY['SEP'], _bn._BY['INNER'], _bn._BY.get('EB') or set())
+    except Exception: return []
+
+
+def _unit_ans(c, p):
+    """kra165r (inf_epi_ans_unit): at a token start p that is not a name: the longest run of 1-4 tokens joined by the inner separator that
+    occurs twice in the stored sentences (a recurring unit), else the first token; None when p is not a token start"""
+    tk = _tok_spans(c); k = next((i for i, (a, b, g) in enumerate(tk) if a == p), None)
+    if k is None: return None
+    best = tk[k][1]; bl = _EPI.get('blob')
+    if bl is not None:
+        for j in range(k + 1, min(k + 4, len(tk))):
+            if tk[j][2] != 'inner': break
+            u = bytes(c[p:tk[j][1]]); f = bl.find(u)
+            if f >= 0 and bl.find(u, f + 1) >= 0: best = tk[j][1]
+    return c[p:best]
+
+
 def _ns_mask(c, n, p=None):
     """kra165n NAME-START POINTER (inf_epi_ptr_nstart): the positions the pointer may choose - where the byte reader's name spans start in
     the context (and, in training, the answer's own start); None when off or the context has no span"""
     if not _EPI.get('nstart'): return None
     xs = [x for x, t in _wspans(c, len(c), 'names', int(_EPI.get('win', 6))) if x < n]
+    if _EPI.get('tokstart'): xs = sorted(set(xs) | {a for a, b, g in _tok_spans(c) if a < n})   # kra165r: + every token start
     if p is not None and 0 <= p < n: xs.append(p)
     if not xs: return None
     m = torch.zeros(n, dtype=torch.bool); m[xs] = True; return m
@@ -1194,7 +1222,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) else None); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
