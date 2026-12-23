@@ -415,6 +415,106 @@ def _rt_items(cfg, model, win, n, seed):
     _r.Random(seed).shuffle(out); return out[:n]
 
 
+def _rt2_items(cfg, model, n, seed):
+    """kra165i REAL-TEXT CLOZE, STAGE 2 ITEMS (inf_epi_rt2): the same held-back sentences (benchmark documents READ ONCE, never replayed, of
+    the domains visited so far), but the question and the answer are the benchmark's GOLD ENTITY MENTIONS, not the byte reader's spans: the
+    question runs from the sentence's first gold NAME mention (a date is never the subject) up to the answer mention, and the answer is a gold mention of ANY type (person,
+    organisation, place, date, other), preferring one whose pair with the subject is a gold relation. Evaluation only: the gold labels pick
+    and score test sentences, nothing the model learns from (the model still finds its own spans)."""
+    import re as _re, random as _r
+    from platypus.inference.probes import _bench
+    from platypus.inference.distill import _rtx_rep
+    G = _bench(cfg); seen = sorted(int(k) for k in (model.__dict__.get('_t2s') or {}).keys()); out = []
+    EN, ET, RL = G['ent_name'], G['ent_type'], G['_rel']
+    isw = lambda c: c in b'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+    for d in seen:
+        docs = G['docs'].get(str(d), []); blob = '\n'.join(docs)
+        nm = [(str(EN[k]).encode('utf-8'), int(k), 'TIME' if ET.get(k) == 'NUM' else str(ET.get(k, 'MISC'))) for k in EN if len(str(EN[k])) >= 3 and str(EN[k]) in blob]
+        nm.sort(key=lambda x: -len(x[0]))
+        for di, doc in enumerate(docs):
+            if _rtx_rep(d, di): continue
+            db = doc.encode('utf-8'); cand = [x for x in nm if x[0] in db]
+            for s in _re.split(rb'(?<=[.!?])\s+', db):
+                if len(s) < 20 or len(s) > 300: continue
+                ms, used = [], bytearray(len(s))
+                for b9, e9, t9 in cand:                                        # longest names first; whole-word, non-overlapping
+                    st = 0
+                    while True:
+                        x = s.find(b9, st)
+                        if x < 0: break
+                        y = x + len(b9); st = x + 1
+                        if (x > 0 and isw(s[x - 1])) or (y < len(s) and isw(s[y])) or any(used[x:y]): continue
+                        used[x:y] = b'\x01' * (y - x); ms.append((x, y, e9, t9))
+                if len(ms) < 2: continue
+                ms.sort(); sj = [m for m in ms if m[3] != 'TIME']                 # the subject: the first gold mention that is a name (not a date)
+                if not sj: continue
+                xs, ys, es, _ = sj[0]
+                later = [m for m in ms if m[0] >= ys + 2 and m[2] != es]
+                if not later: continue
+                rl = [m for m in later if (min(es, m[2]), max(es, m[2])) in RL]
+                xa, ya, ea, ta = (rl[0] if rl else later[-1])
+                q = s[xs:xa].strip(); a = s[xa:ya]
+                if len(q) < 8 or a in q: continue
+                out.append((q + b' ', a, s, d, ys - xs, ta, bool(rl)))
+    _r.Random(seed).shuffle(out); return out[:n]
+
+
+def _sq_norm(b):
+    """SQuAD answer normalisation (evaluation only): lower case, punctuation and the articles a/an/the removed, spaces collapsed"""
+    import re as _re, string as _st
+    t = (b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b)).lower()
+    t = ''.join(c for c in t if c not in set(_st.punctuation) | {'\u2014', '\u2013'})
+    return ' '.join(_re.sub(r'\b(a|an|the)\b', ' ', t).split())
+
+
+def _sq_f1(p, g):
+    """SQuAD token F1 between a predicted and a gold answer (evaluation only); 0 for no answer"""
+    if p is None: return 0.0
+    import collections as _co
+    pt, gt = _sq_norm(p).split(), _sq_norm(g).split()
+    if not pt or not gt: return float(pt == gt)
+    c = sum((_co.Counter(pt) & _co.Counter(gt)).values())
+    return 0.0 if c == 0 else 2 * c / (len(pt) + len(gt))
+
+
+def _sq_scores(an, gold):
+    """exact (as before), normalised exact match and token F1 per item"""
+    ex = [x is not None and x.strip() == g for x, g in zip(an, gold)]
+    em = [x is not None and _sq_norm(x) == _sq_norm(g) for x, g in zip(an, gold)]
+    return ex, em, [_sq_f1(x, g) for x, g in zip(an, gold)]
+
+
+def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
+    """kra165i REAL-TEXT CLOZE, STAGE 2 READOUT: the memory's own path on gold-entity cloze questions, scored three ways (exact, SQuAD
+    normalised exact match, SQuAD token F1), by answer type and for gold-relation pairs"""
+    if not its: return f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] (kra165i) no items (no benchmark documents read yet)"
+    L0 = int(getattr(cfg, 'seq_len', 256)); qs = [it[0] for it in its]; gold = [it[1] for it in its]
+    with torch.no_grad(): R = query(qs)
+    rd = [r[0] is not None and r[4] >= 0 for r in R]
+    hold = [_hold_any(r, txts, Si, it[1]) if (r[0] is not None and r[4] >= 0) else False for it, r in zip(its, R)]
+    an = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); ex, em, f1 = _sq_scores(an, gold)
+    P = _EPI.get('ptr'); tem = tf1 = float('nan')
+    if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
+        ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
+        with torch.no_grad(): at = [_ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+        _, e9, f9 = _sq_scores(at, gold); tem, tf1 = float(np.mean(e9)), float(np.mean(f9))
+    import random as _r; rs = _r.Random(8383 + vis); nq = [_fresh_name(rs, {it[1]}) + it[0][it[4]:] for it in its[:150]]
+    with torch.no_grad(): Rn = query(nq)
+    m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
+    ty = []
+    for t9 in ('PER', 'ORG', 'LOC', 'TIME', 'MISC'):
+        ix = [i for i, it in enumerate(its) if it[5] == t9]
+        if ix: ty.append(f"{t9} n {len(ix)}: recalled {m([hold[i] for i in ix])}, EM {m([em[i] for i in ix])}, F1 {m([f1[i] for i in ix])}")
+    rx = [i for i, it in enumerate(its) if it[6]]; ox = [i for i, it in enumerate(its) if not it[6]]
+    sub = lambda ix: f"n {len(ix)}: EM {m([em[i] for i in ix])}, F1 {m([f1[i] for i in ix])}"
+    return (f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] (kra165i) held-back REAL sentences (read once, never replayed; n {len(its)}), "
+            f"GOLD entity mentions: from the first one to the answer, answers of every type | memory reads {m(rd)} | recall holds the answer "
+            f"(where it reads) {m([h for h, r9 in zip(hold, rd) if r9])} | exact {m(ex)} | NORMALISED EM {m(em)} | F1 {m(f1)} | pointer on the TRUE source: EM {tem:.2f}, F1 {tf1:.2f} || BY ANSWER "
+            f"TYPE: " + " | ".join(ty) + f" || GOLD-RELATION pairs {sub(rx)} | other pairs {sub(ox)} || never-read subject (invented name): "
+            f"memory reads {m([r[0] is not None for r in Rn])} (n {len(nq)}) || e.g. "
+            f"{[(it[0][:50].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace'), it[5]) for it in its[:3]]}")
+
+
 def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     """kra165e REAL-TEXT CLOZE READOUT: the memory's own path (familiar span -> recall -> pointer) on held-back real sentences read once"""
     if not its: return f"  [REAL-TEXT CLOZE | visit {vis + 1}] (kra165e) no items (no benchmark documents read yet)"
@@ -424,6 +524,9 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     hold = [_hold_any(r, txts, Si, it[1]) for it, r in zip(its, R) if r[0] is not None and r[4] >= 0]
     an = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); ok = [x is not None and x.strip() == it[1] for x, it in zip(an, its)]
     okr = [o for o, x in zip(ok, an) if x is not None]
+    fr9 = ''
+    if int(getattr(cfg, 'inf_epi_rt2', 0)):                                  # kra165i: the same answers, SQuAD normalised EM and token F1
+        _, em9, f19 = _sq_scores(an, [it[1] for it in its]); fr9 = f" (NORMALISED EM {np.mean(em9):.2f}, F1 {np.mean(f19):.2f})"
     P = _EPI.get('ptr'); tsr = float('nan')
     if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
         ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
@@ -447,7 +550,7 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             rel9 += f" || RELATION RE-RANK OFF (same questions): recall holds the answer {m(h0)}, right {m(o0)}"
         finally: cfg.inf_epi_recall_rel = rw0
     return (f"  [REAL-TEXT CLOZE | visit {vis + 1}] (kra165e) held-back REAL sentences (Re-DocRED documents read once, never replayed; n {len(its)}), "
-            f"asked from the first name to the last, same wording: memory reads {m(rd)} | recall holds the answer {m(hold)} | RIGHT {m(ok)} "
+            f"asked from the first name to the last, same wording: memory reads {m(rd)} | recall holds the answer {m(hold)} | RIGHT {m(ok)}{fr9} "
             f"(where the memory reads {m(okr)}) | pointer on the TRUE source {tsr:.2f} || never-read subject (invented name): memory reads "
             f"{m([r[0] is not None for r in Rn])} (n {len(nq)}){rel9} || e.g. {[(it[0][:60].decode('latin-1'), it[1].decode('latin-1')) for it in its[:3]]}")
 
@@ -888,6 +991,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 RT9 = _rt_items(cfg, model, win, int(getattr(cfg, 'inf_epi_rt_cloze_n', 300)), int(cfg.seed) + 7171 + vis)
                 EX9 |= {it[1] for it in RT9 if len(it[1]) >= 3} | {it[0][:it[4]] for it in RT9 if it[4] >= 3}
             except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] items failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+        RT2 = []
+        if int(getattr(cfg, 'inf_epi_rt2', 0)):                               # kra165i: stage-2 gold-entity cloze items; their names kept out of pointer training
+            try:
+                RT2 = _rt2_items(cfg, model, int(getattr(cfg, 'inf_epi_rt2_n', 400)), int(cfg.seed) + 7373 + vis)
+                EX9 |= {it[1] for it in RT2 if len(it[1]) >= 3} | {it[0][:it[4]] for it in RT2 if it[4] >= 3}
+            except Exception as e9: print(f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] items failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         rels = sorted({e['r'] for e in fs}) or ['is connected to']; rsN = np.random.RandomState(int(cfg.seed) + 9292 + vis)
         nrq = [(f"{n} {rels[rsN.randint(len(rels))]} ").encode('latin-1', 'replace') for n in list(NRn)[:150]]
         def lookalike(n):
@@ -1034,7 +1143,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
                 try:
                     hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
-                    try: print(_rt_readout(model, cfg, query, txts, Si, cap, win, RT9, vis), flush=True)
+                    try:
+                        print(_rt_readout(model, cfg, query, txts, Si, cap, win, RT9, vis), flush=True)
+                        if int(getattr(cfg, 'inf_epi_rt2', 0)):
+                            try: print(_rt2_readout(model, cfg, query, txts, Si, cap, win, RT2, vis), flush=True)
+                            except Exception as e9: print(f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                     finally: hk8.remove()
                 except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
             rs8 = _EPI.get('relstat') or [0, 0]; rr8 = f"; relation re-rank changed {rs8[0]} of {rs8[1]} recalls this sleep" + (f" (errors: {rs8[2:][:2]})" if len(rs8) > 2 else '') if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0 else ''
@@ -1181,6 +1294,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
                     try: print(_rt_readout(model, cfg, query, txts, Si, cap, win, RT9, vis), flush=True)
                     except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+                if int(getattr(cfg, 'inf_epi_rt2', 0)):
+                    try: print(_rt2_readout(model, cfg, query, txts, Si, cap, win, RT2, vis), flush=True)
+                    except Exception as e9: print(f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                 an9 = _ptr_answer(model, cfg, [q for q, a in te], Rte, txts, Si, cap, win)
                 ok9 = [x == a[:-1].strip() for x, (q, a) in zip(an9, te)]; okr9 = [o for o, x in zip(ok9, an9) if x is not None]
                 ant9 = _ptr_answer(model, cfg, [q for q, a in tr[:200]], Rtr[:200], txts, Si, cap, win)

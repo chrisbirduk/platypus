@@ -637,6 +637,8 @@ class Config:
     inf_epi_pointer_negs=0         # kra165e: pointer training with the OTHER recalled sentences as negatives (one softmax over every recalled sentence)
     inf_epi_rt_cloze=0             # kra165e readout: REAL-TEXT CLOZE on held-back Re-DocRED sentences read once (first name -> last name, same wording)
     inf_epi_rt_cloze_n=300
+    inf_epi_rt2=0                  # kra165i readout: REAL-TEXT CLOZE STAGE 2 - gold entity mentions as question and answer (every type), SQuAD EM / F1, by type
+    inf_epi_rt2_n=400
     inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value
     inf_epi_recall_rel_n=16
