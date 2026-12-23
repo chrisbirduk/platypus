@@ -659,6 +659,9 @@ class Config:
     inf_bytes_sep_class=0.0        # kra165r SEPARATOR CLASS TEST: a NEW learned separator mostly (share >= this) inside runs of 3+ bytes of its own learned
                                    #   byte class (classes from the byte before and the byte after; median of 8 class models) is refused - digits in numbers; from the second
                                    #   lexicon refresh (the first sleep unchanged); 0 = off
+    inf_epi_realign_pre_hold=0     # kra165r PRECOMPUTE SPEED: the step-2 precompute (every pool question recalled once, the trunk unchanged) keeps one
+                                   #   re-alignment fit instead of refitting every inf_epi_realign_every questions (about 8 refits a precompute)
+    inf_epi_qtime=0                # kra165r QUERY TIMING readout: the step-2 precompute's time by stage of the memory query (device-synchronised)
     inf_epi_ans_unit=0             # kra165r: an answer starting at a token that is not a name: the longest run of 1-4 tokens (inner separator between) that
                                    #   recurs as a unit in the stored sentences ('1980 Summer Olympics'), else the token alone
     inf_epi_unk_tok_spans=0        # kra165n: the never-read-token rule (when active) looks only at the tokens of the question's name spans

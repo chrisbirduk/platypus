@@ -4239,6 +4239,8 @@ def distill_wake_loss(model, cfg):
                             if not _E9.get('rpre'):                            # kra163b: RECALL EVERY POOL QUESTION ONCE, at the first row after the
                                 _E9['rpre'] = True                             #   sleep, with the trunk that built the memory (recalled during waking,
                                 qq9 = list(dict.fromkeys(bytes(x[0]) for pl9 in D['bysl'].values() for x in pl9 if len(x) > 5 and x[5] and bytes(x[0]) not in rc9))   # the drifting
+                                _E9['qt'] = {}                                 # kra165r: per-stage query timing (inf_epi_qtime)
+                                _E9['ra_hold'] = bool(int(getattr(cfg, 'inf_epi_realign_pre_hold', 0)))   # kra165r: one re-alignment fit for the whole precompute
                                 pe9 = []; import time as _t9; t9 = _t9.time()  #   trunk no longer matches the familiarity keys: every row abstained)
                                 print(f"  [STEP 2 PRECOMPUTE] recalling {len(qq9)} pool questions at the first wake row ...", flush=True)   # kra164b
                                 for j9 in range(0, len(qq9), 256):
@@ -4247,6 +4249,8 @@ def distill_wake_loss(model, cfg):
                                     except Exception as e9: pe9.append(f"{type(e9).__name__}: {e9}"[:120])
                                 _E9['rpre_stat'] = (len(qq9), sum(1 for qx in qq9 if rc9.get(qx) is not None), len(pe9), pe9[:1])
                                 print(f"  [STEP 2 PRECOMPUTE] done: {_E9['rpre_stat'][1]} of {len(qq9)} recalled, {len(pe9)} errors, {_t9.time() - t9:.0f}s", flush=True)
+                                _E9['ra_hold'] = False
+                                if _E9.get('qt'): print("  [STEP 2 PRECOMPUTE | TIME BY STAGE] (kra165r inf_epi_qtime) " + ' | '.join(f"{k} {v:.1f}s" for k, v in sorted(_E9['qt'].items())), flush=True)
                             if q9 not in rc9:
                                 try: rc9[q9] = _E9['recall']([q9])[0]
                                 except Exception as e9: rc9[q9] = None; _E9.setdefault('rerr', []).append(f"{type(e9).__name__}: {e9}"[:120])

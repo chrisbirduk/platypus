@@ -709,5 +709,7 @@
  "inf_epi_query_fast": 1,
  "inf_epi_ptr_tokstart": 1,
  "inf_epi_ans_unit": 1,
- "inf_bytes_sep_class": 0.3
+ "inf_bytes_sep_class": 0.3,
+ "inf_epi_qtime": 1,
+ "inf_epi_realign_pre_hold": 1
 }

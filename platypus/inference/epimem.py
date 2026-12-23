@@ -340,6 +340,16 @@ def _swap_items(items, win, rs, subj=True):
     return out
 
 
+def _qtick(k):
+    """kra165r QUERY TIMING (inf_epi_qtime): device-synchronised time per stage of the memory query, summed over a precompute; None starts"""
+    if not _EPI.get('qtime'): return
+    import time as _tq
+    if torch.cuda.is_available(): torch.cuda.synchronize()
+    now = _tq.time()
+    if k is not None: QT = _EPI.setdefault('qt', {}); QT[k] = QT.get(k, 0.0) + now - _EPI.get('qt_last', now)
+    _EPI['qt_last'] = now
+
+
 def _tok_spans(c):
     """kra165r: the byte reader's tokens of a text, (start, end exclusive, gap), positions as its name spans' (no name rule)"""
     from platypus.inference import bytenames as _bn
@@ -874,6 +884,8 @@ def _ra_build(model, cfg, Cr, uw, fC, Cz, famt, dev, cap, vis):
 def _ra_fit(model, cfg, RA, cap, nq):
     """kra165: refit the map (ridge, new keys -> old keys, on the anchors re-read by today's trunk) and the cut (look-alikes / invented names
     pass no more often than with the old trunk, at least 2%) when none is fitted or after inf_epi_realign_every queried questions"""
+    if _EPI.get('ra_hold') and RA['M'] is not None: return                 # kra165r (inf_epi_realign_pre_hold): during the step-2 precompute the
+                                                                               #   trunk does not change - keep the fit, do not count the questions
     RA['since'] += nq
     if RA['M'] is not None and RA['since'] < RA['every']: return
     lam = float(getattr(cfg, 'inf_epi_realign_ridge', 0.1)); X = RA['f'](_mean_states(model, RA['anc'], cap)).double(); Y = RA['Z'][RA['ai']].double()
@@ -1222,7 +1234,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
@@ -1332,6 +1344,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
             its bytes - names surprise, function words do not) queries the memory, if its surprise reaches the threshold calibrated on taught
             questions (10th percentile of their best), else the memory abstains"""
+            _qtick(None)
             cand = []
             def fn(i, b, h, sp):
                 Le = h.shape[0]
@@ -1353,13 +1366,16 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     po9 = ((cs[Le] - cs[t + 1]) / (Le - t - 1)).cpu() if Le > t + 1 else None   # kra165g: the question after the span (its relation)
                     cand.append((i, t, ((cs[t + 1] - cs[x]) / (t + 1 - x)).cpu(), bytes(b[x:t + 1]), su, po9))
             _passes(model, qs, cap, fn)
+            _qtick('1 question pass + spans')
             out = [(None, -1, float('nan'), b'', -1, -1, -1)] * len(qs)
             if not cand: return out
             Cq0 = _mean_states(model, [c[3] for c in cand], cap); Cq = fC(Cq0)
+            _qtick('2 span states pass')
             if RA is not None and RA['live']:                                  # kra165: the drifted trunk's span keys mapped back, recalibrated cut
-                _ra_fit(model, cfg, RA, cap, len(qs)); Gq = F.normalize(RA['f'](Cq0.to(qd9)) @ RA['M'], dim=-1)
+                _ra_fit(model, cfg, RA, cap, len(qs)); _qtick('3a re-alignment refit'); Gq = F.normalize(RA['f'](Cq0.to(qd9)) @ RA['M'], dim=-1)
                 sup = torch.cat([(((Gq[i:i + 512] @ RA['Z'].t()) >= RA['t']).float() @ cfq).cpu() for i in range(0, len(Gq), 512)])
             else: sup = torch.cat([(((Cq[i:i + 512].to(qd9) @ Czq.t()) >= famt).float() @ cfq).cpu() for i in range(0, len(Cq), 512)])
+            _qtick('3 familiarity')
             rk8 = RA is not None and RA['live'] and RA.get('MK') is not None
             def kmap(Z):                                                       # kra165c: raw contextual states of today's trunk -> the OLD trunk's
                 if not rk8: return Z                                           #   raw space (the memory's keys were built there)
@@ -1381,6 +1397,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 with torch.no_grad():
                     for (qi, j), v9 in zip(sel9, st9):
                         if v9 is not None: Kq[j] = F.normalize(Wk(fK(kmap(v9[None].float()))), dim=-1)[0]
+            _qtick('4 key scores + re-read pass')
             if int(getattr(cfg, 'inf_epi_unk_tok', 0)):                       # kra165l NEVER-READ TOKEN: a byte-reader token (4+ bytes) the store has never
                 try:                                                           #   counted in anything read (S_['df'] counts every token of every window
                     from platypus.inference.bytenames import _BY as _BYu, by_ready as _byr, by_alltokens as _bya   #   trained on) is a name the system never
@@ -1397,6 +1414,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                         if md9 == 1: unk |= (fs9 if sp9 else fl9)
                         _EPI['unkflag'] = fl9; _EPI['unkflag_sp'] = fs9
                 except Exception: pass
+            _qtick('5 never-read check')
             sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
             rw9 = float(getattr(cfg, 'inf_epi_recall_rel', 0.0)); rn9 = int(getattr(cfg, 'inf_epi_recall_rel_n', 16)); RS9 = _EPI.setdefault('relstat', [0, 0])
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
@@ -1438,11 +1456,13 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                             if len(sk9) >= rk9: break
                         sk9 = sk9[::-1]
                     RB[qi] = (v9[k9], a9[k9], b9[k9], sk9)
+            _qtick('6 key softmax + re-rank + BM25')
             for qi, (j, s9, su) in best.items():
                 if qi in unk: continue
                 ws_ = wix.get(cand[j][3]); ie = oW9[sW9[ws_]:sW9[ws_ + 1]] if ws_ is not None else torch.zeros(0, dtype=torch.long)
                 jst = int(ie[int(torch.randint(0, len(ie), (1,), generator=gq))]) if len(ie) else -1   # V3: NAME-STRING keys (exact span bytes)
                 v9, a9, b9, sk9 = RB[qi]; out[qi] = (v9, cand[j][1], su, cand[j][3], a9, b9, jst) + ((sk9,) if sk9 else ())
+            _qtick('7 answer rows')
             return out
         US = {}; bo9 = int(getattr(cfg, '_epi_build_only', 0))                     # kra162g lean sleep: build the memory, skip every readout
         with torch.no_grad():
