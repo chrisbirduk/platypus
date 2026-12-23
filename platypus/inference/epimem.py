@@ -489,7 +489,7 @@ def _rt2_items(cfg, model, n, seed):
                 xa, ya, ea, ta = (rl[0] if rl else later[-1])
                 q = s[xs:xa].strip(); a = s[xa:ya]
                 if len(q) < 8 or a in q: continue
-                out.append((q + b' ', a, s, d, ys - xs, ta, bool(rl)))
+                out.append((q + b' ', a, s, d, ys - xs, ta, bool(rl), es, ea))   # kra165k: + the gold entity ids (subject, answer)
     _r.Random(seed).shuffle(out); return out[:n]
 
 
@@ -547,6 +547,124 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             f"TYPE: " + " | ".join(ty) + f" || GOLD-RELATION pairs {sub(rx)} | other pairs {sub(ox)} || never-read subject (invented name): "
             f"memory reads {m([r[0] is not None for r in Rn])} (n {len(nq)}) || e.g. "
             f"{[(it[0][:50].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace'), it[5]) for it in its[:3]]}")
+
+
+_P_LABEL = {'P6': 'head of government', 'P17': 'country', 'P19': 'place of birth', 'P20': 'place of death', 'P22': 'father', 'P25': 'mother',
+            'P26': 'spouse', 'P27': 'country of citizenship', 'P30': 'continent', 'P31': 'instance of', 'P35': 'head of state', 'P36': 'capital',
+            'P37': 'official language', 'P39': 'position held', 'P40': 'child', 'P50': 'author', 'P54': 'member of sports team', 'P57': 'director',
+            'P58': 'screenwriter', 'P69': 'educated at', 'P86': 'composer', 'P102': 'member of political party', 'P108': 'employer', 'P112': 'founded by',
+            'P118': 'league', 'P123': 'publisher', 'P127': 'owned by', 'P131': 'located in the administrative territorial entity', 'P136': 'genre',
+            'P137': 'operator', 'P140': 'religion', 'P150': 'contains administrative territorial entity', 'P155': 'follows', 'P156': 'followed by',
+            'P159': 'headquarters location', 'P161': 'cast member', 'P162': 'producer', 'P166': 'award received', 'P170': 'creator', 'P171': 'parent taxon',
+            'P172': 'ethnic group', 'P175': 'performer', 'P176': 'manufacturer', 'P178': 'developer', 'P179': 'series', 'P190': 'sister city',
+            'P194': 'legislative body', 'P205': 'basin country', 'P206': 'located in or next to body of water', 'P241': 'military branch', 'P264': 'record label',
+            'P272': 'production company', 'P276': 'location', 'P279': 'subclass of', 'P355': 'subsidiary', 'P361': 'part of', 'P364': 'original language of work',
+            'P400': 'platform', 'P403': 'mouth of the watercourse', 'P449': 'original network', 'P463': 'member of', 'P488': 'chairperson',
+            'P495': 'country of origin', 'P527': 'has part', 'P551': 'residence', 'P569': 'date of birth', 'P570': 'date of death', 'P571': 'inception',
+            'P576': 'dissolved, abolished or demolished', 'P577': 'publication date', 'P580': 'start time', 'P582': 'end time', 'P585': 'point in time',
+            'P607': 'conflict', 'P674': 'characters', 'P676': 'lyrics by', 'P706': 'located on terrain feature', 'P710': 'participant', 'P737': 'influenced by',
+            'P740': 'location of formation', 'P749': 'parent organization', 'P800': 'notable work', 'P807': 'separated from', 'P840': 'narrative location',
+            'P937': 'work location', 'P1001': 'applies to jurisdiction', 'P1056': 'product or material produced', 'P1198': 'unemployment rate',
+            'P1336': 'territory claimed by', 'P1344': 'participant of', 'P1365': 'replaces', 'P1366': 'replaced by', 'P1376': 'capital of',
+            'P1412': 'languages spoken, written or signed', 'P1441': 'present in work', 'P3373': 'sibling'}   # DocRED's relations (Wikidata labels; evaluation only)
+
+
+def _rt3_items(cfg, its):
+    """kra165k REAL-TEXT STAGE 3 - PARAPHRASED QUESTIONS (inf_epi_rt3): the stage-2 items whose (subject, answer) pair is a DIRECTED gold relation,
+    asked in a wording the text never used: 'The <Wikidata label of the relation> of <subject> is ' (answer: the same gold mention). Evaluation only."""
+    from platypus.inference.probes import _bench
+    G = _bench(cfg); D = {}; ET = G['ent_type']
+    for r in G['rel']: D.setdefault(frozenset((int(r[0]), int(r[1]))), list(r[3]))   # the benchmark keeps a pair's labels without their direction:
+    TV = ('P569', 'P570', 'P571', 'P576', 'P577', 'P580', 'P582', 'P585')     #   only relations whose direction is clear are asked - a date as the
+    LV = ('P19', 'P20', 'P27', 'P495', 'P159', 'P551', 'P740', 'P937', 'P17')  #   answer of a date relation, a place for a person / organisation /
+    SY = ('P26', 'P3373', 'P190')                                              #   work, or a symmetric relation
+    out = []
+    for it in its:
+        if len(it) < 9: continue
+        ts, ta = str(ET.get(str(it[7]), '')), it[5]; ls = D.get(frozenset((int(it[7]), int(it[8]))), [])
+        ps = [x for x in ls if (x in TV and ta == 'TIME' and ts != 'TIME') or (x in LV and ta == 'LOC' and ts in ('PER', 'ORG', 'MISC')) or (x in SY and ts == ta)]
+        if not ps: continue
+        A = it[0][:it[4]].strip()
+        q = b'The ' + _P_LABEL[ps[0]].encode() + b' of ' + A + b' is '
+        out.append((q, it[1], it[2], it[3], 0, it[5], ps[0]))
+    return out
+
+
+def _span_kind(p, g):
+    """kra165k: how a predicted answer relates to the gold one (SQuAD-normalised tokens): exact / short (inside the gold) / long (holds the
+    gold) / overlap / wrong place / none (abstained)"""
+    if p is None: return 'none'
+    pt, gt = _sq_norm(p).split(), _sq_norm(g).split()
+    if not pt: return 'wrong'
+    if pt == gt: return 'exact'
+    j = lambda a, b: any(b[i:i + len(a)] == a for i in range(len(b) - len(a) + 1))
+    if len(pt) < len(gt) and j(pt, gt): return 'short'
+    if len(pt) > len(gt) and j(gt, pt): return 'long'
+    if set(pt) & set(gt): return 'overlap'
+    return 'wrong'
+
+
+def _span_report(an, gold, its, m):
+    import collections as _co
+    k = [_span_kind(x, g) for x, g in zip(an, gold)]; c = _co.Counter(k); n = max(1, len(k))
+    ex = lambda kk: [(x.decode('utf-8', 'replace')[:30], g.decode('utf-8', 'replace')[:30]) for x, g, k9 in zip(an, gold, k) if k9 == kk][:3]
+    return (" ".join(f"{kk} {c.get(kk, 0) / n:.2f}" for kk in ('exact', 'short', 'long', 'overlap', 'wrong', 'none'))
+            + f" | cut short e.g. {ex('short')} | wrong place e.g. {ex('wrong')}")
+
+
+_BM = {}
+def _bm25_holds(txts, qs, gold, k=5):
+    """kra165k BASELINE (evaluation only): plain BM25 over the memory's stored sentences (lower-cased alphanumeric words - a baseline may use
+    words); share of questions whose top-1 / top-k sentence holds the answer"""
+    import re as _re, math, collections as _co
+    tok = lambda b: _re.findall(rb'[a-z0-9]+', bytes(b).lower())
+    key = (len(txts), id(txts))
+    if _BM.get('key') != key:
+        docs = [tok(t) for t in txts]; df = _co.Counter(); inv = {}
+        for i, d9 in enumerate(docs):
+            for w, c in _co.Counter(d9).items(): df[w] += 1; inv.setdefault(w, []).append((i, c))
+        _BM.clear(); _BM.update(key=key, inv=inv, df=df, N=len(docs), L=[len(d9) for d9 in docs], avg=max(1.0, float(np.mean([len(d9) for d9 in docs])) if docs else 1.0))
+    inv, df, N, L, avg = _BM['inv'], _BM['df'], _BM['N'], _BM['L'], _BM['avg']; h1, hk = [], []
+    for q, g in zip(qs, gold):
+        sc = _co.defaultdict(float)
+        for w in set(tok(q)):
+            if w not in inv or df[w] > 0.1 * N: continue
+            idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
+            for i, c in inv[w]: sc[i] += idf * c * 2.2 / (c + 1.2 * (0.25 + 0.75 * L[i] / avg))
+        top = sorted(sc, key=lambda i: -sc[i])[:k]
+        h1.append(bool(top) and g in bytes(txts[top[0]])); hk.append(any(g in bytes(txts[i]) for i in top))
+    return float(np.mean(h1)) if h1 else float('nan'), float(np.mean(hk)) if hk else float('nan')
+
+
+def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
+    """kra165k STAGE 3 READOUT: paraphrased gold-relation questions through the memory, the BM25 baseline on the stage-1/2/3 questions, and
+    how the stage-2 answers go wrong (start / end)"""
+    m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
+    L0 = int(getattr(cfg, 'seq_len', 256)); out = []
+    if its2:
+        qs = [it[0] for it in its2]; gold = [it[1] for it in its2]
+        with torch.no_grad(): R = query(qs)
+        an = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win)
+        out.append(f"STAGE 2 ANSWERS vs GOLD: {_span_report(an, gold, its2, m)}")
+        P = _EPI.get('ptr')
+        if P is not None:
+            ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its2]; Fz = _ptr_feats(model, ti, cap)
+            with torch.no_grad(): at = [_ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+            out.append(f"pointer on the TRUE source: {_span_report(at, gold, its2, m)}")
+        b1, b5 = _bm25_holds(txts, qs, gold); hd = [_hold_any(r, txts, Si, g) if (r[0] is not None and r[4] >= 0) else False for r, g in zip(R, gold)]
+        out.append(f"RECALL vs BM25 BASELINE (stage 2): the memory's recall holds the answer {m(hd)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f}")
+    if its1:
+        b1, b5 = _bm25_holds(txts, [it[0] for it in its1], [it[1] for it in its1]); out.append(f"BM25 (stage 1 questions): top-1 {b1:.2f}, top-5 {b5:.2f}")
+    p3 = _rt3_items(cfg, its2 or [])
+    if p3:
+        qs = [it[0] for it in p3]; gold = [it[1] for it in p3]
+        with torch.no_grad(): R = query(qs)
+        rd = [r[0] is not None and r[4] >= 0 for r in R]; hd = [_hold_any(r, txts, Si, g) if ok else False for r, g, ok in zip(R, gold, rd)]
+        an = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); ex, em, f1 = _sq_scores(an, gold); b1, b5 = _bm25_holds(txts, qs, gold)
+        out.append(f"PARAPHRASED gold-relation questions (n {len(p3)}, 'The <relation> of <subject> is '): memory reads {m(rd)} | recall holds the answer {m(hd)} "
+                   f"| EM {m(em)}, F1 {m(f1)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f} || e.g. {[(it[0][:60].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace')) for it in p3[:2]]}")
+    else: out.append("PARAPHRASED: no items")
+    return f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] (kra165k) " + " || ".join(out)
 
 
 def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
@@ -1186,6 +1304,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                         if int(getattr(cfg, 'inf_epi_rt2', 0)):
                             try: print(_rt2_readout(model, cfg, query, txts, Si, cap, win, RT2, vis), flush=True)
                             except Exception as e9: print(f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+                            if int(getattr(cfg, 'inf_epi_rt3', 0)):
+                                try: print(_rt3_readout(model, cfg, query, txts, Si, cap, win, RT2, RT9, vis), flush=True)
+                                except Exception as e9: print(f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                     finally: hk8.remove()
                 except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
             rs8 = _EPI.get('relstat') or [0, 0]; rr8 = f"; relation re-rank changed {rs8[0]} of {rs8[1]} recalls this sleep" + (f" (errors: {rs8[2:][:2]})" if len(rs8) > 2 else '') if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0 else ''
@@ -1335,6 +1456,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if int(getattr(cfg, 'inf_epi_rt2', 0)):
                     try: print(_rt2_readout(model, cfg, query, txts, Si, cap, win, RT2, vis), flush=True)
                     except Exception as e9: print(f"  [REAL-TEXT CLOZE, STAGE 2 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+                if int(getattr(cfg, 'inf_epi_rt3', 0)):
+                    try: print(_rt3_readout(model, cfg, query, txts, Si, cap, win, RT2, RT9, vis), flush=True)
+                    except Exception as e9: print(f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                 an9 = _ptr_answer(model, cfg, [q for q, a in te], Rte, txts, Si, cap, win)
                 ok9 = [x == a[:-1].strip() for x, (q, a) in zip(an9, te)]; okr9 = [o for o, x in zip(ok9, an9) if x is not None]
                 ant9 = _ptr_answer(model, cfg, [q for q, a in tr[:200]], Rtr[:200], txts, Si, cap, win)

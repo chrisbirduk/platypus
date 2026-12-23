@@ -644,6 +644,7 @@ class Config:
     inf_epi_fam_null='anagram'     # kra165j: the adaptive familiarity cut's null - 'anagram' (kra165h) or 'splice' (two stored name spans joined: harder, label-free)
     inf_epi_fam_cap=1.0            # kra165j: ceiling on the adaptive familiarity cut (1.0 = none; never below the base cut)
     inf_wf_dream=0                 # kra165j WORD-FREE DREAMS: byte-reader tokens / names in the dream-pair TF-IDF, the JEPA judge's hard negatives and the name-indexed pool (not word runs or capitals)
+    inf_epi_rt3=0                  # kra165k readout: REAL-TEXT STAGE 3 - paraphrased gold-relation questions, a BM25 retrieval baseline, how stage-2 answers go wrong
     inf_epi_recall_rel=0.0         # kra165g RELATION-AWARE RECALL: among the top inf_epi_recall_rel_n candidates by the name key, re-rank by key
                                    #   logit + this x cosine between the question's state after the name and each episode's stored value
     inf_epi_recall_rel_n=16
