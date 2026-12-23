@@ -694,13 +694,18 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
         if _byr9() and int(getattr(cfg, 'inf_epi_unk_tok', 0)):
             df9 = _BY9.get('df') or {}; ln9 = [len(x) - len(it[0][it[4]:]) for x, it in zip(nq, its[:150])]
             sp9 = [any(m9.start() < l9 for m9 in _BN9().finditer(x)) for x, l9 in zip(nq, ln9)]
-            rd9 = [r[0] is not None for r in Rn]; cfg.inf_epi_unk_tok = 0
+            md9 = int(getattr(cfg, 'inf_epi_unk_tok', 0)); cfg.inf_epi_unk_tok = 2
             try:
-                with torch.no_grad(): rd0 = [r[0] is not None for r in query(nq)]   # the same questions without the never-read-token rule
-            finally: cfg.inf_epi_unk_tok = 1
+                with torch.no_grad(): Rn0 = query(nq)                          # the invented questions with the rule measuring only
+                fln = set(_EPI.get('unkflag') or ())
+                with torch.no_grad(): query(qs)                                # and the real held-back questions
+                flq = set(_EPI.get('unkflag') or ())
+            finally: cfg.inf_epi_unk_tok = md9
+            rd0 = [r[0] is not None for r in Rn0]; rdq = [r[0] is not None and r[4] >= 0 for r in R]
             rel9 = (f" || INVENTED SUBJECTS (kra165l): seen as a name span {m(sp9)}; never-read token in the name {m([df9.get(bytes(x[:l9]), 0) == 0 for x, l9 in zip(nq, ln9)])} "
-                    f"| memory reads WITHOUT the never-read-token rule {m(rd0)} (where seen {m([r for r, s9 in zip(rd0, sp9) if s9])}, where NOT seen {m([r for r, s9 in zip(rd0, sp9) if not s9])}) "
-                    f"-> WITH it {m(rd9)}")
+                    f"| memory reads without the never-read-token rule {m(rd0)} (where seen {m([r for r, s9 in zip(rd0, sp9) if s9])}, where NOT seen {m([r for r, s9 in zip(rd0, sp9) if not s9])}) "
+                    f"-> with it {m([r and i not in fln for i, r in enumerate(rd0)])} || NEVER-READ TOKEN on the REAL held-back questions: flagged {len(flq) / max(1, len(qs)):.2f}, "
+                    f"memory reads {m(rdq)} -> with the rule {m([r and i not in flq for i, r in enumerate(rdq)])}" + (" (measure only: answers unchanged)" if md9 == 2 else ""))
     except Exception as e9: rel9 = f" || INVENTED SUBJECTS diagnostic failed ({type(e9).__name__})"
     try:                                                                       # kra165h EVALUATION ONLY: the cloze sentence's subject and answer still
         jt9 = [bytes(t) for t in txts]                                         #   in one stored sentence
@@ -1253,9 +1258,13 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     from platypus.inference.bytenames import _BY as _BYu, by_ready as _byr, by_alltokens as _bya   #   trained on) is a name the system never
                     dfu = _BYu.get('df') or {}; ut = _EPI.setdefault('unktok', [0, 0])   #   read - the memory abstains, as for an unknown name span (the
                     if _byr() and dfu:                                         #   byte reader may not mark an invented name as a span at all)
+                        fl9 = set(); md9 = int(getattr(cfg, 'inf_epi_unk_tok', 0))   # 2 = MEASURE ONLY: flagged questions are recorded, answers unchanged
                         for qi in range(len(qs)):
                             ut[1] += 1
-                            if qi not in unk and any(len(x) >= 4 and dfu.get(x, 0) == 0 for x in _bya(qs[qi])): unk.add(qi); ut[0] += 1
+                            if qi not in unk and any(len(x) >= 4 and dfu.get(x, 0) == 0 for x in _bya(qs[qi])):
+                                fl9.add(qi); ut[0] += 1
+                                if md9 == 1: unk.add(qi)
+                        _EPI['unkflag'] = fl9
                 except Exception: pass
             sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
             rw9 = float(getattr(cfg, 'inf_epi_recall_rel', 0.0)); rn9 = int(getattr(cfg, 'inf_epi_recall_rel_n', 16)); RS9 = _EPI.setdefault('relstat', [0, 0])
