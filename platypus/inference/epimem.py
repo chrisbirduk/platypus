@@ -689,9 +689,22 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     with torch.no_grad(): Rn = query(nq)
     m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
     rel9 = ''
+    try:                                                                       # kra165l EVALUATION ONLY: is the invented subject seen as a name span by the byte
+        from platypus.inference.bytenames import by_ready as _byr9, ByName as _BN9, _BY as _BY9   #   reader, and is it a never-read token?
+        if _byr9() and int(getattr(cfg, 'inf_epi_unk_tok', 0)):
+            df9 = _BY9.get('df') or {}; ln9 = [len(x) - len(it[0][it[4]:]) for x, it in zip(nq, its[:150])]
+            sp9 = [any(m9.start() < l9 for m9 in _BN9().finditer(x)) for x, l9 in zip(nq, ln9)]
+            rd9 = [r[0] is not None for r in Rn]; cfg.inf_epi_unk_tok = 0
+            try:
+                with torch.no_grad(): rd0 = [r[0] is not None for r in query(nq)]   # the same questions without the never-read-token rule
+            finally: cfg.inf_epi_unk_tok = 1
+            rel9 = (f" || INVENTED SUBJECTS (kra165l): seen as a name span {m(sp9)}; never-read token in the name {m([df9.get(bytes(x[:l9]), 0) == 0 for x, l9 in zip(nq, ln9)])} "
+                    f"| memory reads WITHOUT the never-read-token rule {m(rd0)} (where seen {m([r for r, s9 in zip(rd0, sp9) if s9])}, where NOT seen {m([r for r, s9 in zip(rd0, sp9) if not s9])}) "
+                    f"-> WITH it {m(rd9)}")
+    except Exception as e9: rel9 = f" || INVENTED SUBJECTS diagnostic failed ({type(e9).__name__})"
     try:                                                                       # kra165h EVALUATION ONLY: the cloze sentence's subject and answer still
         jt9 = [bytes(t) for t in txts]                                         #   in one stored sentence
-        st9 = [any(it[1] in t and it[0][:it[4]] in t for t in jt9) for it in its]; rel9 = f" || SOURCE STILL STORED (subject and answer in one stored sentence) {m(st9)}"
+        st9 = [any(it[1] in t and it[0][:it[4]] in t for t in jt9) for it in its]; rel9 += f" || SOURCE STILL STORED (subject and answer in one stored sentence) {m(st9)}"
     except Exception: pass
     if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0:                    # kra165g: the same questions with the relation re-rank off
         rw0 = cfg.inf_epi_recall_rel; cfg.inf_epi_recall_rel = 0.0
@@ -1235,6 +1248,15 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 with torch.no_grad():
                     for (qi, j), v9 in zip(sel9, st9):
                         if v9 is not None: Kq[j] = F.normalize(Wk(fK(kmap(v9[None].float()))), dim=-1)[0]
+            if int(getattr(cfg, 'inf_epi_unk_tok', 0)):                       # kra165l NEVER-READ TOKEN: a byte-reader token (4+ bytes) the store has never
+                try:                                                           #   counted in anything read (S_['df'] counts every token of every window
+                    from platypus.inference.bytenames import _BY as _BYu, by_ready as _byr, by_alltokens as _bya   #   trained on) is a name the system never
+                    dfu = _BYu.get('df') or {}; ut = _EPI.setdefault('unktok', [0, 0])   #   read - the memory abstains, as for an unknown name span (the
+                    if _byr() and dfu:                                         #   byte reader may not mark an invented name as a span at all)
+                        for qi in range(len(qs)):
+                            ut[1] += 1
+                            if qi not in unk and any(len(x) >= 4 and dfu.get(x, 0) == 0 for x in _bya(qs[qi])): unk.add(qi); ut[0] += 1
+                except Exception: pass
             sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
             rw9 = float(getattr(cfg, 'inf_epi_recall_rel', 0.0)); rn9 = int(getattr(cfg, 'inf_epi_recall_rel_n', 16)); RS9 = _EPI.setdefault('relstat', [0, 0])
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
