@@ -710,7 +710,7 @@
  "inf_epi_ptr_nstart": 1,
  "inf_mix_bymask": 1,
  "inf_epi_ans_join_rec": 1,
- "inf_epi_ans_join_rare": 1,
+ "inf_epi_ans_join_rare": 0,
  "inf_epi_ans_learned_sep": 1,
  "inf_epi_unk_tok_spans": 0,
  "inf_epi_query_fast": 1,
