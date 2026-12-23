@@ -320,12 +320,28 @@ def _swap_items(items, win, rs, subj=True):
     return out
 
 
+def _ns_mask(c, n, p=None):
+    """kra165n NAME-START POINTER (inf_epi_ptr_nstart): the positions the pointer may choose - where the byte reader's name spans start in
+    the context (and, in training, the answer's own start); None when off or the context has no span"""
+    if not _EPI.get('nstart'): return None
+    xs = [x for x, t in _wspans(c, len(c), 'names', int(_EPI.get('win', 6))) if x < n]
+    if p is not None and 0 <= p < n: xs.append(p)
+    if not xs: return None
+    m = torch.zeros(n, dtype=torch.bool); m[xs] = True; return m
+
+
+def _ptr_sc(P, fq, fk, c):
+    """the pointer's scores over the context's positions (kra165n: name starts only, when on)"""
+    sc = P['Wk'](fk) @ P['Wq'](fq); m = _ns_mask(c, sc.shape[0])
+    return sc.masked_fill(~m.to(sc.device), float('-inf')) if m is not None else sc
+
+
 def _ptr_start_acc(model, items, cap):
     """share of items where the pointer's top position is the answer start"""
     P = _EPI.get('ptr')
     if P is None or not items: return float('nan')
     Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap)
-    with torch.no_grad(): return float(np.mean([int((P['Wk'](fk) @ P['Wq'](fq)).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)]))
+    with torch.no_grad(): return float(np.mean([int(_ptr_sc(P, fq, fk, c).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)]))
 
 
 def _ptr_items(cfg, qa, R, txts, Si):
@@ -379,6 +395,11 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
     if bat9:                                                                   #   same loss up to the order of float sums); negatives keep the loop
         from torch.nn.utils.rnn import pad_sequence
         FQ9 = torch.stack([fq for fq, fk in Fz]).float(); LK9 = torch.tensor([fk.shape[0] for fq, fk in Fz]); PP9 = torch.tensor([it[2] for it in items])
+        NS9 = None
+        if _EPI.get('nstart'):
+            NS9 = []
+            for (fq, fk), it in zip(Fz, items):
+                m9 = _ns_mask(it[0], fk.shape[0], it[2]); NS9.append(m9 if m9 is not None else torch.ones(fk.shape[0], dtype=torch.bool))
         with torch.enable_grad():
             for st in range(steps):
                 bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2)
@@ -387,6 +408,10 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
                 K9 = pad_sequence([Fz[int(i)][1] for i in bi], batch_first=True).float(); L9 = LK9[bi].to(dev)
                 lg = torch.einsum('bld,bd->bl', P['Wk'](K9), P['Wq'](FQ9[bi].to(dev))) / 8.0
                 lg = lg.masked_fill(torch.arange(K9.shape[1], device=dev)[None, :] >= L9[:, None], float('-inf'))
+                if NS9 is not None:                                            # kra165n: name starts (+ the answer's start) only
+                    MS9 = pad_sequence([NS9[int(i)] for i in bi], batch_first=True, padding_value=False).to(dev)
+                    if MS9.shape[1] < lg.shape[1]: MS9 = F.pad(MS9, (0, lg.shape[1] - MS9.shape[1]), value=False)
+                    lg = lg.masked_fill(~MS9[:, :lg.shape[1]], float('-inf'))
                 loss = F.cross_entropy(lg, PP9[bi].to(dev)); opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
     with torch.enable_grad():
         for st in (range(0) if bat9 else range(steps)):
@@ -394,12 +419,13 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
             for i in bi:
                 fq, fk = Fz[i]; p = items[i][2]
                 if p >= fk.shape[0]: continue
-                lg = P['Wk'](fk) @ P['Wq'](fq)
+                lg = P['Wk'](fk) @ P['Wq'](fq); m9 = _ns_mask(items[i][0], lg.shape[0], p)
+                if m9 is not None: lg = lg.masked_fill(~m9.to(lg.device), float('-inf'))
                 if i in NG: lg = torch.cat([lg] + [P['Wk'](fkn) @ P['Wq'](fqn) for fqn, fkn in NG[i]])   # one softmax over every recalled sentence
                 loss = loss + F.cross_entropy((lg / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
             if n9: loss = loss / n9; opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
     with torch.no_grad():
-        acc = np.mean([int(torch.cat([P['Wk'](fk) @ P['Wq'](fq)] + [P['Wk'](b_) @ P['Wq'](a_) for a_, b_ in NG.get(i, [])]).argmax()) == it[2]
+        acc = np.mean([int(torch.cat([_ptr_sc(P, fq, fk, it[0])] + [P['Wk'](b_) @ P['Wq'](a_) for a_, b_ in NG.get(i, [])]).argmax()) == it[2]
                        for i, ((fq, fk), it) in enumerate(zip(Fz, items))])
     return P, warm, lt, acc
 
@@ -458,7 +484,7 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
         Fz = _ptr_feats(model, items, cap)
         with torch.no_grad():
             for (c, q), (fq, fk), i in zip(items, Fz, idx):                    # kra165d: separate reading - the most confident sentence wins
-                sc = P['Wk'](fk) @ P['Wq'](fq); m9 = float(sc.max())
+                sc = _ptr_sc(P, fk=fk, fq=fq, c=c); m9 = float(sc.max())
                 if i not in best or m9 > best[i][0]: best[i] = (m9, c, int(sc.argmax()))
         for i, (m9, c, p9) in best.items(): ans[i] = _ptr_extract(c, p9, win)
     return ans
@@ -569,7 +595,7 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     P = _EPI.get('ptr'); tem = tf1 = float('nan')
     if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
         ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
-        with torch.no_grad(): at = [_ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+        with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
         _, e9, f9 = _sq_scores(at, gold); tem, tf1 = float(np.mean(e9)), float(np.mean(f9))
     import random as _r; rs = _r.Random(8383 + vis); nq = [_fresh_name(rs, {it[1]}) + it[0][it[4]:] for it in its[:150]]
     with torch.no_grad(): Rn = query(nq)
@@ -688,7 +714,7 @@ def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
         P = _EPI.get('ptr')
         if P is not None:
             ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its2]; Fz = _ptr_feats(model, ti, cap)
-            with torch.no_grad(): at = [_ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+            with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
             out.append(f"pointer on the TRUE source: {_span_report(at, gold, its2, m)}")
         b1, b5 = _bm25_holds(txts, qs, gold); hd = [_hold_any(r, txts, Si, g) if (r[0] is not None and r[4] >= 0) else False for r, g in zip(R, gold)]
         out.append(f"RECALL vs BM25 BASELINE (stage 2): the memory's recall holds the answer {m(hd)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f}")
@@ -721,7 +747,7 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     P = _EPI.get('ptr'); tsr = float('nan')
     if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
         ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
-        with torch.no_grad(): tsr = float(np.mean([_ptr_extract(c, int((P['Wk'](fk) @ P['Wq'](fq)).argmax()), win).strip() == it[1] for (c, q), (fq, fk), it in zip(ti, Fz, its)]))
+        with torch.no_grad(): tsr = float(np.mean([_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win).strip() == it[1] for (c, q), (fq, fk), it in zip(ti, Fz, its)]))
     import random as _r; rs = _r.Random(8181 + vis); nq = []                   # never-read control: the subject replaced by an invented name
     for it in its[:150]:
         nq.append(_fresh_name(rs, {it[1]}) + it[0][it[4]:])
@@ -736,15 +762,17 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             md9 = int(getattr(cfg, 'inf_epi_unk_tok', 0)); cfg.inf_epi_unk_tok = 2
             try:
                 with torch.no_grad(): Rn0 = query(nq)                          # the invented questions with the rule measuring only
-                fln = set(_EPI.get('unkflag') or ())
+                fln = set(_EPI.get('unkflag') or ()); fln_s = set(_EPI.get('unkflag_sp') or ())
                 with torch.no_grad(): query(qs)                                # and the real held-back questions
-                flq = set(_EPI.get('unkflag') or ())
+                flq = set(_EPI.get('unkflag') or ()); flq_s = set(_EPI.get('unkflag_sp') or ())
             finally: cfg.inf_epi_unk_tok = md9
             rd0 = [r[0] is not None for r in Rn0]; rdq = [r[0] is not None and r[4] >= 0 for r in R]
             rel9 = (f" || INVENTED SUBJECTS (kra165l): seen as a name span {m(sp9)}; never-read token in the name {m([df9.get(bytes(x[:l9]), 0) == 0 for x, l9 in zip(nq, ln9)])} "
                     f"| memory reads without the never-read-token rule {m(rd0)} (where seen {m([r for r, s9 in zip(rd0, sp9) if s9])}, where NOT seen {m([r for r, s9 in zip(rd0, sp9) if not s9])}) "
                     f"-> with it {m([r and i not in fln for i, r in enumerate(rd0)])} || NEVER-READ TOKEN on the REAL held-back questions: flagged {len(flq) / max(1, len(qs)):.2f}, "
-                    f"memory reads {m(rdq)} -> with the rule {m([r and i not in flq for i, r in enumerate(rdq)])}" + (" (measure only: answers unchanged)" if md9 == 2 else ""))
+                    f"memory reads {m(rdq)} -> with the rule {m([r and i not in flq for i, r in enumerate(rdq)])}" + (" (measure only: answers unchanged)" if md9 == 2 else "")
+                    + f" || NAME-SPAN TOKENS ONLY (kra165n): invented reads {m(rd0)} -> {m([r and i not in fln_s for i, r in enumerate(rd0)])}; real held-back flagged "
+                    f"{len(flq_s) / max(1, len(qs)):.2f}, memory reads {m(rdq)} -> {m([r and i not in flq_s for i, r in enumerate(rdq)])}")
     except Exception as e9: rel9 = f" || INVENTED SUBJECTS diagnostic failed ({type(e9).__name__})"
     try:                                                                       # kra165h EVALUATION ONLY: the cloze sentence's subject and answer still
         jt9 = [bytes(t) for t in txts]                                         #   in one stored sentence
@@ -1149,7 +1177,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0)))
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
@@ -1301,13 +1329,16 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     from platypus.inference.bytenames import _BY as _BYu, by_ready as _byr, by_alltokens as _bya   #   trained on) is a name the system never
                     dfu = _BYu.get('df') or {}; ut = _EPI.setdefault('unktok', [0, 0])   #   read - the memory abstains, as for an unknown name span (the
                     if _byr() and dfu:                                         #   byte reader may not mark an invented name as a span at all)
-                        fl9 = set(); md9 = int(getattr(cfg, 'inf_epi_unk_tok', 0))   # 2 = MEASURE ONLY: flagged questions are recorded, answers unchanged
+                        fl9 = set(); fs9 = set(); md9 = int(getattr(cfg, 'inf_epi_unk_tok', 0))   # 2 = MEASURE ONLY: flagged questions are recorded, answers unchanged
+                        sp9 = int(getattr(cfg, 'inf_epi_unk_tok_spans', 0)); nsp9 = {}
+                        for c9 in cand: nsp9.setdefault(c9[0], []).append(c9[3])
                         for qi in range(len(qs)):
                             ut[1] += 1
-                            if qi not in unk and any(len(x) >= 4 and dfu.get(x, 0) == 0 for x in _bya(qs[qi])):
-                                fl9.add(qi); ut[0] += 1
-                                if md9 == 1: unk.add(qi)
-                        _EPI['unkflag'] = fl9
+                            if qi in unk: continue
+                            if any(len(x) >= 4 and dfu.get(x, 0) == 0 for x in _bya(qs[qi])): fl9.add(qi); ut[0] += 1
+                            if any(len(x) >= 4 and dfu.get(x, 0) == 0 for w9 in nsp9.get(qi, ()) for x in (_bya(w9) or [w9])): fs9.add(qi)   # kra165n: tokens of the question's NAME SPANS only
+                        if md9 == 1: unk |= (fs9 if sp9 else fl9)
+                        _EPI['unkflag'] = fl9; _EPI['unkflag_sp'] = fs9
                 except Exception: pass
             sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
             rw9 = float(getattr(cfg, 'inf_epi_recall_rel', 0.0)); rn9 = int(getattr(cfg, 'inf_epi_recall_rel_n', 16)); RS9 = _EPI.setdefault('relstat', [0, 0])
