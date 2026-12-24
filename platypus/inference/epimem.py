@@ -1663,7 +1663,7 @@ def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis, S_=None):
         e['seen'] += 1; e['mem'] = int(mo); e['run'] = e['run'] + 1 if to else 0
         if not e['grad'] and e['run'] >= G:
             e['grad'] = True; newg += 1
-            if rel_on and not e['rel']: rel_now.append(k)
+        if rel_on and e['grad'] and not e['rel'] and e['run'] >= max(G, int(getattr(cfg, 'inf_epi_selfteach_release_grad', G))): rel_now.append(k)   # kra168d: release needs more sleeps running
         e['row'] = bool(not e['grad'] and ((e['grp'] == 'P' and mo) or e['grp'] == 'R'))
         if e['row']:
             rows.append((k[0], k[1], slot)); nP += e['grp'] == 'P'; nR += e['grp'] == 'R'
@@ -1920,7 +1920,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                         _EPI['unkflag'] = fl9; _EPI['unkflag_sp'] = fs9
                 except Exception: pass
             _qtick('5 never-read check')
-            sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1))
+            sel = [(qi, j) for qi, (j, s9, su) in best.items() if qi not in unk]; RB = {}; rk9 = int(getattr(cfg, 'inf_epi_recall_k', 1)); RR9 = {}   # kra168d: per question, the episodes in the HYBRID (re-ranked + BM25) order
             rw9 = float(getattr(cfg, 'inf_epi_recall_rel', 0.0)); rn9 = int(getattr(cfg, 'inf_epi_recall_rel_n', 16)); RS9 = _EPI.setdefault('relstat', [0, 0])
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
                 js9 = [j for qi, j in sel[c0:c0 + 256]]
@@ -1949,6 +1949,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                             kl9 = (KKq[tn9] * Kq[[js9[k] for k in hv9]].to(qd9)[:, None, :]).sum(-1) / tau
                             sc9 = kl9 + rw9 * rel9 / tau + (lxw9 * lx9 / tau if lx9 is not None else 0.0)
                             pick9 = tn9.gather(1, sc9.argmax(1, keepdim=True)).squeeze(1).cpu().tolist()
+                            if rk9 > 1:                                        # kra168d FIX: the top-k sentences follow the hybrid order (kra168c took
+                                or9 = tn9.gather(1, sc9.argsort(1, descending=True)).cpu().tolist()   #   them from the raw key ranking, bypassing the
+                                for k, o9 in zip(hv9, or9): RR9[sel[c0 + k][0]] = o9   #   re-rank and BM25: recall 0.79 -> 0.56 after the first wake)
                             for k, e9 in zip(hv9, pick9): RS9[0] += int(e9 != a9[k]); RS9[1] += 1; a9[k] = e9
                     except Exception as e8: RS9.append(f"{type(e8).__name__}: {e8}"[:120])
                 tk9 = w9.topk(min(4 * rk9, w9.shape[1]), dim=1).indices.cpu().tolist() if rk9 > 1 else None; del w9, we
@@ -1956,7 +1959,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     sk9 = None
                     if tk9 is not None:                                        # kra165c TOP-K RECALL: the k best distinct sentences, best last
                         sk9 = []
-                        for e9 in tk9[k9]:
+                        for e9 in RR9.get(qi, []) + tk9[k9]:                       # kra168d: hybrid order first, then the key ranking
                             if Si[e9] not in sk9: sk9.append(Si[e9])
                             if len(sk9) >= rk9: break
                         sk9 = sk9[::-1]
