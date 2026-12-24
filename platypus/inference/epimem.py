@@ -694,7 +694,7 @@ def _ptr_sc(P, fq, fk, c, q=None):
 def _ptemp(P):
     """kra170 LEARNED TEMPERATURE (inf_epi_ptr_temp): the z-scored trunk term's scale (z over n candidates is at most sqrt(n - 1), so without it the
     trunk pointer can never be decisive); 0 for the readout BILINEAR OFF (alignment features only)"""
-    if _EPI.get('bil_off'): return 0.0
+    if _EPI.get('bil_off') or _EPI.get('bil0'): return 0.0                     # kra171c: bil0 = ALIGNMENT-ONLY POINTER (inf_epi_ptr_bil 0), training and answers
     return torch.exp(P['lt']) if P.get('lt') is not None else 1.0
 
 
@@ -1943,6 +1943,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
     _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))); _EPI['mix'] = bool(int(getattr(cfg, 'inf_epi_ptr_mix', 0)))   # kra170 MIXTURE JOINT SCORING
+    _EPI['bil0'] = not bool(int(getattr(cfg, 'inf_epi_ptr_bil', 1)))           # kra171c ALIGNMENT-ONLY POINTER (GPU kra170: bilinear off 0.63 / 0.54 vs 0.59 / 0.50)
     try:
         from platypus.inference.closed_form import _ws_batch, _ws_run
         n9 = int(getattr(cfg, 'inf_epi_n', 30000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))

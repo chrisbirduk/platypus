@@ -699,6 +699,7 @@ class Config:
     inf_epi_softgate_s=0.5          # kra171: the soft gate's sigmoid scale (nats per byte)
     inf_epi_ptr_mix=0               # kra170 MIXTURE JOINT SCORING: P(answer) = sum over recalled sentences of P(sentence | question, the hybrid recall score / T) x P(answer | sentence)
     inf_epi_ptr_mix_t=1.0           # kra170: the mixture temperature before the recall fit sets it
+    inf_epi_ptr_bil=1               # kra171c: 0 = ALIGNMENT-ONLY POINTER - the trunk's bilinear term dropped from the pointer score (training and answers)
     inf_epi_ptr_temp=0              # kra170 LEARNED TEMPERATURE of the pointer's z-scored trunk term (z over n candidates is at most sqrt(n - 1))
     inf_epi_ptr_end=0               # kra170 END POINTER: a learned end given the start (trunk states + boundary features, the rule end as a prior), trained on taught facts' gold ends
     inf_epi_pointer_shift=0.0       # kra170 SHIFTED WORDINGS: share of self-made pointer questions with the first unit dropped / another sentence before / the last unit dropped
