@@ -672,6 +672,9 @@ class Config:
                                    #   swapped self-made items (invented answers put into stored sentences; no gold, no word list); replaces the join rules
     inf_epi_lattice_k=8
     inf_epi_lattice_n=3000
+    inf_epi_lattice_nostart=0      # kra165w: 1 = the learned START shortlist off (the pointer keeps the byte reader's name starts, as kra165o; GPU kra165v
+                                   #   visit 1: stage-2 F1 0.28 vs kra165o 0.34, wrong place 0.57 vs 0.52, TIME F1 0.18 vs 0.37); the end chooser stays; the stage-2
+                                   #   readout adds a LATTICE ATTRIBUTION (start shortlist / name starts x end chooser / rule ends, same questions); 0 = kra165t
     inf_epi_lattice_inv=0          # kra165u WORD-FREE INVENTED ANSWERS for the lattice's swapped items: 0 = invented syllables (kra165t); 1 = new units
                                    #   sampled from a byte 3-gram model of the byte reader's own name-span units of each learned byte class, the classes
                                    #   and answer lengths (1-3 units) drawn as the TAUGHT facts' answers start and run (no syllable list, no digit or

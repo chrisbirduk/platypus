@@ -277,7 +277,7 @@ def _lex_top(LX, q, m):
 
 def _ptr_extract(c, p, win):
     """the answer at position p: the byte reader's name span starting there, else the bytes up to the next '.', ',' or ';' (no name list)"""
-    if _EPI.get('lat') is not None:                                            # kra165t: the learned end chooser
+    if _EPI.get('lat') is not None and not _EPI.get('lat_noend'):              # kra165t: the learned end chooser (kra165w: lat_noend = rule ends)
         try:
             u9 = _lat_end(c, p)
             if u9: return u9
@@ -586,7 +586,7 @@ def _ns_mask(c, n, p=None):
     """kra165n NAME-START POINTER (inf_epi_ptr_nstart): the positions the pointer may choose - where the byte reader's name spans start in
     the context (and, in training, the answer's own start); None when off or the context has no span"""
     if not _EPI.get('nstart'): return None
-    if _EPI.get('lat') is not None:                                            # kra165t: the learned start shortlist (training: + the answer's start)
+    if _EPI.get('lat') is not None and not _EPI.get('lat_nostart'):            # kra165t: the learned start shortlist (training: + the answer's start)
         try:
             xs = _lat_starts(c, n)
             if p is not None and 0 <= p < n: xs.append(p)
@@ -866,6 +866,20 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
         ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
         with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
         _, e9, f9 = _sq_scores(at, gold); tem, tf1 = float(np.mean(e9)), float(np.mean(f9))
+    latro = ''
+    if _EPI.get('lat') is not None:                                            # kra165w LATTICE ATTRIBUTION (readout; answers unchanged): the same
+        sv9 = (_EPI.get('lat_nostart'), _EPI.get('lat_noend')); cmb = []        #   questions with the learned start shortlist and end chooser each on / off
+        try:                                                                   #   (off = kra165o: byte-reader name starts, rule ends)
+            for ns9, ne9 in ((False, False), (True, False), (False, True), (True, True)):
+                _EPI['lat_nostart'], _EPI['lat_noend'] = ns9, ne9; tx9 = ''
+                if P is not None:
+                    with torch.no_grad(): at9 = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+                    _, e8, f8 = _sq_scores(at9, gold); tx9 = f", TRUE source EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}"
+                an9 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e7, f7 = _sq_scores(an9, gold)
+                cmb.append(f"starts {'NAME' if ns9 else 'SHORTLIST'} + ends {'RULE' if ne9 else 'CHOOSER'}: memory EM {np.mean(e7):.2f} F1 {np.mean(f7):.2f}{tx9}")
+        except Exception as e9x: cmb.append(f'failed: {e9x!r}')
+        finally: _EPI['lat_nostart'], _EPI['lat_noend'] = sv9
+        latro = ' || LATTICE ATTRIBUTION (kra165w readout, same questions): ' + ' | '.join(cmb)
     import random as _r; rs = _r.Random(8383 + vis); nq = [_fresh_name(rs, {it[1]}) + it[0][it[4]:] for it in its[:150]]
     with torch.no_grad(): Rn = query(nq)
     m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
@@ -880,7 +894,7 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             f"(where it reads) {m([h for h, r9 in zip(hold, rd) if r9])} | exact {m(ex)} | NORMALISED EM {m(em)} | F1 {m(f1)} | pointer on the TRUE source: EM {tem:.2f}, F1 {tf1:.2f} || BY ANSWER "
             f"TYPE: " + " | ".join(ty) + f" || GOLD-RELATION pairs {sub(rx)} | other pairs {sub(ox)} || never-read subject (invented name): "
             f"memory reads {m([r[0] is not None for r in Rn])} (n {len(nq)}) || e.g. "
-            f"{[(it[0][:50].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace'), it[5]) for it in its[:3]]}")
+            f"{[(it[0][:50].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace'), it[5]) for it in its[:3]]}" + latro)
 
 
 _P_LABEL = {'P6': 'head of government', 'P17': 'country', 'P19': 'place of birth', 'P20': 'place of death', 'P22': 'father', 'P25': 'mother',
@@ -1448,7 +1462,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['win'] = win
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
