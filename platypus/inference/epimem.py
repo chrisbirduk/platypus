@@ -635,18 +635,23 @@ def _align_feats(c, q, n):
                     if nx9 is not None and nx9 < n: F9[3, nx9] = 1.0
                     i9 = c.find(A9, i9 + 1)
         except Exception: pass
-    k = min(3, len(qs)); tail = qs[-k:]; i = c.find(tail)
+    k = min(3, len(qs)); tail = qs[-k:]; i = c.find(tail); mm9 = 0
     while i >= 0:
         e = i + k; m = 0                                                       # the question's last bytes end at e; the answer may start at e (+ spaces)
         while m < 64 and m < len(qs) and e - 1 - m >= 0 and c[e - 1 - m] == qs[len(qs) - 1 - m]: m += 1
+        mm9 = max(mm9, m)
         p = e
         while p < len(c) and c[p:p + 1] == b' ': p += 1
         if p < n: F9[0, p] = max(float(F9[0, p]), math.log1p(m))
         i = c.find(tail, i + 1)
     for p in range(min(n, len(c))):
         if c[p:p + 5] and len(c[p:p + 5]) == 5 and c[p:p + 5] in qs: F9[1, p] = 1.0
-    if _EPI.get('al_subj') and _EPI.get('subj_gate') and not _EPI.get('subj_gate_off') and float(F9[0].max()) >= math.log1p(4):
-        F9[2:] = 0.0                                                           # kra172 GATED SUBJECT ANCHORING: off where the question's own words already match
+    if _EPI.get('al_subj') and _EPI.get('subj_gate') and not _EPI.get('subj_gate_off') and mm9 >= 8:
+        try:                                                                   # the match must cover 8+ question bytes OUTSIDE its name spans (relation
+            nm9 = set()                                                        #   words): 'The sibling of Ursula Jones is ' matches only the name + ' is'
+            for x9, t9 in _wspans(qs, len(qs), 'names', int(_EPI.get('win', 6))): nm9.update(range(x9, t9 + 1))
+            if sum(1 for p9 in range(len(qs) - mm9, len(qs)) if p9 not in nm9 and qs[p9:p9 + 1] != b' ') >= 8: F9[2:] = 0.0
+        except Exception: pass                                                           # kra172 GATED SUBJECT ANCHORING: off where the question's own words already match
     return F9
 
 
