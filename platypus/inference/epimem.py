@@ -484,10 +484,13 @@ def _lat_fit(cfg, txts, LX, win, seed, excl=()):
 
 def _lat_starts(c, n):
     """kra165t: the top-k token starts by the learned start score (positions < n)"""
-    L = _EPI['lat']; st, toks = _lat_toks(c); S9 = [(f, x) for f, x in _lat_start_feats(c, st, toks, L['win']) if x < n]
+    L = _EPI['lat']; mc = L.setdefault('mc', {}); key = (bytes(c), int(n))
+    if key in mc: return list(mc[key])
+    st, toks = _lat_toks(c); S9 = [(f, x) for f, x in _lat_start_feats(c, st, toks, L['win']) if x < n]
     if not S9: return []
-    sc = _lat_score(L['s'], [f for f, x in S9]); o = sorted(range(len(S9)), key=lambda i: -sc[i])
-    return [S9[i][1] for i in o[:L['k']]]
+    sc = _lat_score(L['s'], [f for f, x in S9]); o = sorted(range(len(S9)), key=lambda i: -sc[i]); r = [S9[i][1] for i in o[:L['k']]]
+    if len(mc) < 200000: mc[key] = r
+    return list(r)
 
 
 def _lat_end(c, p):
