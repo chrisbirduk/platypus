@@ -712,7 +712,7 @@
  "inf_bytes_sep_class": 0.3,
  "inf_epi_qtime": 1,
  "inf_epi_realign_pre_hold": 1,
- "inf_epi_lattice": 1,
+ "inf_epi_lattice": 0,
  "inf_epi_lattice_k": 8,
  "inf_epi_lattice_inv": 1,
  "inf_bytes_sep_class_v1": 1,
