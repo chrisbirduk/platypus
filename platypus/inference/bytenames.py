@@ -159,7 +159,7 @@ def by_refresh(cfg, vis, force=False):
         SEP = SEP - set(_BY['sep_rej'])
     _BY['sep_cls'] = {}
     ct_ = float(getattr(cfg, 'inf_bytes_sep_class', 0.0))
-    if ct_ > 0 and len(SEP) > 1 and SEP0:                                             # 23 Dec kra165r SEPARATOR CLASS TEST (GPU kra165o visit 4: after ArXiv
+    if ct_ > 0 and len(SEP) > 1 and (SEP0 or int(getattr(cfg, 'inf_bytes_sep_class_v1', 0))):   # kra165v: also at the first refresh                                             # 23 Dec kra165r SEPARATOR CLASS TEST (GPU kra165o visit 4: after ArXiv
         top_ = max(SEP, key=lambda c: occ[c]); nw_ = sorted(SEP - SEP0 - {top_})   #   and PubMed the digits 0 1 2 were learned as separators, every
         if nw_:                                                                #   year shredded, date answers EM 0.32 -> 0.00): BYTE CLASSES learned
             import numpy as _np                                                #   from two context views (the byte before, the byte

@@ -659,6 +659,9 @@ class Config:
     inf_bytes_sep_class=0.0        # kra165r SEPARATOR CLASS TEST: a NEW learned separator mostly (share >= this) inside runs of 3+ bytes of its own learned
                                    #   byte class (classes from the byte before and the byte after; median of 8 class models) is refused - digits in numbers; from the second
                                    #   lexicon refresh (the first sleep unchanged); 0 = off
+    inf_bytes_sep_class_v1=0       # kra165v VISIT-1 CLASS TEST: 1 = the separator class test also runs at the FIRST lexicon refresh (no separators learned
+                                   #   before: every separator but the commonest counts as new); offline, with none learned before, the description-length
+                                   #   separators took digits '0' '1' '2' (five-domain mix) and '0' '1' 'A' 'R' '_' '}' (ArXiv + PubMed) unrefused; 0 = second refresh on (kra165r)
     inf_epi_realign_pre_hold=0     # kra165r PRECOMPUTE SPEED: the step-2 precompute (every pool question recalled once, the trunk unchanged) keeps one
                                    #   re-alignment fit instead of refitting every inf_epi_realign_every questions (about 8 refits a precompute)
     inf_epi_lattice=0              # kra165t LEARNED START SHORTLIST + END CHOOSER: the pointer chooses among the top inf_epi_lattice_k token starts of a learned
