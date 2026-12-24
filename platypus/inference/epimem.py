@@ -949,11 +949,15 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
         sv8 = (_EPI.get('al_off'), _EPI.get('joint_off')); parts = []
         try:
             if P.get('al') is not None: parts.append(f"weights: match {float(P['al'][0]):.2f}, repeats the question {float(P['al'][1]):.2f}")
+            with torch.no_grad(): pp7 = [int(_ptr_sc(P, fq, fk, c, q).argmax()) for (c, q), (fq, fk) in zip(ti, Fz)]
+            parts.append(f"AS RUN: TRUE source start right {np.mean([bytes(c[p7:p7 + len(g7)]) == bytes(g7) for (c, q), p7, g7 in zip(ti, pp7, gold)]):.2f}")
             for ao9, jo9, nm9 in ((True, False, 'alignment OFF'), (False, True, 'joint OFF (best sentence)'), (True, True, 'both OFF (kra166)')):
                 _EPI['al_off'], _EPI['joint_off'] = ao9, jo9
                 an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold)
-                with torch.no_grad(): at8 = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c, q).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
-                _, e7, f7 = _sq_scores(at8, gold); parts.append(f"{nm9}: memory EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}, TRUE source F1 {np.mean(f7):.2f}")
+                with torch.no_grad(): pp8 = [int(_ptr_sc(P, fq, fk, c, q).argmax()) for (c, q), (fq, fk) in zip(ti, Fz)]
+                at8 = [_ptr_extract(c, p8, win) for (c, q), p8 in zip(ti, pp8)]
+                sr8 = [bytes(c[p8:p8 + len(g8)]) == bytes(g8) for (c, q), p8, g8 in zip(ti, pp8, gold)]   # the chosen START is the gold answer's
+                _, e7, f7 = _sq_scores(at8, gold); parts.append(f"{nm9}: memory EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}, TRUE source F1 {np.mean(f7):.2f}, start right {np.mean(sr8):.2f}")
         except Exception as e9x: parts.append(f'failed: {e9x!r}')
         finally: _EPI['al_off'], _EPI['joint_off'] = sv8
         if cf9 and any(x is not None for x in cf9):
