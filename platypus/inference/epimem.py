@@ -949,7 +949,8 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
         finally: _EPI['al_off'], _EPI['joint_off'] = sv8
         if cf9 and any(x is not None for x in cf9):
             ix9 = [i for i, x in enumerate(cf9) if x is not None]; hi9 = [i for i in ix9 if cf9[i] >= 0.5]; lo9 = [i for i in ix9 if cf9[i] < 0.5]
-            parts.append(f"CONFIDENCE (joint): >= 0.5 n {len(hi9)} EM {m([em[i] for i in hi9])} F1 {m([f1[i] for i in hi9])} | < 0.5 n {len(lo9)} EM {m([em[i] for i in lo9])} F1 {m([f1[i] for i in lo9])}")
+            m8 = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
+            parts.append(f"CONFIDENCE (joint): >= 0.5 n {len(hi9)} EM {m8([em[i] for i in hi9])} F1 {m8([f1[i] for i in hi9])} | < 0.5 n {len(lo9)} EM {m8([em[i] for i in lo9])} F1 {m8([f1[i] for i in lo9])}")
         alro = ' || POINTER ATTRIBUTION (kra168 readout, same questions): ' + ' | '.join(parts)
     latro = ''
     if _EPI.get('lat') is not None:                                            # kra165w LATTICE ATTRIBUTION (readout; answers unchanged): the same
