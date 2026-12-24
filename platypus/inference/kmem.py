@@ -1308,6 +1308,67 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                       f"first hop B {m(oJ['b'])} | COMPOSITE C {m(oJ['c'])} | PURE FAMILIES {m(oJ['pure'])} | NULL (operators fitted on shuffled facts) {m(oJ['null'])} || "
                       f"margin gate >= {thr9}: answers {cov:.2f}, right when answering {pg:.2f} | NEVER-READ families: margin >= gate {np.mean([x >= thr9 for x in mu]) if mu else float('nan'):.2f} (n {len(mu)}), "
                       f"AUC right-vs-never-read {auc:.2f} | predictor {'MLP ' + str(HJ) if HJ else 'linear'}{', B snapped' if SNAP else ''}, gate {thr9:.3f}", flush=True)
+                if int(getattr(cfg, 'inf_kmc_rulej_resid', 0)):                 # 24 Dec kra166b RESIDUAL ROUTE J (readout only; agreed 22 Dec after Res-JEPA, arXiv 2612.30832):
+                    try:                                                       #   each relation written as A + f_r(A) (predict the CHANGE, keep the code) beside the
+                        class _Res(torch.nn.Module):                           #   direct A -> f_r(A); an INVERSE head recovers the relation from the change; both on the
+                            def __init__(s9, net): super().__init__(); s9.net = net   #   same facts, composites, pure families, shuffled null, never-read gate; and how each
+                            def forward(s9, v): return v + s9.net(v)           #   holds as the name codes DRIFT (last sleep's operators on this sleep's codes)
+                        def fit_res(pairs, shuffle=False, seed=11):
+                            g9 = torch.Generator().manual_seed(seed); Zd8 = Z.detach()
+                            if not HJ:
+                                X = Zd8[[NI[a] for a, b in pairs]]; Y = Zd8[[NI[b] for a, b in pairs]]
+                                if shuffle: Y = Y[torch.randperm(len(Y), generator=torch.Generator().manual_seed(5)).to(Y.device)]
+                                return Id + torch.linalg.solve(X.t() @ X + lam * Id, X.t() @ (Y - X))   # ridge on the change: shrinks to the identity, not to zero
+                            with torch.random.fork_rng(devices=[]):
+                                torch.manual_seed(seed); net = torch.nn.Sequential(torch.nn.Linear(D9, HJ), torch.nn.GELU(), torch.nn.Linear(HJ, HJ), torch.nn.GELU(), torch.nn.Linear(HJ, D9)).to(Z.device)
+                                torch.nn.init.zeros_(net[-1].weight); torch.nn.init.zeros_(net[-1].bias)   # starts as the identity: no change predicted
+                            mod = _Res(net); A_ = torch.tensor([NI[a] for a, b in pairs], device=Z.device); yb = torch.tensor([DP[b] for a, b in pairs], device=Z.device)
+                            if shuffle: yb = yb[torch.randperm(len(yb), generator=g9).to(yb.device)]
+                            o9 = torch.optim.Adam(mod.parameters(), lr=1e-3)
+                            with torch.enable_grad():
+                                for _ in range(int(getattr(cfg, 'inf_kmc_rulej_mlp_steps', 1500))):
+                                    k9 = torch.randint(0, len(A_), (min(256, len(A_)),), generator=g9).to(Z.device)
+                                    if OBJ == 'cos': l9 = (1 - (F.normalize(mod(Zd8[A_[k9]]), dim=-1) * Zd8[DI][yb[k9]]).sum(-1)).mean()
+                                    else: l9 = F.cross_entropy(F.normalize(mod(Zd8[A_[k9]]), dim=-1) @ Zd8[DI].t() / 0.05, yb[k9])
+                                    o9.zero_grad(); l9.backward(); o9.step()
+                            mod.eval(); return mod
+                        OPr = {r: fit_res(p) for r, p in rel9.items() if len(p) >= 5}; ONr = {r: fit_res(p, True) for r, p in rel9.items() if len(p) >= 5}
+                        oR = {'b': [], 'c': [], 'pure': [], 'null': [], 'mr': [], 'mw': []}
+                        for (d, l, r3, C) in tg:
+                            x = comp(l, r3, OPr)
+                            if x is None: continue
+                            oR['b'].append(x[0] == par.get(l)); oR['c'].append(x[1] == C); (oR['mr'] if x[1] == C else oR['mw']).append(x[2])
+                            if l in pure: oR['pure'].append(x[1] == C)
+                            y = comp(l, r3, ONr); oR['null'].append(y is not None and y[1] == C)
+                        muR = [(comp(l, r3, OPr) or (0, 0, 0.0))[2] for (d, l, r3, C) in tuJ]
+                        aucR = np.mean([[float(a_ > b_) + 0.5 * (a_ == b_) for b_ in muR] for a_ in oR['mr']]) if oR['mr'] and muR else float('nan')
+                        RL = sorted(OPr); inv = ''                              # INVERSE head: the relation from the change (code of B - code of A), held-out fifth
+                        if len(RL) >= 2:
+                            pr8 = [(a, b, RL.index(r)) for r in RL for a, b in rel9[r] if a in NI and b in NI]
+                            g8 = torch.Generator().manual_seed(17); pm8 = torch.randperm(len(pr8), generator=g8).tolist(); nte = max(1, len(pr8) // 5)
+                            te8 = [pr8[i] for i in pm8[:nte]]; tr8 = [pr8[i] for i in pm8[nte:]]
+                            dX = lambda L: torch.stack([Z[NI[b]] - Z[NI[a]] for a, b, y in L]).detach(); dY = lambda L: torch.tensor([y for a, b, y in L], device=Z.device)
+                            hd8 = torch.nn.Linear(D9, len(RL)).to(Z.device); oh8 = torch.optim.Adam(hd8.parameters(), lr=1e-2)
+                            with torch.enable_grad():
+                                for _ in range(300): l8 = F.cross_entropy(hd8(dX(tr8)), dY(tr8)); oh8.zero_grad(); l8.backward(); oh8.step()
+                            with torch.no_grad():
+                                ac8 = float((hd8(dX(te8)).argmax(-1) == dY(te8)).float().mean())
+                                ap8 = float(np.mean([int(int(hd8((F.normalize(OPr[RL[y]](Z[NI[a]]), dim=-1) if HJ else F.normalize(Z[NI[a]] @ OPr[RL[y]], dim=-1)) - Z[NI[a]]).argmax()) == y) for a, b, y in te8]))
+                            inv = f" | INVERSE head (the relation from the change, held-out fifth n {len(te8)}): observed change {ac8:.2f}, PREDICTED change {ap8:.2f} (chance {1 / len(RL):.2f})"
+                        dr = ''                                                # DRIFT: last sleep's operators on this sleep's codes
+                        PV = model.__dict__.get('_rj_prev')
+                        if PV:
+                            oD = {'d': [], 'r': []}
+                            for (d, l, r3, C) in tg:
+                                xd = comp(l, r3, PV['OP']); xr = comp(l, r3, PV['OPr'])
+                                if xd is not None: oD['d'].append(xd[0] == par.get(l))
+                                if xr is not None: oD['r'].append(xr[0] == par.get(l))
+                            dr = f" || DRIFT (last sleep's operators on this sleep's codes): first hop B direct {m(oD['d'])}, residual {m(oD['r'])}"
+                        model.__dict__['_rj_prev'] = {'OP': OP, 'OPr': OPr}
+                        print(f"  [ROUTE J, RESIDUAL | visit {vis + 1}] (kra166b readout) A + f_r(A) vs direct A -> f_r(A), same facts: first hop B {m(oR['b'])} (direct {m(oJ['b'])}) | "
+                              f"COMPOSITE C {m(oR['c'])} (direct {m(oJ['c'])}) | PURE FAMILIES {m(oR['pure'])} (direct {m(oJ['pure'])}) | NULL {m(oR['null'])} (direct {m(oJ['null'])}) | "
+                              f"AUC right-vs-never-read {aucR:.2f} (direct {auc:.2f}){inv}{dr}", flush=True)
+                    except Exception as e8: print(f"  [ROUTE J, RESIDUAL | visit {vis + 1}] failed: {type(e8).__name__}: {str(e8)[:200]}", flush=True)
                 E2F = None; E2T = None
                 if int(getattr(cfg, 'inf_kmc_rulej_e2', 0)):                  # 6 Dec kra82 READOUT: LATENT SEARCH BY ENERGY (offline litests/energy_select.py: never-read
                     try:                                                       #   grandchildren 0.76-0.77, after a change 0.89-1.00, against 0.11-0.15 for a direct predictor):

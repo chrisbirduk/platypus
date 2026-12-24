@@ -681,6 +681,7 @@ class Config:
     inf_epi_selfteach_rows=8       #     practice rows per question-row step
     inf_epi_selfteach_w=0.5        #     their weight
     inf_epi_selfteach_grad=2       #     sleeps running the trunk alone must be right to graduate
+    inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
     inf_epi_selfteach_release=0    #     kra166b: 1 = a graduated fact's sentence leaves the episodic memory (store item flagged 'epirel'; the store itself unchanged)
     inf_epi_lattice_nostart=0      # kra165w: 1 = the learned START shortlist off (the pointer keeps the byte reader's name starts, as kra165o; GPU kra165v
                                    #   visit 1: stage-2 F1 0.28 vs kra165o 0.34, wrong place 0.57 vs 0.52, TIME F1 0.18 vs 0.37); the end chooser stays; the stage-2
