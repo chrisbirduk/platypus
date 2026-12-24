@@ -1476,7 +1476,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             R2m7[r3] = R2; CH7 += [(r3, r1, r2, a, b, R2[b]) for a, b in rel9[r1] if b in R2]
                         if not CH7: raise ValueError('no recorded chains')
                         grp7 = lambda a: 'ECT'[_z7.crc32(enc7(a)) % 3]
-                        arm7 = lambda r3: 'E' if (md7 == 'all_e' or (md7 == 'split' and _z7.crc32(enc7(r3)) % 2 == 0)) else 'C'
+                        RL7 = sorted(R2m7); arm7 = lambda r3: 'E' if (md7 == 'all_e' or (md7 == 'split' and RL7.index(r3) % 2 == 0)) else 'C'   # alternate over the rules (a hash put both rules in one arm)
                         rows7 = []
                         for (r3, r1, r2, a, b, c) in CH7:
                             if grp7(a) == 'T': continue
