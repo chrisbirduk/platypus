@@ -4502,6 +4502,19 @@ def distill_wake_loss(model, cfg):
             except Exception as e9:
                 _fail('inference.distill:selfteach')
                 if not D.get('err9'): D['err9'] = 1; print(f"  [SELF-TEACHING] a practice step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
+        ex9 = model.__dict__.get('_excite'); ke9 = int(getattr(cfg, 'inf_exc_rows', 8)) if int(getattr(cfg, 'inf_exc_train', 0)) else 0
+        if ex9 and ke9 > 0:                                                    # kra172 SLEEP EXCITATION rows (counterfactual consequences / the control's premises)
+            try:
+                it9 = [ex9[int(i)] for i in rs.choice(len(ex9), min(ke9, len(ex9)), replace=False)]; t9 = 0.0; c9 = 0
+                for s9 in sorted({x[2] for x in it9}):
+                    sub9 = [x for x in it9 if x[2] == s9]; X9, _ = _ws_batch(model, [q + a for q, a, s_ in sub9]); lg9 = _ws_run(model, X9, int(s9), grad_=True)
+                    for r9, (q, a, s_) in enumerate(sub9):
+                        p0 = len(q) - 1; n_ = min(len(a), lg9.shape[1] - p0)
+                        if n_ > 0: t9 = t9 + F.cross_entropy(lg9[r9, p0:p0 + n_].float(), X9[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); c9 += n_
+                if c9: l9 = t9 / c9; loss = loss + float(getattr(cfg, 'inf_exc_w', 0.5)) * l9; D.setdefault('exl', []).append(float(l9.detach()))
+            except Exception as e9:
+                _fail('inference.distill:excite')
+                if not D.get('err10'): D['err10'] = 1; print(f"  [SLEEP EXCITATION] a row step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
         for pk_, lk_ in (('lf', 'al_lf'), ('para', 'al_pa')):                 # LABEL-FREE ALIGNMENT (never-asked facts) and PARAPHRASE ALIGNMENT (taught facts asked
             lfp_ = (D.get(pk_) or {}).get(sl) if aw > 0 else None             #   with a merged paraphrase of their relation): questions with no answer bytes and
             if not lfp_: continue                                              #   no cross-entropy -> the stored declaration's state

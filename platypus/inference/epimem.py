@@ -868,6 +868,39 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
     return P, warm, lt, acc
 
 
+def _trunk_ends_ro(model, P, ti, Fz, gold, typ, win):
+    """kra172 TRUNK ENDS (inf_epi_trunk_ends, readout; answers unchanged): on the TRUE source, at the pointer's start, the candidate ends are the
+    rule end and the two nearest boundaries either side; each is scored by the TRUNK reading 'sentence question answer.' - FULL = log P(answer
+    bytes) + log P('.' after them), END MARK = log P('.') alone - no new weights (the trunk's own sense of where a name or date ends)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    rows = []; rule = []
+    for k, ((c, q), (fq, fk)) in enumerate(zip(ti, Fz)):
+        with torch.no_grad(): s0 = int(_ptr_sc(P, fq, fk, c, q).argmax())
+        E, Fe = _end_cands(c, s0, win); c = bytes(c); q = bytes(q)
+        if not E: rule.append(None); continue
+        ri = [i for i in range(len(E)) if float(Fe[i, 5]) == 1.0]; r0 = ri[0] if ri else 0; rule.append(c[s0:E[r0]].strip() or None)
+        for i in range(max(0, r0 - 2), min(len(E), r0 + 3)):
+            a = c[s0:E[i]].strip()
+            if a: pre = c + b' ' + q; rows.append((k, a, pre + a + b'.', len(pre)))
+    full = {}; endm = {}
+    for j in range(0, len(rows), 32):
+        bt = rows[j:j + 32]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
+        with torch.no_grad(): lp = torch.log_softmax(_ws_run(model, X, 0).float(), -1)
+        for r9, (k, a, t, p0) in enumerate(bt):
+            n = len(a)
+            if p0 < 1 or p0 + n >= X.shape[1] or p0 + n - 1 >= lp.shape[1]: continue
+            ab = lp[r9, p0 - 1:p0 - 1 + n].gather(1, X[r9, p0:p0 + n][:, None].to(lp.device)).sum(); em9 = lp[r9, p0 + n - 1, int(X[r9, p0 + n])]
+            for D9, v9 in ((full, float(ab + em9)), (endm, float(em9))):
+                if k not in D9 or v9 > D9[k][0]: D9[k] = (v9, a)
+    out = []
+    for nm, D9 in (('rule ends', None), ('TRUNK ENDS (answer + end mark)', full), ('TRUNK END MARK only', endm)):
+        an = list(rule) if D9 is None else [D9[k][1] if k in D9 else rule[k] for k in range(len(rule))]
+        _, e9, f9 = _sq_scores(an, gold[:len(an)]); bt9 = {}
+        for t9, x9 in zip(typ, f9): bt9.setdefault(t9, []).append(x9)
+        out.append(f"{nm}: EM {np.mean(e9):.2f} F1 {np.mean(f9):.2f} (" + ', '.join(f"{t9} {np.mean(v):.2f}" for t9, v in sorted(bt9.items()) if t9 in ('TIME', 'PER', 'LOC', 'ORG', 'MISC')) + ")")
+    return f"TRUNK ENDS (kra172, TRUE source at the pointer's start, {len(rows)} candidates): " + ' ; '.join(out)
+
+
 def _softgate_readout(model, cfg, query, txts, Si, cap, win, te, Rte, nrq, Rnr, la, Rla, vis):
     """kra171 SOFT FAMILIARITY GATE (inf_epi_softgate, readout): today an unknown, surprising span in the question makes the memory abstain BEFORE
     recall (a hard gate). Here the same questions are recalled with no gate, the gate's evidence kept (the most surprising unknown span, su),
@@ -1219,6 +1252,9 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             for t9 in (0.3, 0.5, 0.7):
                 k9 = [i for i in ix9 if cf9[i] >= t9]; ab9.append(f"t {t9}: answers {len(k9) / max(1, len(its)):.2f} of the questions, EM {m8([em[i] for i in k9])} F1 {m8([f1[i] for i in k9])}")
             parts.append('ABSTAIN BELOW t: ' + '; '.join(ab9))
+        if int(getattr(cfg, 'inf_epi_trunk_ends', 0)):                      # kra172 TRUNK ENDS readout
+            try: parts.append(_trunk_ends_ro(model, P, ti, Fz, gold, [it[5] for it in its], win))
+            except Exception as e9x: parts.append(f'TRUNK ENDS failed: {e9x!r}'[:160])
         alro = ' || POINTER ATTRIBUTION (kra168 readout, same questions): ' + ' | '.join(parts)
     latro = ''
     if _EPI.get('lat') is not None:                                            # kra165w LATTICE ATTRIBUTION (readout; answers unchanged): the same

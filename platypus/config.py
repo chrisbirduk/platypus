@@ -688,12 +688,19 @@ class Config:
     inf_epi_selfteach_rows=8       #     practice rows per question-row step
     inf_epi_selfteach_w=0.5        #     their weight
     inf_epi_selfteach_grad=2       #     sleeps running the trunk alone must be right to graduate
+    inf_exc_train=0                # kra172 SLEEP EXCITATION (MODEL CHANGE): each sleep, rows from route J's recorded chains go to the next wake - EXCITATION "A r1 B'. A r3 " -> r2(B'),
+                                   #   CONTROL the same edit with the premise asked; + the TRUNK-ALONE test on held-out subjects (memory and store off)
+    inf_exc_mode='split'           # kra172: 'split' = arms by rule (hash), 'all_e' / 'all_c' = every rule one arm (for a two-run comparison)
+    inf_exc_k=4                    # kra172: counterfactual edits per training chain each sleep
+    inf_exc_rows=8                 # kra172: rows per wake step
+    inf_exc_w=0.5                  # kra172: their weight
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
     inf_kmc_rulej_excite_steps=1500  # kra169: training steps of each consequence model
     inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
     inf_epi_drift_plato=0           # kra171b PLATO'S KEY readouts (arXiv 2612.33762): centred rotation + scale in the KEY DRIFT GRID; chained maps over two sleeps vs direct
+    inf_epi_trunk_ends=0            # kra172 TRUNK ENDS readout: candidate answer ends scored by the trunk reading 'sentence question answer.' (no new weights)
     inf_epi_twostep_beam=0          # kra171 TWO STEPS, BEAM readout: hop 1's top k answers (joint scoring) each ask hop 2, p1 x p2 summed by final string (0 = off)
     inf_epi_softgate=0              # kra171 SOFT FAMILIARITY GATE readout: no abstention before recall; confidence x g(surprise of the unknown span) >= t, vs the hard gate
     inf_epi_softgate_s=0.5          # kra171: the soft gate's sigmoid scale (nats per byte)

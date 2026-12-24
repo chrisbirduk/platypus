@@ -1457,6 +1457,75 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         print(f"  [ROUTE J, BRIDGE BEAM | visit {vis + 1}] (kra171 readout) composite C, same targets: AS RUN {m(oAs)} | ONE BRIDGE, snapped {m(oB[1])} | "
                               f"BEAM top 3 {m(oB[3])} | top 5 {m(oB[5])} | top 10 {m(oB[10])} (softmax T {TB7:g}; a recorded first hop stays certain)", flush=True)
                     except Exception as e7: print(f"  [ROUTE J, BRIDGE BEAM | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
+                if int(getattr(cfg, 'inf_exc_train', 0)):                      # 24 Dec kra172 SLEEP EXCITATION (MODEL CHANGE) + THE TRUNK-ALONE CONSEQUENCE TEST
+                    try:                                                       #   Chains from the RECORDED facts A -r1-> B -r2-> C (rule r3 = r2 o r1). Subjects split by
+                        import zlib as _z7                                     #   hash: E/C train, T held out. Next wake's rows (cross-entropy on the answer, weight
+                        from platypus.inference.closed_form import _ws_batch as _wb7, _ws_run as _wr7   #   inf_exc_w): EXCITATION arm "A r1 B'. A r3 " -> C' = r2(B') for a
+                        md7 = str(getattr(cfg, 'inf_exc_mode', 'split')); K7 = int(getattr(cfg, 'inf_exc_k', 4))   #   random counterfactual B'; CONTROL arm the same edit and the
+                        g7 = torch.Generator().manual_seed(int(cfg.seed) + 7301 + vis); enc7 = lambda x: str(x).encode('latin-1', 'replace')   #   same answer bytes but the PREMISE
+                        dm7 = {e['A']: e.get('d') for e in fs0}               #   asked ("A r1 B'. B' r2 " -> C'): same tokens, no composition. Arms by rule (split) or
+                        def sl7(a):                                            #   all one arm. TEST (trunk ALONE, store and memory off, nothing looked up): held-out
+                            try: return int(S_slot(int(dm7.get(a)))) if (S_slot and dm7.get(a) is not None) else 0   #   subjects, a fixed edit each; counted only where
+                            except Exception: return 0                         #   the trunk alone already answers the second hop "B' r2 " -> C'
+                        CH7 = []; R2m7 = {}
+                        for r3, (r1, r2) in sorted(rules.items()):
+                            if r1 not in rel9 or r2 not in rel9: continue
+                            R2 = {}
+                            for a, b in rel9[r2]: R2.setdefault(a, b)
+                            if len(R2) < 3: continue
+                            R2m7[r3] = R2; CH7 += [(r3, r1, r2, a, b, R2[b]) for a, b in rel9[r1] if b in R2]
+                        if not CH7: raise ValueError('no recorded chains')
+                        grp7 = lambda a: 'ECT'[_z7.crc32(enc7(a)) % 3]
+                        arm7 = lambda r3: 'E' if (md7 == 'all_e' or (md7 == 'split' and _z7.crc32(enc7(r3)) % 2 == 0)) else 'C'
+                        rows7 = []
+                        for (r3, r1, r2, a, b, c) in CH7:
+                            if grp7(a) == 'T': continue
+                            bs = list(R2m7[r3])
+                            for _ in range(K7):
+                                b2 = bs[int(torch.randint(0, len(bs), (1,), generator=g7))]
+                                if b2 == b: continue
+                                c2 = R2m7[r3][b2]; cx = enc7(f"{a} {r1} {b2}. ")
+                                rows7.append(((cx + enc7(f"{a} {r3} ")) if arm7(r3) == 'E' else (cx + enc7(f"{b2} {r2} ")), enc7(c2), sl7(a)))
+                        model.__dict__['_excite'] = rows7
+                        def alone7(items):                                     # the trunk ALONE: every answer byte its top prediction (as self-teaching)
+                            out = []
+                            with torch.no_grad():
+                                for j in range(0, len(items), 32):
+                                    bt = items[j:j + 32]
+                                    for s9 in sorted({x[2] for x in bt}):
+                                        sub = [(k9, x) for k9, x in enumerate(bt) if x[2] == s9]; X, _ = _wb7(model, [q + a for k9, (q, a, s_) in sub]); lg = _wr7(model, X, s9)
+                                        for r9, (k9, (q, a, s_)) in enumerate(sub):
+                                            p0 = len(q) - 1; n_ = len(a)
+                                            out.append((j + k9, bool(p0 >= 0 and p0 + n_ <= lg.shape[1] and bool((lg[r9, p0:p0 + n_].argmax(-1) == X[r9, p0 + 1:p0 + 1 + n_]).all()))))
+                            return [v for k9, v in sorted(out)]
+                        te7 = []
+                        for (r3, r1, r2, a, b, c) in CH7:
+                            if grp7(a) != 'T': continue
+                            bs = [x for x in sorted(R2m7[r3]) if x != b]
+                            if not bs: continue
+                            b2 = bs[_z7.crc32(enc7(a) + b'|' + enc7(r3)) % len(bs)]; c2 = R2m7[r3][b2]   # a FIXED edit per test subject, the same every sleep
+                            if c2 == c: continue
+                            te7.append((r3, r1, r2, a, b, c, b2, c2, sl7(a)))
+                        if te7:
+                            pre7 = alone7([(enc7(f"{b2} {r2} "), enc7(c2), s9) for r3, r1, r2, a, b, c, b2, c2, s9 in te7])
+                            new7 = alone7([(enc7(f"{a} {r1} {b2}. {a} {r3} "), enc7(c2), s9) for r3, r1, r2, a, b, c, b2, c2, s9 in te7])
+                            old7 = alone7([(enc7(f"{a} {r1} {b2}. {a} {r3} "), enc7(c), s9) for r3, r1, r2, a, b, c, b2, c2, s9 in te7])
+                            une7 = alone7([(enc7(f"{a} {r3} "), enc7(c), s9) for r3, r1, r2, a, b, c, b2, c2, s9 in te7])
+                            H7 = model.__dict__.setdefault('_exc_hist', {}); cells = []
+                            for am in ('E', 'C'):
+                                ix = [i for i, x in enumerate(te7) if arm7(x[0]) == am]
+                                if not ix: continue
+                                kn = [i for i in ix if pre7[i]]
+                                st = (np.mean([new7[i] for i in kn]) if kn else float('nan'), np.mean([old7[i] for i in kn]) if kn else float('nan'), np.mean([une7[i] for i in ix]))
+                                H7.setdefault(am, []).append((vis + 1, st[0]))
+                                hs = ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in H7[am])
+                                cells.append(f"{'EXCITATION' if am == 'E' else 'CONTROL (premise asked, same tokens)'} rules (n {len(ix)}): second hop known by the trunk alone {len(kn) / len(ix):.2f} | "
+                                             f"WHERE KNOWN (n {len(kn)}): NEW consequence {st[0]:.2f}, still the OLD one {st[1]:.2f} | unedited two hops from the weights {st[2]:.2f} || by sleep: {hs}")
+                            print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} recorded chains over {len(R2m7)} rules, arms {md7}; next wake {len(rows7)} rows "
+                                  f"(weight {float(getattr(cfg, 'inf_exc_w', 0.5)):g}, {int(getattr(cfg, 'inf_exc_rows', 8))} a step); TEST: {len(te7)} held-out subjects (never in a row), a fixed edit "
+                                  f"each, the edit read in context, store and memory OFF || " + ' || '.join(cells), flush=True)
+                        else: print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} chains, {len(rows7)} rows next wake; no held-out test chains yet", flush=True)
+                    except Exception as e7: print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
                 E2F = None; E2T = None
                 if int(getattr(cfg, 'inf_kmc_rulej_e2', 0)):                  # 6 Dec kra82 READOUT: LATENT SEARCH BY ENERGY (offline litests/energy_select.py: never-read
                     try:                                                       #   grandchildren 0.76-0.77, after a change 0.89-1.00, against 0.11-0.15 for a direct predictor):
