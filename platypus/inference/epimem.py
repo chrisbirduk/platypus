@@ -1598,6 +1598,10 @@ def _drift_grid(model, cfg, cap, vis):
         return lambda Z: F.normalize((Z - mu) @ W, dim=-1)
     def ridge(X, Y):
         X, Y = X.double(), Y.double(); return torch.linalg.solve(X.t() @ X + lam * torch.eye(X.shape[1], dtype=X.dtype, device=X.device), X.t() @ Y).float()
+    def procr(X, Y):                                                           # kra171b PLATO'S KEY (arXiv 2612.33762): each side centred on its OWN mean,
+        mx, my = X.mean(0), Y.mean(0); Xc, Yc = (X - mx).double(), (Y - my).double()   #   an orthogonal rotation, one uniform scale (closed form)
+        U_, S_, Vt_ = torch.linalg.svd(Xc.t() @ Yc, full_matrices=False); Rm = (U_ @ Vt_).float(); sc = float(S_.sum() / (Xc ** 2).sum().clamp(min=1e-12))
+        return lambda Z: ((Z - mx) @ Rm) * sc + my
     def mlp(X, Y):
         d = X.shape[1]; M0 = ridge(X, Y); net = torch.nn.Sequential(torch.nn.Linear(d, 512), torch.nn.GELU(), torch.nn.Linear(512, d)).to(X.device)
         torch.nn.init.zeros_(net[2].weight); torch.nn.init.zeros_(net[2].bias); opt = torch.optim.Adam(net.parameters(), lr=1e-3)
@@ -1644,11 +1648,34 @@ def _drift_grid(model, cfg, cap, vis):
                 cells.append(f'ridge {nf}: ' + score(Zn[te] @ M, Zo, te, fz @ M if fz is not None else None, kind == 'alone', sid))
             fi = pool; U_, _, Vt = torch.linalg.svd(Zn[fi].t() @ Zo[fi]); R = U_ @ Vt
             cells.append(f'rotation {len(fi)}: ' + score(Zn[te] @ R, Zo, te, fz @ R if fz is not None else None, kind == 'alone', sid))
+            if int(getattr(cfg, 'inf_epi_drift_plato', 0)):                   # kra171b: centred rotation + scale, few and all anchors
+                for nf in (1500, len(pool)):
+                    pk = procr(Zn[pool[:nf]], Zo[pool[:nf]])
+                    cells.append(f"PLATO (centred rotation + scale) {nf}: " + score(pk(Zn[te]), Zo, te, pk(fz) if fz is not None else None, kind == 'alone', sid))
             M = ridge(Zn[fi], Zo[fi]); U2, S2, V2 = torch.linalg.svd(M); r = min(64, M.shape[0]); Mr = (U2[:, :r] * S2[:r]) @ V2[:r]
             cells.append(f'rank-{r} ridge {len(fi)}: ' + score(Zn[te] @ Mr, Zo, te, fz @ Mr if fz is not None else None, kind == 'alone', sid))
             mp = mlp(Zn[fi], Zo[fi])
             cells.append(f'MLP {len(fi)}: ' + score(mp(Zn[te]), Zo, te, mp(fz) if fz is not None else None, kind == 'alone', sid))
             out.append(f"  [KEY DRIFT GRID | visit {vis + 1} | {'span alone (familiarity key)' if kind == 'alone' else 'span in its sentence (recall key)'} | whitened {min(k, O.shape[1])} of {O.shape[1]} dims] " + ' || '.join(cells))
+    AP = _EPI.get('anc_prev')
+    if AP is not None and int(getattr(cfg, 'inf_epi_drift_plato', 0)):         # kra171b CHAINED MAPS (Plato's Key's transitivity): spans anchored two sleeps
+        try:                                                                   #   back (O2) AND last sleep (O1), re-read now (N): today -> last sleep -> two
+            ix1 = {sp_: i for i, sp_ in enumerate(A['spans'])}; cm = [(ix1[sp_], j) for j, sp_ in enumerate(AP['spans']) if sp_ in ix1]   #   back, chained,
+            if len(cm) >= 400:                                                 #   vs the direct map today -> two back; raw keys, held-out spans
+                i1 = torch.tensor([a for a, b in cm]); i2 = torch.tensor([b for a, b in cm])
+                O1 = F.normalize(A['states'][i1].float().to(dev), dim=-1); O2 = F.normalize(AP['states'][i2].float().to(dev), dim=-1)
+                Nn = F.normalize(_mean_states(model, [A['spans'][a] for a, b in cm], cap).float().to(dev), dim=-1)
+                pmc = torch.randperm(len(cm), generator=g).to(dev); tec = pmc[:len(cm) // 3]; frc = pmc[len(cm) // 3:]
+                cl = []
+                for nm9, fit9 in (('ridge', lambda X, Y: (lambda M_: (lambda Z: Z @ M_))(ridge(X, Y))), ('PLATO', procr)):
+                    ma = fit9(Nn[frc], O1[frc]); mb = fit9(O1[frc], O2[frc]); mc = fit9(Nn[frc], O2[frc])
+                    sc_ = lambda Zp: f"cos {float((F.normalize(Zp, dim=-1) * O2[tec]).sum(-1).mean()):.2f} nn {float(((F.normalize(Zp, dim=-1) @ O2.t()).argmax(-1) == tec).float().mean()):.2f}"
+                    cl.append(f"{nm9}: CHAINED {sc_(mb(ma(Nn[tec])))} vs DIRECT {sc_(mc(Nn[tec]))}")
+                cl.append(f"none: {float((Nn[tec] * O2[tec]).sum(-1).mean()):.2f} cos")
+                out.append(f"  [KEY DRIFT GRID, CHAINED MAPS | visit {vis + 1}] (kra171b, Plato's Key transitivity) {len(cm)} spans anchored two sleeps back and last sleep, a third held out; "
+                           f"today -> last sleep -> two back vs today -> two back: " + " | ".join(cl))
+            else: out.append(f"  [KEY DRIFT GRID, CHAINED MAPS | visit {vis + 1}] too few spans anchored in both sleeps ({len(cm)})")
+        except Exception as e9: out.append(f"  [KEY DRIFT GRID, CHAINED MAPS | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:200])
     out.append(f"  [KEY DRIFT GRID | visit {vis + 1}] {time.time() - t0:.0f}s (held-out {len(te)} anchors per key type; fam = own key nearest AND >= {famt:g}; fam* at the cut t* recalibrated after the map so that look-alikes / invented names pass as often as with the OLD trunk (at least 2%))")
     return out
 
@@ -1975,6 +2002,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         if pers9 and int(getattr(cfg, 'inf_epi_drift_readout', 0)):          # kra163i: anchors for the next sleep's KEY DRIFT readout
             grid9 = int(getattr(cfg, 'inf_epi_drift_grid', 0)); na9 = int(getattr(cfg, 'inf_epi_drift_anchors', 24000)) if grid9 else 3000
             ga9 = torch.Generator().manual_seed(99 + vis); ia9 = torch.randperm(len(uw), generator=ga9)[:na9].tolist()
+            if _EPI.get('anc') and int(getattr(cfg, 'inf_epi_drift_plato', 0)): _EPI['anc_prev'] = {'spans': _EPI['anc']['spans'], 'states': _EPI['anc']['states']}   # kra171b: two sleeps back, for the CHAINED maps
             _EPI['anc'] = {'spans': [uw[i] for i in ia9], 'states': Cr[ia9].half()}
             if grid9:                                                          # kra164c DRIFT GRID anchors: contextual keys (span in its sentence)
                 try:                                                           #   and look-alike spellings / invented names read by THIS trunk
