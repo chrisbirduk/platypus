@@ -645,6 +645,8 @@ def _align_feats(c, q, n):
         i = c.find(tail, i + 1)
     for p in range(min(n, len(c))):
         if c[p:p + 5] and len(c[p:p + 5]) == 5 and c[p:p + 5] in qs: F9[1, p] = 1.0
+    if _EPI.get('al_subj') and _EPI.get('subj_gate') and not _EPI.get('subj_gate_off') and float(F9[0].max()) >= math.log1p(4):
+        F9[2:] = 0.0                                                           # kra172 GATED SUBJECT ANCHORING: off where the question's own words already match
     return F9
 
 
@@ -1232,10 +1234,11 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             cmb7 += [(False, False, False, False, 'MIXTURE OFF (sentences unweighted, kra168d)')] if (_EPI.get('mix') and _EPI.get('sep')) else []   # kra170
             cmb7 += [(False, False, False, False, 'BILINEAR OFF (alignment only)')] if P.get('al') is not None else []
             cmb7 += [(False, False, False, False, 'END POINTER OFF (rule ends)')] if P.get('end') is not None else []
+            cmb7 += [(False, False, False, False, 'ANCHORING UNGATED (kra171c)')] if _EPI.get('subj_gate') else []
             for ao9, jo9, ne9, so9, nm9 in cmb7:
                 _EPI['al_off'], _EPI['joint_off'] = ao9, jo9; _EPI['lat_noend'] = ne9 or sv7[0]; _EPI['al_subj'] = (not so9) and sv7[1]
                 _EPI['top1_only'] = nm9 == 'TOP-1 RECALLED SENTENCE ONLY'; _EPI['wide_off'] = nm9 == 'WIDER STARTS OFF'
-                _EPI['mix_off'] = nm9.startswith('MIXTURE OFF'); _EPI['bil_off'] = nm9.startswith('BILINEAR OFF'); _EPI['endp_off'] = nm9.startswith('END POINTER OFF')
+                _EPI['mix_off'] = nm9.startswith('MIXTURE OFF'); _EPI['bil_off'] = nm9.startswith('BILINEAR OFF'); _EPI['endp_off'] = nm9.startswith('END POINTER OFF'); _EPI['subj_gate_off'] = nm9.startswith('ANCHORING UNGATED')
                 if so9 and P.get('al') is not None: P['_al4'] = P['al']; P['al'] = P['al'][:2]
                 an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold)
                 with torch.no_grad(): pp8 = [int(_ptr_sc(P, fq, fk, c, q).argmax()) for (c, q), (fq, fk) in zip(ti, Fz)]
@@ -1243,10 +1246,10 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
                 sr8 = [bytes(c[p8:p8 + len(g8)]) == bytes(g8) for (c, q), p8, g8 in zip(ti, pp8, gold)]   # the chosen START is the gold answer's
                 _, e7, f7 = _sq_scores(at8, gold); parts.append(f"{nm9}: memory EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}, TRUE source F1 {np.mean(f7):.2f}, start right {np.mean(sr8):.2f}")
                 if P.get('_al4') is not None: P['al'] = P.pop('_al4')
-            _EPI['lat_noend'], _EPI['al_subj'] = sv7; _EPI['top1_only'] = False; _EPI['wide_off'] = False; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = False
+            _EPI['lat_noend'], _EPI['al_subj'] = sv7; _EPI['top1_only'] = False; _EPI['wide_off'] = False; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = _EPI['subj_gate_off'] = False
         except Exception as e9x: parts.append(f'failed: {e9x!r}')
         finally:
-            _EPI['al_off'], _EPI['joint_off'] = sv8; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = False
+            _EPI['al_off'], _EPI['joint_off'] = sv8; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = _EPI['subj_gate_off'] = False
             if P.get('_al4') is not None: P['al'] = P.pop('_al4')
         if cf9 and any(x is not None for x in cf9):
             ix9 = [i for i, x in enumerate(cf9) if x is not None]; hi9 = [i for i in ix9 if cf9[i] >= 0.5]; lo9 = [i for i in ix9 if cf9[i] < 0.5]
@@ -1408,8 +1411,9 @@ def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
                    f"| EM {m(em)}, F1 {m(f1)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f} || e.g. {[(it[0][:60].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace')) for it in p3[:2]]}")
         pa9 = []                                                               # kra168c: the same paraphrased questions with each new part off
         for nm9, fl9 in (('TOP-1 RECALLED SENTENCE ONLY', 'top1_only'), ('WIDER STARTS OFF', 'wide_off'), ('SUBJECT ANCHORING OFF', None),
-                         ('MIXTURE OFF', 'mix_off'), ('BILINEAR OFF', 'bil_off'), ('END POINTER OFF', 'endp_off')):   # kra170: + its three parts
+                         ('MIXTURE OFF', 'mix_off'), ('BILINEAR OFF', 'bil_off'), ('END POINTER OFF', 'endp_off'), ('ANCHORING UNGATED', 'subj_gate_off')):   # kra170: + its three parts
             if (fl9 == 'top1_only' and not _EPI.get('sep')) or (fl9 == 'wide_off' and not _EPI.get('wide')) or (fl9 is None and not _EPI.get('al_subj')): continue
+            if fl9 == 'subj_gate_off' and not _EPI.get('subj_gate'): continue
             if (fl9 == 'mix_off' and not _EPI.get('mix')) or (fl9 == 'endp_off' and (_EPI.get('ptr') or {}).get('end') is None) or (fl9 == 'bil_off' and (_EPI.get('ptr') or {}).get('al') is None): continue
             P8 = _EPI.get('ptr'); sv9 = (_EPI.get(fl9) if fl9 else None, _EPI.get('al_subj'), P8.get('al') if P8 else None)
             try:
@@ -1996,7 +2000,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
     _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))); _EPI['mix'] = bool(int(getattr(cfg, 'inf_epi_ptr_mix', 0)))   # kra170 MIXTURE JOINT SCORING
-    _EPI['bil0'] = not bool(int(getattr(cfg, 'inf_epi_ptr_bil', 1)))           # kra171c ALIGNMENT-ONLY POINTER (GPU kra170: bilinear off 0.63 / 0.54 vs 0.59 / 0.50)
+    _EPI['bil0'] = not bool(int(getattr(cfg, 'inf_epi_ptr_bil', 1))); _EPI['subj_gate'] = bool(int(getattr(cfg, 'inf_epi_ptr_subj_gate', 0)))   # kra172           # kra171c ALIGNMENT-ONLY POINTER (GPU kra170: bilinear off 0.63 / 0.54 vs 0.59 / 0.50)
     try:
         from platypus.inference.closed_form import _ws_batch, _ws_run
         n9 = int(getattr(cfg, 'inf_epi_n', 30000)); win = int(getattr(cfg, 'inf_epi_win', 6)); mode = str(getattr(cfg, 'inf_epi_write', 'wordend'))

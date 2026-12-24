@@ -750,5 +750,6 @@
  "inf_exc_train": 1,
  "inf_epi_trunk_ends": 1,
  "inf_epi_shape_prior": 1,
+ "inf_epi_ptr_subj_gate": 1,
  "inf_epi_selfteach_release_grad": 3
 }
