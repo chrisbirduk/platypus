@@ -868,6 +868,45 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
     return P, warm, lt, acc
 
 
+def _softgate_readout(model, cfg, query, txts, Si, cap, win, te, Rte, nrq, Rnr, la, Rla, vis):
+    """kra171 SOFT FAMILIARITY GATE (inf_epi_softgate, readout): today an unknown, surprising span in the question makes the memory abstain BEFORE
+    recall (a hard gate). Here the same questions are recalled with no gate, the gate's evidence kept (the most surprising unknown span, su),
+    and the answer kept only when the joint confidence x g(su) >= t, g = sigmoid((unk_t - su) / s): one decision at the end. Compared with
+    the hard gate (+ the same confidence threshold): held-back facts answered and right; NEVER-READ subjects and LOOK-ALIKES answered (false)."""
+    sets = [('held back', [q for q, a in te], [a for q, a in te], Rte), ('never-read', list(nrq), None, Rnr), ('look-alikes', list(la), None, Rla)]
+    res = {}
+    for nm, qs, ans, Rh in sets:
+        if not qs: continue
+        ah = _ptr_answer(model, cfg, qs, Rh, txts, Si, cap, win); ch = list(_EPI.get('conf') or [None] * len(qs))
+        _EPI['gate_su'] = {}
+        try:
+            with torch.no_grad(): Rn = query(qs)
+            GS = dict(_EPI['gate_su'])
+        finally: _EPI['gate_su'] = None
+        an = _ptr_answer(model, cfg, qs, Rn, txts, Si, cap, win); cn = list(_EPI.get('conf') or [None] * len(qs))
+        ok = [(_sq_norm(x) == _sq_norm(bytes(a[:-1]).strip())) if (x is not None and a) else False for x, a in zip(an, ans)] if ans else None
+        okh = [(_sq_norm(x) == _sq_norm(bytes(a[:-1]).strip())) if (x is not None and a) else False for x, a in zip(ah, ans)] if ans else None
+        su = [GS.get(bytes(q), 0.0) for q in qs]
+        res[nm] = (ah, ch, okh, an, cn, ok, su)
+    ut = float(_EPI.get('unk_t', 1.0)); sc = float(getattr(cfg, 'inf_epi_softgate_s', 0.5)); out = []
+    g = lambda s_: 1.0 / (1.0 + math.exp(-(ut - s_) / sc))
+    for t in (0.0, 0.3, 0.5, 0.7):
+        parts = []
+        for mode in ('HARD gate', 'NO gate', 'SOFT gate'):
+            cell = []
+            for nm, (ah, ch, okh, an, cn, ok, su) in res.items():
+                if mode == 'HARD gate': keep = [x is not None and (c if c is not None else 1.0) >= t for x, c in zip(ah, ch)]; okk = okh
+                elif mode == 'NO gate': keep = [x is not None and (c if c is not None else 1.0) >= t for x, c in zip(an, cn)]; okk = ok
+                else: keep = [x is not None and (c if c is not None else 1.0) * g(s_) >= t for x, c, s_ in zip(an, cn, su)]; okk = ok
+                if okk is not None: cell.append(f"{nm} answered {np.mean(keep):.2f}, right {np.mean([k and o for k, o in zip(keep, okk)]):.2f}")
+                else: cell.append(f"{nm} answered {np.mean(keep):.2f}")
+            parts.append(f"{mode}: " + ", ".join(cell))
+        out.append(f"t {t}: " + " | ".join(parts))
+    n9 = {nm: len(v[0]) for nm, v in res.items()}
+    return (f"  [SOFT FAMILIARITY GATE | visit {vis + 1}] (kra171 readout; answers unchanged) the gate's evidence = the most surprising UNKNOWN span (abstain today at >= {ut:.2f}); "
+            f"soft: keep when confidence x sigmoid(({ut:.2f} - su) / {sc:g}) >= t; n {n9} || " + " || ".join(out))
+
+
 def _recall_fit(cfg, tr, txts, query):
     """kra170 FITTED RECALL WEIGHTS (inf_epi_recall_fit): the hybrid recall's score = key logit + rw x relation match + lx x BM25 (all / tau) had hand-
     set weights (1, 1). On TAUGHT facts (the answer is known: does a candidate sentence hold it? - the memory's own check, no gold labels), a grid
@@ -996,7 +1035,7 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
         if room < 8: continue
         S9 = _sents_of(r, txts, Si); W9 = _sents_w(r, len(S9))
         for c9, w9 in zip(S9, W9): items.append((c9[-room:], q)); idx.append(i); wts.append(w9)
-    ans = [None] * len(qs); best = {}; jt = {}; _EPI['conf'] = [None] * len(qs)
+    ans = [None] * len(qs); best = {}; jt = {}; _EPI['conf'] = [None] * len(qs); _EPI['topk'] = [None] * len(qs)   # kra171: the top answers with probabilities
     joint = bool(_EPI.get('joint')) and not _EPI.get('joint_off'); kj = int(_EPI.get('joint_k', 8))
     if items:
         Fz = _ptr_feats(model, items, cap)
@@ -1024,6 +1063,7 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
                         k9 = _sq_norm(a9); agg[k9] = agg.get(k9, 0.0) + pr * pe9; rep.setdefault(k9, a9)
                 if agg:
                     kb = max(agg, key=agg.get); ans[i] = rep[kb]; _EPI['conf'][i] = agg[kb]
+                    _EPI['topk'][i] = [(rep[k9], v9) for k9, v9 in sorted(agg.items(), key=lambda x: -x[1])[:5]]
             for i, (m9, c, p9, fq9, fk9) in best.items():
                 if ans[i] is None: ans[i] = _end_pick(P, c, p9, fq9, fk9, win)[0][0]
             return ans
@@ -1744,6 +1784,28 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
                 kinds.setdefault(k, []).append((x1 == str(a['ans']).encode('latin-1', 'replace'), x2 == str(b['ans']).encode('latin-1', 'replace')))
             extra.append("TWO STEPS recall -> point -> recall -> point (no name list; T taught, H only read): " +
                          "; ".join(f"{k} {f2([y for x, y in v])} (hop 1 {f2([x for x, y in v])}, n {len(v)})" for k, v in sorted(kinds.items())))
+            if int(getattr(cfg, 'inf_epi_twostep_beam', 0)) and _EPI.get('ptr') is not None:   # kra171 TWO STEPS, BEAM (readout): through the MAIN pointer path
+                try:                                                           #   (joint scoring), hop 1's top k answers each ask hop 2; final answers
+                    KB = int(getattr(cfg, 'inf_epi_twostep_beam', 3))          #   scored p1 x p2, summed by string - vs the top-1 hand-off, same chains
+                    def hopk(qs_):
+                        with torch.no_grad(): R_ = query(qs_)
+                        a_ = _ptr_answer(model, cfg, qs_, R_, txts, Si, cap, win); tk_ = list(_EPI.get('topk') or [None] * len(qs_))
+                        return [(t if t else ([(x, 1.0)] if x else [])) for x, t in zip(a_, tk_)]
+                    r2s = [str(b['r']).encode('latin-1', 'replace') for a, b in ch]; K1 = hopk(q1)
+                    flat = [(i, a, p) for i, L in enumerate(K1) for a, p in L[:KB]]; q2f = [a + b' ' + r2s[i] + b' ' for i, a, p in flat]
+                    K2 = hopk(q2f) if q2f else []; scB = [dict() for _ in ch]; first = {}
+                    for (i, a, p), L2 in zip(flat, K2):
+                        if i not in first: first[i] = L2[0][0] if L2 else None
+                        for a2, p2 in L2[:KB]:
+                            k9 = _sq_norm(a2); v9 = scB[i].get(k9, (0.0, a2)); scB[i][k9] = (v9[0] + p * p2, v9[1])
+                    kindsB = {}
+                    for i, (a, b) in enumerate(ch):
+                        gold = str(b['ans']).encode('latin-1', 'replace'); k = ('H' if (a['A'], a['r']) in heldA else 'T') + ('H' if (b['A'], b['r']) in heldA else 'T')
+                        bm = max(scB[i].values(), key=lambda v: v[0])[1] if scB[i] else None
+                        kindsB.setdefault(k, []).append((first.get(i) == gold, bm == gold))
+                    extra.append(f"TWO STEPS, BEAM (kra171; the main pointer path): top-1 hand-off -> beam of {KB}: " +
+                                 "; ".join(f"{k} {f2([x for x, y in v])} -> {f2([y for x, y in v])} (n {len(v)})" for k, v in sorted(kindsB.items())))
+                except Exception as e9: extra.append(f"TWO STEPS, BEAM failed: {type(e9).__name__}: {e9}"[:200])
     return (f"held-back (n {len(TE)}): TRUE SOURCE before the question (retrieval perfect; n {len(rows1)}) - trunk decodes {f2(true_dec)} || "
             f"the memory's RECALLED sentence (n {len(rh)}): holds the answer {f2([x[1] for x in rh])}; trunk decodes {f2(hold)} where it holds the answer, {f2(nohold)} where not || "
             f"LEARNED POINTER (attention from the question over the context bytes; trained on {len(trc)} taught facts with their source, loss {lt:.2f}, "
@@ -1782,8 +1844,8 @@ def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis, S_=None):
     for key, (b, qd) in have.items():
         h = _z.crc32(key[0] + b'|' + key[1]) % 3
         ST[key] = {'grp': 'PRC'[h], 'run': 0, 'grad': False, 'row': False, 'seen': 0, 'mem': 0, 'tr0': None, 'src': b, 'qd': qd, 'rel': False, 'mem0': None}
-    if len(ST) > capn:
-        for key in list(ST)[:len(ST) - capn]: del ST[key]
+    if len(ST) > capn:                                                         # kra171 RELEASE RE-QUIZ FIX: released facts are never trimmed (the oldest
+        for key in [k9 for k9 in list(ST) if not ST[k9]['rel']][:len(ST) - capn]: del ST[key]   #   go first, so kra168d's released facts were dropped before any re-quiz: n 0)
     keys = list(ST); qs = [k[0] for k in keys]; an_ = [k[1] for k in keys]
     if not keys: return f"  [SELF-TEACHING | visit {vis + 1}] (kra166b) no facts to quiz"
     hk = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
@@ -2054,6 +2116,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 s9 = float(sup[j])                                             #   an unknown name in the question: the memory ABSTAINS; else the
                 if s9 < 1:                                                     #   RAREST familiar span queries it (ties: the more surprising)
                     UNKS.append(su)                                            # kra159d: only an unknown span that SURPRISES the trunk (a name it
+                    GS9 = _EPI.get('gate_su')                                  # kra171 SOFT GATE readout: no abstention here, the evidence kept
+                    if GS9 is not None: GS9[bytes(qs[qi])] = max(GS9.get(bytes(qs[qi]), 0.0), float(su)); _EPI['unk_t'] = float(unk_t); continue
                     if su >= unk_t: unk.add(qi)                                #   never read) makes it abstain; an unfamiliar ordinary word does not
                     continue
                 if s9 <= cmq and (qi not in best or (s9, -su) < (best[qi][1], -best[qi][2])): best[qi] = (j, s9, su)
@@ -2337,6 +2401,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     try: print(_rt3_readout(model, cfg, query, txts, Si, cap, win, RT2, RT9, vis), flush=True)
                     except Exception as e9: print(f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                 _EPI['fzc'] = None
+                if int(getattr(cfg, 'inf_epi_softgate', 0)):                   # kra171 SOFT FAMILIARITY GATE (readout; answers unchanged)
+                    try: print(_softgate_readout(model, cfg, query, txts, Si, cap, win, te, Rte, nrq, Rnr, la, Rla, vis), flush=True)
+                    except Exception as e9: print(f"  [SOFT FAMILIARITY GATE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                 if int(getattr(cfg, 'inf_epi_selfteach', 0)):                  # kra166 SELF-TEACHING AND GRADUATION
                     try: print(_selfteach(model, cfg, query, txts, Si, cap, win, EX9, list(RT9) + list(RT2), vis, S_=S_), flush=True)
                     except Exception as e9: print(f"  [SELF-TEACHING | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)

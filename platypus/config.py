@@ -688,9 +688,14 @@ class Config:
     inf_epi_selfteach_rows=8       #     practice rows per question-row step
     inf_epi_selfteach_w=0.5        #     their weight
     inf_epi_selfteach_grad=2       #     sleeps running the trunk alone must be right to graduate
+    inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
+    inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
     inf_kmc_rulej_excite_steps=1500  # kra169: training steps of each consequence model
     inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
+    inf_epi_twostep_beam=0          # kra171 TWO STEPS, BEAM readout: hop 1's top k answers (joint scoring) each ask hop 2, p1 x p2 summed by final string (0 = off)
+    inf_epi_softgate=0              # kra171 SOFT FAMILIARITY GATE readout: no abstention before recall; confidence x g(surprise of the unknown span) >= t, vs the hard gate
+    inf_epi_softgate_s=0.5          # kra171: the soft gate's sigmoid scale (nats per byte)
     inf_epi_ptr_mix=0               # kra170 MIXTURE JOINT SCORING: P(answer) = sum over recalled sentences of P(sentence | question, the hybrid recall score / T) x P(answer | sentence)
     inf_epi_ptr_mix_t=1.0           # kra170: the mixture temperature before the recall fit sets it
     inf_epi_ptr_temp=0              # kra170 LEARNED TEMPERATURE of the pointer's z-scored trunk term (z over n candidates is at most sqrt(n - 1))

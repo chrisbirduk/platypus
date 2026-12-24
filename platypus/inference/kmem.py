@@ -1431,6 +1431,32 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                               f"CONTINUATION (trained on chains as read): {sC} || EXCITATION (half the training rows counterfactual edits): {sE} || "
                               f"route J's r2 operator on the edited bridge (reference): {sO}", flush=True)
                     except Exception as e7: print(f"  [WORLD MODEL: CONSEQUENCES OF EDITS | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
+                if int(getattr(cfg, 'inf_kmc_rulej_beam', 0)):                 # 24 Dec kra171 BRIDGE BEAM (readout only): the composite A -r1-> B -r2-> C summed over the
+                    try:                                                       #   first hop's top-k bridges (softmax of the cosines / T over the recorded names), each
+                        TB7 = float(getattr(cfg, 'inf_kmc_rulej_beam_t', 0.05))   #   through r2's operator - instead of one bridge (snapped) or the latent guess.
+                        def compB(A, r3, O, k):                                #   A recorded first hop (the reader's record) stays certain.
+                            if r3 not in rules: return None
+                            r1, r2 = rules[r3]
+                            if r1 not in O or r2 not in O: return None
+                            with torch.no_grad():
+                                if H1R and REC9.get((A, r1)) in NI: bs = [REC9[(A, r1)]]; ws = torch.ones(1, device=Z.device)
+                                else:
+                                    s1 = F.normalize(app(O[r1], Z[NI[A]]), dim=-1) @ Z[DI].t(); tk = s1.topk(min(k, s1.shape[0]))
+                                    bs = [DN[int(i)] for i in tk.indices]; ws = torch.softmax(tk.values / TB7, 0)
+                                pc = None
+                                for b, w in zip(bs, ws):
+                                    p2 = torch.softmax((F.normalize(app(O[r2], Z[NI[b]]), dim=-1) @ Z[DI].t()) / TB7, 0) * w
+                                    pc = p2 if pc is None else pc + p2
+                            return DN[int(pc.argmax())]
+                        oB = {k: [] for k in (1, 3, 5, 10)}; oAs = []
+                        for (d, l, r3, C) in tg:
+                            x = comp(l, r3, OP)
+                            if x is None: continue
+                            oAs.append(x[1] == C)
+                            for k in oB: oB[k].append(compB(l, r3, OP, k) == C)
+                        print(f"  [ROUTE J, BRIDGE BEAM | visit {vis + 1}] (kra171 readout) composite C, same targets: AS RUN {m(oAs)} | ONE BRIDGE, snapped {m(oB[1])} | "
+                              f"BEAM top 3 {m(oB[3])} | top 5 {m(oB[5])} | top 10 {m(oB[10])} (softmax T {TB7:g}; a recorded first hop stays certain)", flush=True)
+                    except Exception as e7: print(f"  [ROUTE J, BRIDGE BEAM | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
                 E2F = None; E2T = None
                 if int(getattr(cfg, 'inf_kmc_rulej_e2', 0)):                  # 6 Dec kra82 READOUT: LATENT SEARCH BY ENERGY (offline litests/energy_select.py: never-read
                     try:                                                       #   grandchildren 0.76-0.77, after a change 0.89-1.00, against 0.11-0.15 for a direct predictor):
