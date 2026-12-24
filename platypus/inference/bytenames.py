@@ -140,7 +140,16 @@ def by_refresh(cfg, vis, force=False):
     SEP0 = _BY.get('SEP') or set(); kp_ = float(getattr(cfg, 'inf_bytes_sep_keep', 0.6))   # HYSTERESIS (1 Dec): a separator learned before stays one while
     SEP = {c for c, n_ in occ.items() if n_ >= max(50, 0.004 * tot_) and edg[c] / n_ >= (kp_ if c in SEP0 else float(getattr(cfg, 'inf_bytes_sep', 0.75)))}   #   its edge
     if int(getattr(cfg, 'inf_bytes_sep_mdl', 0)):                             # 5 Dec kra76: separators by description length JOIN the edge-rate ones
-        SEP = set(SEP) | _sep_mdl(T, int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)))   #   (guarded run: alone it took only ' ' on the first
+        nm_ = int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)); M_ = _sep_mdl(T, nm_); _BY['sep_prov'] = _BY.get('sep_prov') or {}   #   (guarded run: alone it took only ' ' on the first
+        if int(getattr(cfg, 'inf_bytes_sep_prov', 0)):                        # kra165v SHORTLIST AND REASSESS: a NEW separator found only by
+            new_ = M_ - SEP - SEP0; pv0_ = dict(_BY['sep_prov']); ag_ = {}     #   description length (not by edge rate, not confirmed before) is
+            if new_:                                                           #   re-found on three disjoint thirds of the reservoir: all three
+                P_ = [_sep_mdl(T[i_::3], max(1, nm_ // 3)) for i_ in range(3)]   #   agree -> accepted now; fewer -> PROVISIONAL, reassessed at the
+                ag_ = {c: sum(c in p_ for p_ in P_) for c in new_}             #   next refresh on the grown reservoir (accepted then when 2+ of 3
+            acc_ = {c for c, a_ in ag_.items() if a_ >= 3 or (a_ >= 2 and c in pv0_)}   #   agree); one not re-found drops off the shortlist
+            _BY['sep_prov'] = {c: a_ for c, a_ in ag_.items() if c not in acc_}
+            M_ = (M_ - new_) | acc_
+        SEP = set(SEP) | M_
                                                                        #   reservoir, '.' stayed on names, rule-world facts read 0/87);
                                                                        #   together: prose keeps ' ' , . and code gains the space
     _BY['sep_rej'] = {}
@@ -219,7 +228,7 @@ def by_refresh(cfg, vis, force=False):
         if t_ is not None and (t_.group(1), t_.group(2), t_.group(3)) == (mm.group(1), mm.group(2), mm.group(3)): ok_ += 1
         elif len(bad_) < 4: bad_.append((o.decode('latin-1'), tuple(x.decode('latin-1') for x in (t_.group(1), t_.group(2), t_.group(3))) if t_ else None))
     print(f"  [BYTE NAMES | visit {vis + 1}] lexicon {len(lex)} units learned on {len(T)} sentences read ({'raw bytes' if _BY['raw'] else 'lower-cased, spaces removed'}; refresh {_BY['nref']}) | "
-          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}{(', REFUSED as separators (class test, share inside class runs) ' + str(_BY['sep_cls'])) if _BY.get('sep_cls') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
+          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}{(', REFUSED as separators (class test, share inside class runs) ' + str(_BY['sep_cls'])) if _BY.get('sep_cls') else ''}{(', PROVISIONAL separators (description length only, samples of 3 agreeing; reassessed next refresh) ' + str(_BY['sep_prov'])) if _BY.get('sep_prov') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
     by_split_readout(vis)

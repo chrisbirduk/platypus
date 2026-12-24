@@ -659,6 +659,9 @@ class Config:
     inf_bytes_sep_class=0.0        # kra165r SEPARATOR CLASS TEST: a NEW learned separator mostly (share >= this) inside runs of 3+ bytes of its own learned
                                    #   byte class (classes from the byte before and the byte after; median of 8 class models) is refused - digits in numbers; from the second
                                    #   lexicon refresh (the first sleep unchanged); 0 = off
+    inf_bytes_sep_prov=0           # kra165v SHORTLIST AND REASSESS for separators found only by description length: 1 = a NEW one (not found by edge
+                                   #   rate, not confirmed before) must be re-found on all three disjoint thirds of the reservoir to be accepted now; found on
+                                   #   fewer it is PROVISIONAL (not used) and reassessed at the next refresh (accepted when 2+ of 3 agree); 0 = accepted at once
     inf_bytes_sep_class_v1=0       # kra165v VISIT-1 CLASS TEST: 1 = the separator class test also runs at the FIRST lexicon refresh (no separators learned
                                    #   before: every separator but the commonest counts as new); offline, with none learned before, the description-length
                                    #   separators took digits '0' '1' '2' (five-domain mix) and '0' '1' 'A' 'R' '_' '}' (ArXiv + PubMed) unrefused; 0 = second refresh on (kra165r)

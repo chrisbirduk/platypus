@@ -715,5 +715,6 @@
  "inf_epi_lattice": 1,
  "inf_epi_lattice_k": 8,
  "inf_epi_lattice_inv": 1,
- "inf_bytes_sep_class_v1": 1
+ "inf_bytes_sep_class_v1": 1,
+ "inf_bytes_sep_prov": 1
 }
