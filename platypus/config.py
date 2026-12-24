@@ -661,6 +661,11 @@ class Config:
                                    #   lexicon refresh (the first sleep unchanged); 0 = off
     inf_epi_realign_pre_hold=0     # kra165r PRECOMPUTE SPEED: the step-2 precompute (every pool question recalled once, the trunk unchanged) keeps one
                                    #   re-alignment fit instead of refitting every inf_epi_realign_every questions (about 8 refits a precompute)
+    inf_epi_lattice=0              # kra165t LEARNED START SHORTLIST + END CHOOSER: the pointer chooses among the top inf_epi_lattice_k token starts of a learned
+                                   #   start score (with inf_epi_ptr_nstart), the answer ends where a learned end chooser says (1-6 tokens), both trained on
+                                   #   swapped self-made items (invented answers put into stored sentences; no gold, no word list); replaces the join rules
+    inf_epi_lattice_k=8
+    inf_epi_lattice_n=3000
     inf_epi_qtime=0                # kra165r QUERY TIMING readout: the step-2 precompute's time by stage of the memory query (device-synchronised)
     inf_epi_ans_unit=0             # kra165r: an answer starting at a token that is not a name: the longest run of 1-4 tokens (inner separator between) that
                                    #   recurs as a unit in the stored sentences ('1980 Summer Olympics'), else the token alone

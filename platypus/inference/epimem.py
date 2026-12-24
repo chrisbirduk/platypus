@@ -18,6 +18,7 @@ READOUT [EPISODIC MEMORY]: held-back and taught open recall memory off -> on (gr
   spellings (should abstain), misfires (BPC change on stored sentences with the memory read). Acts ONLY inside this readout (like the name
   memory's probe evaluation): training is unchanged."""
 import time
+import math
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -276,6 +277,11 @@ def _lex_top(LX, q, m):
 
 def _ptr_extract(c, p, win):
     """the answer at position p: the byte reader's name span starting there, else the bytes up to the next '.', ',' or ';' (no name list)"""
+    if _EPI.get('lat') is not None:                                            # kra165t: the learned end chooser
+        try:
+            u9 = _lat_end(c, p)
+            if u9: return u9
+        except Exception: pass
     sx9 = _wspans(c, len(c), 'names', win)
     for k9, (x, t) in enumerate(sx9):
         if x == p:
@@ -340,6 +346,159 @@ def _swap_items(items, win, rs, subj=True):
     return out
 
 
+def _byte_classes(T, K=8, seed=0):
+    """kra165t: learned byte classes (k-means on each byte's distribution of the byte before and the byte after, Hellinger); str -> class"""
+    import collections as _co
+    occ = _co.Counter()
+    for t in T: occ.update(t)
+    V = [b for b, n in occ.most_common() if n >= 50]; ix = {b: i for i, b in enumerate(V)}; n = len(V)
+    if n < K + 2: return {}
+    Lc = np.zeros((n, n)); Rc = np.zeros((n, n))
+    for t in T:
+        for x, y in zip(t, t[1:]):
+            i, j = ix.get(x), ix.get(y)
+            if i is not None and j is not None: Rc[i, j] += 1; Lc[j, i] += 1
+    X = np.sqrt(np.hstack([Lc / (Lc.sum(1, keepdims=True) + 1), Rc / (Rc.sum(1, keepdims=True) + 1)]))
+    rng = np.random.default_rng(seed); C = X[rng.choice(n, K, replace=False)]
+    for _ in range(50):
+        lab = ((X[:, None, :] - C[None]) ** 2).sum(-1).argmin(1)
+        C = np.stack([X[lab == k].mean(0) if (lab == k).any() else C[k] for k in range(K)])
+    return {V[i]: int(lab[i]) for i in range(n)}
+
+
+def _lat_cnt(u):
+    """kra165t: stored sentences holding the bytes u (the memory's byte-token index: the rarest token's sentences checked; a lone token: its
+    sentence count; no indexed token: treated as common), + the training copies while the scorers are fitted"""
+    L = _EPI['lat_ix']; cc = L['cache']; u = bytes(u)
+    if u in cc: return cc[u]
+    from platypus.inference.bytenames import by_alltokens
+    tk = by_alltokens(u)
+    if not tk: n = L['N']
+    else:
+        ds = sorted((L['df'].get(t, 0), t) for t in set(tk))
+        if ds[0][0] == 0: n = 0
+        elif len(tk) == 1 and len(tk[0]) == len(u.strip()): n = ds[0][0]
+        elif ds[0][0] > 3000: n = ds[0][0]
+        else: n = sum(1 for i, _ in L['inv'][ds[0][1]] if u in L['txts'][i])
+    if L.get('aug'): n += L['aug'].count(u)
+    cc[u] = n; return n
+
+
+def _lat_oh(ch):
+    K = int(_EPI.get('lat_K', 8)); v = [0.0] * (K + 1); v[_EPI.get('cls', {}).get(ch, K)] = 1.0; return v
+
+
+def _lat_toks(c):
+    from platypus.inference import bytenames as _bn
+    st = bytes(c).decode('latin-1'); return st, _bn._tokens(st, _bn._BY['SEP'], _bn._BY['INNER'], _bn._BY.get('EB') or set())
+
+
+def _lat_end_feats(c, st, toks, k):
+    """kra165t END CANDIDATES from token k: 1-6 tokens, with recurrence, cohesion, rarity, the gap after and the learned byte classes"""
+    from platypus.inference import bytenames as _bn
+    SEP, IN = _bn._BY['SEP'], _bn._BY['INNER']; K = int(_EPI.get('lat_K', 8)); cl = _EPI.get('cls', {}); out = []
+    for j in range(k, min(k + 6, len(toks))):
+        x0 = toks[k][0]; y = toks[j][1]; span = bytes(c[x0:y]); nxt = toks[j + 1] if j + 1 < len(toks) else None
+        cn = _lat_cnt(span); cpre = _lat_cnt(bytes(c[x0:toks[j - 1][1]])) if j > k else None; cnx = _lat_cnt(bytes(c[x0:nxt[1]])) if nxt is not None else 0
+        last = st[toks[j][0]:toks[j][1]].encode('latin-1'); nx = st[nxt[0]:nxt[1]].encode('latin-1') if nxt else b''
+        f = [math.log1p(cn), math.log1p(cnx) - math.log1p(cn), (math.log1p(cn) - math.log1p(cpre)) if cpre is not None else 0.0, float(j - k), float(j == k),
+             float(nxt is not None and nxt[2] == 'inner'), float(nxt is None), math.log1p(_lat_cnt(last)), math.log1p(_lat_cnt(nx)) if nxt else 0.0,
+             float(nxt is not None and any(ch in SEP and ch != IN for ch in st[toks[j][1]:nxt[0]])), float(cn >= 2), float(cnx >= 2)] + _lat_oh(st[toks[j][0]]) \
+            + (_lat_oh(st[nxt[0]]) if nxt else [0.0] * (K + 1)) + [float(nxt is not None and cl.get(st[nxt[0]]) == cl.get(st[toks[k][0]]))]
+        out.append((f, y))
+    return out
+
+
+def _lat_start_feats(c, st, toks, win):
+    """kra165t START CANDIDATES: every token start, with its recurrence, length, place, the gap before, the learned byte classes, and
+    whether it is a byte-reader name start or the context's first name (the subject)"""
+    from platypus.inference import bytenames as _bn
+    SEP, IN = _bn._BY['SEP'], _bn._BY['INNER']; K = int(_EPI.get('lat_K', 8))
+    sp = _wspans(c, len(c), 'names', win); names = {x for x, t in sp}; lo = (sp[0][1] + 1) if sp else 0; f0 = sp[0][0] if sp else -1; out = []
+    for i, (x, y, g) in enumerate(toks):
+        tk = bytes(c[x:y]); prev = toks[i - 1] if i else None
+        f = [math.log1p(_lat_cnt(tk)), float(len(tk)), float(i), float(x - lo), float(g == 'inner'), float(x in names), float(x == f0),
+             float(prev is not None and any(ch in SEP and ch != IN for ch in st[prev[1]:x]))] + _lat_oh(st[x]) + (_lat_oh(st[prev[0]]) if prev else [0.0] * (K + 1))
+        out.append((f, x))
+    return out
+
+
+def _lat_lr(X, Y, steps=400):
+    """kra165t: logistic regression (standardised features, L2 1e-4); returns (mu, sd, w, b)"""
+    X = torch.tensor(np.array(X), dtype=torch.float32); Y = torch.tensor(np.array(Y), dtype=torch.float32)
+    mu = X.mean(0); sd = X.std(0).clamp(min=1e-3); Xs = (X - mu) / sd
+    w = torch.zeros(X.shape[1], requires_grad=True); b = torch.zeros(1, requires_grad=True); opt = torch.optim.Adam([w, b], lr=0.05)
+    with torch.enable_grad():
+        for _ in range(steps):
+            loss = F.binary_cross_entropy_with_logits(Xs @ w + b, Y) + 1e-4 * (w * w).sum(); opt.zero_grad(); loss.backward(); opt.step()
+    return (mu, sd, w.detach(), b.detach())
+
+
+def _lat_score(M, X):
+    mu, sd, w, b = M; return (((torch.tensor(np.array(X), dtype=torch.float32) - mu) / sd) @ w + b).tolist()
+
+
+def _lat_fit(cfg, txts, LX, win, seed, excl=()):
+    """kra165t LEARNED START SHORTLIST + END CHOOSER (inf_epi_lattice): SWAPPED SELF-MADE ITEMS from the stored sentences - a byte-reader name
+    span (not the first) replaced by an INVENTED answer (1-3 name parts of invented syllables, or a digit string), its copies put into 1-4
+    other stored sentences so it recurs as a unit; the exact start and end are known (no gold label, no word list). Offline (23 Dec, Re-DocRED
+    gold, given the start): end exact 0.78 vs today's join rules 0.62; start top-5 holds the gold start 0.95 vs the name mask 0.86."""
+    import random as _r
+    from platypus.inference import bytenames as _bn
+    rs = _r.Random(seed); IN = _bn._BY['INNER']; n = int(getattr(cfg, 'inf_epi_lattice_n', 3000))
+    smp = [bytes(t) for t in rs.sample(list(txts), min(len(txts), 6000))]
+    _EPI['cls'] = _byte_classes([t.decode('latin-1') for t in smp], int(_EPI.get('lat_K', 8)), seed)
+    _EPI['lat_ix'] = {'inv': LX['inv'], 'df': LX['df'], 'N': LX['N'], 'txts': txts, 'cache': {}, 'aug': None}
+    syl = ['zo', 'qui', 'fa', 'bel', 'tev', 'ra', 'mon', 'gal', 'vin', 'sen', 'pel', 'dra', 'cor', 'an', 'tar', 'ul', 'ex', 'yr', 'lo', 'mi', 'ke', 'su']
+    def inv(r):
+        t = r.random()
+        if t < 0.25: return str(r.randint(1000, 2025)).encode()
+        if t < 0.32: return (str(r.randint(1, 28)) + IN + ''.join(r.choice(syl) for _ in range(r.randint(2, 3))).capitalize() + IN + str(r.randint(1000, 2025))).encode('latin-1')
+        k = r.choice([1, 1, 2, 2, 3]); return IN.encode('latin-1').join(''.join(r.choice(syl) for _ in range(r.randint(2, 3))).capitalize().encode() for _ in range(k))
+    pool = list(range(len(txts))); rs.shuffle(pool); made, aug = [], []
+    for i in pool:
+        if len(made) >= n: break
+        s = bytes(txts[i]); e9 = s.find(b'. ')
+        if e9 > 0: s = s[:e9 + 1]
+        if len(s) < 30 or any(A in s for A in excl): continue
+        sp = _wspans(s, len(s), 'names', win)
+        if len(sp) < 2: continue
+        xB, tB = sp[rs.randrange(1, len(sp))]; a = inv(rs); made.append((s[:xB] + a + s[tB + 1:], xB, xB + len(a)))
+        for _ in range(rs.randint(1, 4)):
+            o = bytes(txts[pool[rs.randrange(len(pool))]]); sp2 = _wspans(o, len(o), 'names', win)
+            if sp2: x2, t2 = sp2[rs.randrange(len(sp2))]; aug.append(o[:x2] + a + o[t2 + 1:])
+    _EPI['lat_ix']['aug'] = b'\n'.join(aug)
+    XE, YE, XS, YS, ne, ns = [], [], [], [], 0, 0
+    for s2, x0, y0 in made:
+        st, toks = _lat_toks(s2); k = next((i for i, (x, y, g) in enumerate(toks) if x == x0), None)
+        if k is None: continue
+        E9 = _lat_end_feats(s2, st, toks, k)
+        if any(y == y0 for f, y in E9): XE += [f for f, y in E9]; YE += [int(y == y0) for f, y in E9]; ne += 1
+        S9 = _lat_start_feats(s2, st, toks, win)
+        if any(x == x0 for f, x in S9): XS += [f for f, x in S9]; YS += [int(x == x0) for f, x in S9]; ns += 1
+    _EPI['lat_ix']['aug'] = None; _EPI['lat_ix']['cache'] = {}
+    if ne < 50 or ns < 50: _EPI['lat'] = None; return f"too few items (end {ne}, start {ns})"
+    _EPI['lat'] = {'e': _lat_lr(XE, YE), 's': _lat_lr(XS, YS), 'k': int(getattr(cfg, 'inf_epi_lattice_k', 8)), 'win': win}
+    return f"{len(made)} swapped items (end {ne}, start {ns}), byte classes {len(set(_EPI['cls'].values()))}"
+
+
+def _lat_starts(c, n):
+    """kra165t: the top-k token starts by the learned start score (positions < n)"""
+    L = _EPI['lat']; st, toks = _lat_toks(c); S9 = [(f, x) for f, x in _lat_start_feats(c, st, toks, L['win']) if x < n]
+    if not S9: return []
+    sc = _lat_score(L['s'], [f for f, x in S9]); o = sorted(range(len(S9)), key=lambda i: -sc[i])
+    return [S9[i][1] for i in o[:L['k']]]
+
+
+def _lat_end(c, p):
+    """kra165t: the answer from start p - the end the learned end chooser scores highest; None when p is not a token start"""
+    L = _EPI['lat']; st, toks = _lat_toks(c); k = next((i for i, (x, y, g) in enumerate(toks) if x == p), None)
+    if k is None: return None
+    E9 = _lat_end_feats(c, st, toks, k)
+    if not E9: return None
+    sc = _lat_score(L['e'], [f for f, y in E9]); return bytes(c[p:E9[int(np.argmax(sc))][1]])
+
+
 def _qtick(k):
     """kra165r QUERY TIMING (inf_epi_qtime): device-synchronised time per stage of the memory query, summed over a precompute; None starts"""
     if not _EPI.get('qtime'): return
@@ -378,6 +537,12 @@ def _ns_mask(c, n, p=None):
     """kra165n NAME-START POINTER (inf_epi_ptr_nstart): the positions the pointer may choose - where the byte reader's name spans start in
     the context (and, in training, the answer's own start); None when off or the context has no span"""
     if not _EPI.get('nstart'): return None
+    if _EPI.get('lat') is not None:                                            # kra165t: the learned start shortlist (training: + the answer's start)
+        try:
+            xs = _lat_starts(c, n)
+            if p is not None and 0 <= p < n: xs.append(p)
+            if xs: m = torch.zeros(n, dtype=torch.bool); m[xs] = True; return m
+        except Exception: pass
     xs = [x for x, t in _wspans(c, len(c), 'names', int(_EPI.get('win', 6))) if x < n]
     if _EPI.get('tokstart'): xs = sorted(set(xs) | {a for a, b, g in _tok_spans(c) if a < n})   # kra165r: + every token start
     if p is not None and 0 <= p < n: xs.append(p)
@@ -1238,6 +1403,15 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+        _EPI['lat'] = None
+        if int(getattr(cfg, 'inf_epi_lattice', 0)):                            # kra165t LEARNED START SHORTLIST + END CHOOSER (swapped self-made items)
+            try:
+                tl9 = time.time(); LXl = LX9 if LX9 is not None else _lex_index(txts, Si)
+                if LXl is None: print(f"  [ANSWER LATTICE | visit {vis + 1}] no byte reader yet: off this sleep", flush=True)
+                else:
+                    ml9 = _lat_fit(cfg, txts, LXl, win, int(cfg.seed) + 7717 + vis, excl=set(str(e.get('A', '')).encode('latin-1', 'replace') for e in (hf or [])[:300] if e.get('A')))
+                    print(f"  [ANSWER LATTICE | visit {vis + 1}] (kra165t inf_epi_lattice) {ml9}; start shortlist top {int(getattr(cfg, 'inf_epi_lattice_k', 8))}, end chooser over 1-6 tokens [{time.time() - tl9:.0f}s]", flush=True)
+            except Exception as e9: _EPI['lat'] = None; print(f"  [ANSWER LATTICE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
         uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb])
         Cr = _mean_states(model, uw, cap)                                      # SECOND KEY: each distinct window re-read alone
