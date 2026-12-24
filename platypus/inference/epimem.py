@@ -632,10 +632,18 @@ def _ptr_sc(P, fq, fk, c, q=None):
     positions right after 4+ question bytes join the candidate starts); scores on the training scale (/ 8) when the alignment is on"""
     sc = P['Wk'](fk) @ P['Wq'](fq)
     a9, am9 = _ptr_al(P, c, q, sc.shape[0], sc.device)
-    if a9 is not None: sc = sc / 8.0 + a9
     m = _ns_mask(c, sc.shape[0])
     if m is not None and am9 is not None: m = m.to(sc.device) | am9
+    if a9 is not None: sc = _zs(sc, m) + a9                                   # kra168: the pointer's own score standardised over the candidates
     return sc.masked_fill(~m.to(sc.device), float('-inf')) if m is not None else sc
+
+
+def _zs(x, m=None):
+    """kra168: scores standardised over the candidate positions (mask m; last dim), so the alignment term is on the same scale"""
+    if m is None: m = torch.ones_like(x, dtype=torch.bool)
+    m = m.to(x.device); mf = m.float(); n = mf.sum(-1, keepdim=True).clamp(min=1.0)
+    mu = (x * mf).sum(-1, keepdim=True) / n; var = (((x - mu) * mf) ** 2).sum(-1, keepdim=True) / n
+    return (x - mu) / var.clamp(min=1e-6).sqrt()
 
 
 def _ptr_start_acc(model, items, cap):
@@ -694,7 +702,7 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
             for W_ in (P['Wq'], P['Wk']): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
     AL9 = None
     if int(getattr(cfg, 'inf_epi_ptr_align', 0)):                             # kra168 QUESTION ALIGNMENT: two learned weights (match length, repeats the question)
-        if P.get('al') is None: P['al'] = torch.zeros(2, device=dev, requires_grad=True)
+        if P.get('al') is None: P['al'] = torch.tensor([1.0, -0.5], device=dev, requires_grad=True)   # prior: a match helps, repeating the question hurts
         else: P['al'] = P['al'].detach().to(dev).requires_grad_(True)
         AL9 = [_align_feats(it[0], it[1], fk.shape[0]) for (fq, fk), it in zip(Fz, items)]
     pg9 = [{'params': list(P['Wq'].parameters()) + list(P['Wk'].parameters()), 'lr': 3e-3}] + ([{'params': [P['al']], 'lr': 0.05}] if AL9 is not None else [])
@@ -717,14 +725,15 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
                 if not len(bi): continue
                 K9 = pad_sequence([Fz[int(i)][1] for i in bi], batch_first=True).float(); L9 = LK9[bi].to(dev)
                 lg = torch.einsum('bld,bd->bl', P['Wk'](K9), P['Wq'](FQ9[bi].to(dev))) / 8.0
-                if AL9 is not None:                                            # kra168: + the alignment term
-                    A9 = pad_sequence([AL9[int(i)].t() for i in bi], batch_first=True).to(dev)
-                    lg = lg + (A9[:, :lg.shape[1]] * P['al'][None, None, :]).sum(-1)
-                lg = lg.masked_fill(torch.arange(K9.shape[1], device=dev)[None, :] >= L9[:, None], float('-inf'))
+                V9 = torch.arange(K9.shape[1], device=dev)[None, :] < L9[:, None]
                 if NS9 is not None:                                            # kra165n: name starts (+ the answer's start) only
                     MS9 = pad_sequence([NS9[int(i)] for i in bi], batch_first=True, padding_value=False).to(dev)
                     if MS9.shape[1] < lg.shape[1]: MS9 = F.pad(MS9, (0, lg.shape[1] - MS9.shape[1]), value=False)
-                    lg = lg.masked_fill(~MS9[:, :lg.shape[1]], float('-inf'))
+                    V9 = V9 & MS9[:, :lg.shape[1]]
+                if AL9 is not None:                                            # kra168: standardised pointer score + the alignment term
+                    A9 = pad_sequence([AL9[int(i)].t() for i in bi], batch_first=True).to(dev)
+                    lg = _zs(lg, V9) + (A9[:, :lg.shape[1]] * P['al'][None, None, :]).sum(-1)
+                lg = lg.masked_fill(~V9, float('-inf'))
                 loss = F.cross_entropy(lg, PP9[bi].to(dev)); opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
     with torch.enable_grad():
         for st in (range(0) if bat9 else range(steps)):
@@ -733,9 +742,9 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
                 fq, fk = Fz[i]; p = items[i][2]
                 if p >= fk.shape[0]: continue
                 lg = P['Wk'](fk) @ P['Wq'](fq)
-                if AL9 is not None: lg = lg + 8.0 * (P['al'][:, None] * AL9[i].to(dev)).sum(0)   # kra168 (scaled back by the / 8 below)
                 m9 = _ns_mask(items[i][0], lg.shape[0], p)
                 if m9 is not None and AL9 is not None: m9 = m9 | (AL9[i][0] >= AL_MIN)   # kra168
+                if AL9 is not None: lg = 8.0 * (_zs(lg, m9) + (P['al'][:, None] * AL9[i].to(dev)).sum(0))   # kra168 (scaled back by the / 8 below)
                 if m9 is not None: lg = lg.masked_fill(~m9.to(lg.device), float('-inf'))
                 if i in NG: lg = torch.cat([lg] + [P['Wk'](fkn) @ P['Wq'](fqn) for fqn, fkn in NG[i]])   # one softmax over every recalled sentence
                 loss = loss + F.cross_entropy((lg / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
