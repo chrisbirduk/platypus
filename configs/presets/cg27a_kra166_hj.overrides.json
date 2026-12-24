@@ -723,7 +723,7 @@
  "inf_epi_lattice_k": 8,
  "inf_epi_lattice_inv": 1,
  "inf_bytes_sep_class_v1": 1,
- "inf_bytes_sep_prov": 1,
+ "inf_bytes_sep_prov": 0,
  "inf_epi_lattice_nostart": 1,
  "inf_epi_selfteach": 1
 }
