@@ -688,6 +688,8 @@ class Config:
     inf_epi_selfteach_rows=8       #     practice rows per question-row step
     inf_epi_selfteach_w=0.5        #     their weight
     inf_epi_selfteach_grad=2       #     sleeps running the trunk alone must be right to graduate
+    inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
+    inf_kmc_rulej_excite_steps=1500  # kra169: training steps of each consequence model
     inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
     inf_epi_selfteach_release_grad=2  # kra168d: sleeps running the trunk alone must be right before a graduated fact is RELEASED (GPU kra168b: released after 2, 0.38 still answered)
     inf_epi_selfteach_release=0    #     kra166b: 1 = a graduated fact's sentence leaves the episodic memory (store item flagged 'epirel'; the store itself unchanged)

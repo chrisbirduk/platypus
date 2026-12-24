@@ -1369,6 +1369,68 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                               f"COMPOSITE C {m(oR['c'])} (direct {m(oJ['c'])}) | PURE FAMILIES {m(oR['pure'])} (direct {m(oJ['pure'])}) | NULL {m(oR['null'])} (direct {m(oJ['null'])}) | "
                               f"AUC right-vs-never-read {aucR:.2f} (direct {auc:.2f}){inv}{dr}", flush=True)
                     except Exception as e8: print(f"  [ROUTE J, RESIDUAL | visit {vis + 1}] failed: {type(e8).__name__}: {str(e8)[:200]}", flush=True)
+                if int(getattr(cfg, 'inf_kmc_rulej_excite', 0)):               # 24 Dec kra169 WORLD-MODEL READOUT: CONSEQUENCES OF COUNTERFACTUAL EDITS (readout only; offline
+                    try:                                                       #   cca/excite_world: continuation 0.35 vs excitation 1.00 on synthetic codes). Chains from the
+                        Zd7 = Z.detach(); g7 = torch.Generator().manual_seed(int(cfg.seed) + 7101); CH7 = []; RB7 = {}   #   RECORDED facts: A -r1-> B -r2-> C (a rule r3 = r2 o r1).
+                        for ri7, (r3, (r1, r2)) in enumerate(sorted(rules.items())):   #   An EDIT sets r1(A) := B' (B' any recorded name with an r2 fact); its CONSEQUENCE is
+                            if r1 not in rel9 or r2 not in rel9: continue      #   C' = r2(B'). A consequence model W(code A, code of B, rule) -> code of C (MLP, InfoNCE over
+                            R2 = {}                                            #   the recorded names, tau 0.05) trained on CONTINUATION (only chains as read) or EXCITATION
+                            for a, b in rel9[r2]:                              #   (half the training rows random counterfactual edits), tested on held-out subjects (a fifth)
+                                if a in NI and b in DP: R2.setdefault(a, b)    #   with random edits, and on their unedited chains. Reference: route J's own operators
+                            bs7 = [b for b in R2 if b in NI]                   #   applied to the edited bridge (r2's operator on B').
+                            if len(bs7) < 5: continue
+                            RB7[ri7] = (r2, bs7, R2)
+                            CH7 += [(ri7, a, b, R2[b]) for a, b in rel9[r1] if a in NI and b in R2 and b in NI]
+                        subj7 = sorted({a for ri, a, b, c in CH7}); pm7 = torch.randperm(len(subj7), generator=g7).tolist(); teS7 = {subj7[i] for i in pm7[:max(1, len(subj7) // 5)]}
+                        tr7 = [x for x in CH7 if x[1] not in teS7]; te7 = [x for x in CH7 if x[1] in teS7]
+                        if len(tr7) < 20 or len(te7) < 5 or not RB7: raise ValueError(f'too few chains ({len(tr7)} train, {len(te7)} test, {len(RB7)} rules)')
+                        NR7 = max(RB7) + 1; DIz = Zd7[DI]
+                        def inp7(ri, a, b): return torch.cat([Zd7[NI[a]], Zd7[NI[b]], F.one_hot(torch.tensor(ri), NR7).float().to(Z.device)])
+                        def edit7(ri, b):                                      # a random counterfactual bridge for rule ri, not the one read
+                            r2, bs, R2 = RB7[ri]
+                            for _ in range(8):
+                                b2 = bs[int(torch.randint(0, len(bs), (1,), generator=g7))]
+                                if b2 != b: return b2
+                            return None
+                        def fit7(exc):
+                            with torch.random.fork_rng(devices=[]):
+                                torch.manual_seed(int(cfg.seed) + 7103); net = torch.nn.Sequential(torch.nn.Linear(2 * D9 + NR7, 256), torch.nn.GELU(), torch.nn.Linear(256, 256), torch.nn.GELU(), torch.nn.Linear(256, D9)).to(Z.device)
+                            o7 = torch.optim.Adam(net.parameters(), lr=1e-3); g8 = torch.Generator().manual_seed(int(cfg.seed) + 7105)
+                            with torch.enable_grad():
+                                for _ in range(int(getattr(cfg, 'inf_kmc_rulej_excite_steps', 1500))):
+                                    ix = torch.randint(0, len(tr7), (min(256, len(tr7)),), generator=g8).tolist(); Ri7 = []; Ai7 = []; Bi7 = []; Y7 = []
+                                    for i in ix:
+                                        ri, a, b, c = tr7[i]
+                                        if exc and float(torch.rand(1, generator=g8)) < 0.5:
+                                            b2 = edit7(ri, b)
+                                            if b2 is not None: b, c = b2, RB7[ri][2][b2]
+                                        Ri7.append(ri); Ai7.append(NI[a]); Bi7.append(NI[b]); Y7.append(DP[c])
+                                    X7 = torch.cat([Zd7[Ai7], Zd7[Bi7], F.one_hot(torch.tensor(Ri7, device=Z.device), NR7).float()], -1)
+                                    l7 = F.cross_entropy(F.normalize(net(X7), dim=-1) @ DIz.t() / 0.05, torch.tensor(Y7, device=Z.device))
+                                    o7.zero_grad(); l7.backward(); o7.step()
+                            net.eval(); return net
+                        EDT7 = []
+                        for ri, a, b, c in te7:
+                            b2 = edit7(ri, b)
+                            if b2 is not None: EDT7.append((ri, a, b, c, b2, RB7[ri][2][b2]))
+                        def score7(f):                                         # f(ri, a, b) -> predicted name; (edits: new consequence right, still the OLD one, unedited right)
+                            ne = [f(ri, a, b2) == c2 for ri, a, b, c, b2, c2 in EDT7 if c2 != c]; no = [f(ri, a, b2) == c for ri, a, b, c, b2, c2 in EDT7 if c2 != c]
+                            un = [f(ri, a, b) == c for ri, a, b, c in te7]
+                            return f"edits: NEW consequence {m(ne)}, still the OLD one {m(no)} | unedited {m(un)}"
+                        def viaW(net): return lambda ri, a, b: DN[int((F.normalize(net(inp7(ri, a, b)[None]), dim=-1) @ DIz.t()).argmax())]
+                        Wc7 = fit7(False); We7 = fit7(True)
+                        with torch.no_grad():
+                            sC = score7(viaW(Wc7)); sE = score7(viaW(We7))
+                            def viaOP(ri, a, b):
+                                r2 = RB7[ri][0]
+                                if r2 not in OP: return None
+                                return DN[int((F.normalize(app(OP[r2], Zd7[NI[b]]), dim=-1) @ DIz.t()).argmax())]
+                            sO = score7(viaOP)
+                        print(f"  [WORLD MODEL: CONSEQUENCES OF EDITS | visit {vis + 1}] (kra169 readout) {len(CH7)} recorded chains A-r1->B-r2->C over {len(RB7)} rules; held-out subjects "
+                              f"{len(teS7)} ({len(te7)} chains, {len(EDT7)} random edits r1(A) := B'), C' the nearest of {len(DN)} recorded names (chance {1 / max(1, len(DN)):.3f}) || "
+                              f"CONTINUATION (trained on chains as read): {sC} || EXCITATION (half the training rows counterfactual edits): {sE} || "
+                              f"route J's r2 operator on the edited bridge (reference): {sO}", flush=True)
+                    except Exception as e7: print(f"  [WORLD MODEL: CONSEQUENCES OF EDITS | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
                 E2F = None; E2T = None
                 if int(getattr(cfg, 'inf_kmc_rulej_e2', 0)):                  # 6 Dec kra82 READOUT: LATENT SEARCH BY ENERGY (offline litests/energy_select.py: never-read
                     try:                                                       #   grandchildren 0.76-0.77, after a change 0.89-1.00, against 0.11-0.15 for a direct predictor):
