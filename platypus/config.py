@@ -672,6 +672,15 @@ class Config:
                                    #   swapped self-made items (invented answers put into stored sentences; no gold, no word list); replaces the join rules
     inf_epi_lattice_k=8
     inf_epi_lattice_n=3000
+    inf_epi_selfteach=0            # kra166 SELF-TEACHING AND GRADUATION: 1 = each sleep the model quizzes itself on facts it has only read (cloze from a stored
+                                   #   sentence's first byte-reader name span to a later one) through its own memory path; answers the memory gets right become
+                                   #   practice rows for the next wake (half the facts, by hash, a never-practised control group); a fact the trunk answers alone
+                                   #   (store off) inf_epi_selfteach_grad sleeps running graduates (no more rows; releasable, counted); held-back items excluded
+    inf_epi_selfteach_n=300        #     new facts quizzed each sleep
+    inf_epi_selfteach_cap=900      #     facts tracked across sleeps (the most recent kept)
+    inf_epi_selfteach_rows=8       #     practice rows per question-row step
+    inf_epi_selfteach_w=0.5        #     their weight
+    inf_epi_selfteach_grad=2       #     sleeps running the trunk alone must be right to graduate
     inf_epi_lattice_nostart=0      # kra165w: 1 = the learned START shortlist off (the pointer keeps the byte reader's name starts, as kra165o; GPU kra165v
                                    #   visit 1: stage-2 F1 0.28 vs kra165o 0.34, wrong place 0.57 vs 0.52, TIME F1 0.18 vs 0.37); the end chooser stays; the stage-2
                                    #   readout adds a LATTICE ATTRIBUTION (start shortlist / name starts x end chooser / rule ends, same questions); 0 = kra165t

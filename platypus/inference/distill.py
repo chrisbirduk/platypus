@@ -4490,6 +4490,18 @@ def distill_wake_loss(model, cfg):
                 hc9 = torch.stack([Hc9[j, len(vv9[j][0]) - 1] for j in ok9]).float(); hp9 = torch.stack([Hp9[j, len(vv9[j][1]) - 1] for j in ok9]).float()
                 from platypus.inference.realchain import align_loss as _alr9
                 a9 = _alr9(hc9, hp9, cfg); loss = loss + rwa9 * a9; D.setdefault('rwa', []).append(float(a9.detach()))
+        st9 = model.__dict__.get('_selft'); k9 = int(getattr(cfg, 'inf_epi_selfteach_rows', 8)) if int(getattr(cfg, 'inf_epi_selfteach', 0)) else 0
+        if st9 and k9 > 0:                                                     # kra166 SELF-TEACHING: practice rows of facts the memory answered right
+            try:                                                               #   in the last sleep (question -> answer bytes, cross-entropy on the answer)
+                it9 = [st9[int(i)] for i in rs.choice(len(st9), min(k9, len(st9)), replace=False)]
+                X9, _ = _ws_batch(model, [q + a for q, a, s9 in it9]); lg9 = _ws_run(model, X9, int(it9[0][2]), grad_=True); t9 = 0.0; c9 = 0
+                for r9, (q, a, s9) in enumerate(it9):
+                    p0 = len(q) - 1; n_ = min(len(a), lg9.shape[1] - p0)
+                    if n_ > 0: t9 = t9 + F.cross_entropy(lg9[r9, p0:p0 + n_].float(), X9[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); c9 += n_
+                if c9: l9 = t9 / c9; loss = loss + float(getattr(cfg, 'inf_epi_selfteach_w', 0.5)) * l9; D.setdefault('stl', []).append(float(l9.detach()))
+            except Exception as e9:
+                _fail('inference.distill:selfteach')
+                if not D.get('err9'): D['err9'] = 1; print(f"  [SELF-TEACHING] a practice step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
         for pk_, lk_ in (('lf', 'al_lf'), ('para', 'al_pa')):                 # LABEL-FREE ALIGNMENT (never-asked facts) and PARAPHRASE ALIGNMENT (taught facts asked
             lfp_ = (D.get(pk_) or {}).get(sl) if aw > 0 else None             #   with a merged paraphrase of their relation): questions with no answer bytes and
             if not lfp_: continue                                              #   no cross-entropy -> the stored declaration's state

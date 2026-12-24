@@ -1418,6 +1418,72 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
             f"(where it holds the answer {f2(pt_rec_h)})" + ("".join(" || " + x for x in extra)))
 
 
+def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis):
+    """kra166 SELF-TEACHING AND GRADUATION (inf_epi_selfteach): in each sleep the model quizzes itself on facts it has only READ - a cloze from
+    a stored sentence's first byte-reader name span to a later one - through its own memory path (recall -> pointer). Answers the memory gets
+    right (checked against the recalled source; no labels) become PRACTICE ROWS for the trunk's next wake (the testing effect; the memory as
+    teacher). A fact the trunk answers ALONE (store off) in inf_epi_selfteach_grad sleeps running GRADUATES: no more rows; its sentence is
+    releasable from the memory (counted; not released). Half the facts (by hash) are a CONTROL group: quizzed and scored, never practised.
+    Held-back readout items (their sentences, subjects and answers) are excluded."""
+    import random as _r, zlib as _z
+    from platypus.inference.closed_form import _ws_batch, _ws_run, _XDG
+    t0 = time.time(); n_new = int(getattr(cfg, 'inf_epi_selfteach_n', 300)); capn = int(getattr(cfg, 'inf_epi_selfteach_cap', 900))
+    G = int(getattr(cfg, 'inf_epi_selfteach_grad', 2)); L0 = int(getattr(cfg, 'seq_len', 256)); slot = int(_XDG.get('cur') or 0)
+    ST = _EPI.setdefault('stq', {}); rs = _r.Random(int(cfg.seed) + 6161 + vis)
+    srcb = b'\n'.join(bytes(it[2]) for it in RTs if len(it) > 2 and it[2])
+    have = set()
+    for i9 in rs.sample(range(len(txts)), min(len(txts), 6 * n_new)):
+        if len(have) >= n_new: break
+        b = bytes(txts[i9])
+        if len(b) < 24 or (srcb and b[:48] in srcb): continue
+        sp = _wspans(b, len(b), 'names', win)
+        if len(sp) < 2: continue
+        k = rs.randrange(1, len(sp)); x0 = sp[0][0]; x, t = sp[k]; a = b[x:t + 1]; q = b[x0:x]
+        if len(q) < 8 or len(a) < 3 or a in EX9 or b[sp[0][0]:sp[0][1] + 1] in EX9: continue
+        q = q[-max(8, L0 - len(a) - 48):]; key = (q, a)
+        if key in ST or key in have: continue
+        have.add(key)
+    for key in have:
+        ST[key] = {'grp': 'P' if _z.crc32(key[0] + b'|' + key[1]) % 2 == 0 else 'C', 'run': 0, 'grad': False, 'row': False, 'seen': 0, 'mem': 0, 'tr0': None}
+    if len(ST) > capn:                                                         # keep the most recent tracked facts
+        for key in list(ST)[:len(ST) - capn]: del ST[key]
+    keys = list(ST); qs = [k[0] for k in keys]; an_ = [k[1] for k in keys]
+    if not keys: return f"  [SELF-TEACHING | visit {vis + 1}] (kra166) no facts to quiz"
+    hk = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
+    try:
+        with torch.no_grad(): R = query(qs)
+        mem = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win)
+    finally: hk.remove()
+    mok = [m is not None and _sq_norm(m) == _sq_norm(a) for m, a in zip(mem, an_)]
+    tok = []
+    with torch.no_grad():                                                      # the trunk ALONE (store off): every answer byte its top prediction
+        for j in range(0, len(keys), 32):
+            bt = keys[j:j + 32]; X, _ = _ws_batch(model, [q + a for q, a in bt]); lg = _ws_run(model, X, slot)
+            for r9, (q, a) in enumerate(bt):
+                p0 = len(q) - 1; n_ = len(a)
+                tok.append(bool(p0 + n_ <= lg.shape[1] and bool((lg[r9, p0:p0 + n_].argmax(-1) == X[r9, p0 + 1:p0 + 1 + n_]).all())))
+    m = lambda v: f"{np.mean(v):.2f}" if len(v) else 'n/a'
+    pr = [o for k, o in zip(keys, tok) if ST[k]['row']]; cr = [o for k, o in zip(keys, tok) if ST[k]['grp'] == 'C' and ST[k]['mem'] and not ST[k]['grad'] and ST[k]['seen']]
+    p0r = [ST[k]['tr0'] for k in keys if ST[k]['row'] and ST[k]['tr0'] is not None]; c0r = [ST[k]['tr0'] for k, o in zip(keys, tok) if ST[k]['grp'] == 'C' and ST[k]['mem'] and not ST[k]['grad'] and ST[k]['seen'] and ST[k]['tr0'] is not None]
+    newg = 0; rows = []
+    for k, mo, to in zip(keys, mok, tok):
+        e = ST[k]
+        if e['seen'] == 0: e['tr0'] = to                                       # the trunk alone when first quizzed (before any practice)
+        e['seen'] += 1; e['mem'] = int(mo); e['run'] = e['run'] + 1 if to else 0
+        if not e['grad'] and e['run'] >= G: e['grad'] = True; newg += 1
+        e['row'] = bool(mo and e['grp'] == 'P' and not e['grad'])
+        if e['row']: rows.append((k[0], k[1], slot))
+    model.__dict__['_selft'] = rows
+    ng = sum(1 for e in ST.values() if e['grad']); gP = sum(1 for e in ST.values() if e['grad'] and e['grp'] == 'P'); gC = ng - gP
+    nP = sum(1 for e in ST.values() if e['grp'] == 'P'); nC = len(ST) - nP
+    return (f"  [SELF-TEACHING | visit {vis + 1}] (kra166 inf_epi_selfteach) {len(keys)} facts it has only read quizzed through its own memory "
+            f"({len(have)} new; held-back readout items excluded): MEMORY right {m(mok)} | trunk ALONE right {m(tok)} || TESTING EFFECT (trunk alone, "
+            f"memory-checked facts, now vs when first quizzed): PRACTISED {m(pr)} (was {m(p0r)}, n {len(pr)}) vs CONTROL {m(cr)} (was {m(c0r)}, n {len(cr)}) || "
+            f"GRADUATED (trunk alone right {G} sleeps running): {ng} in all ({newg} this sleep; practice group {gP} of {nP}, control {gC} of {nC}); "
+            f"their sentences releasable from the memory (not released) || next wake: {len(rows)} practice rows, {int(getattr(cfg, 'inf_epi_selfteach_rows', 8))} a "
+            f"question-row step, weight {float(getattr(cfg, 'inf_epi_selfteach_w', 0.5))} [{time.time() - t0:.0f}s]")
+
+
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
@@ -1741,6 +1807,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                                 except Exception as e9: print(f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                     finally: hk8.remove()
                 except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+            if int(getattr(cfg, 'inf_epi_selfteach', 0)) and _EPI.get('ptr') is not None:   # kra166 SELF-TEACHING AND GRADUATION
+                try: print(_selfteach(model, cfg, query, txts, Si, cap, win, EX9, list(RT9) + list(RT2), vis), flush=True)
+                except Exception as e9: print(f"  [SELF-TEACHING | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
             rs8 = _EPI.get('relstat') or [0, 0]; rr8 = f"; relation re-rank changed {rs8[0]} of {rs8[1]} recalls this sleep" + (f" (errors: {rs8[2:][:2]})" if len(rs8) > 2 else '') if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0 else ''
             _EPI['relstat'] = [0, 0]
             print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}{rr8}{FA9}", flush=True)
@@ -1891,6 +1960,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if int(getattr(cfg, 'inf_epi_rt3', 0)):
                     try: print(_rt3_readout(model, cfg, query, txts, Si, cap, win, RT2, RT9, vis), flush=True)
                     except Exception as e9: print(f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+                if int(getattr(cfg, 'inf_epi_selfteach', 0)):                  # kra166 SELF-TEACHING AND GRADUATION
+                    try: print(_selfteach(model, cfg, query, txts, Si, cap, win, EX9, list(RT9) + list(RT2), vis), flush=True)
+                    except Exception as e9: print(f"  [SELF-TEACHING | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                 an9 = _ptr_answer(model, cfg, [q for q, a in te], Rte, txts, Si, cap, win)
                 ok9 = [x == a[:-1].strip() for x, (q, a) in zip(an9, te)]; okr9 = [o for o, x in zip(ok9, an9) if x is not None]
                 ant9 = _ptr_answer(model, cfg, [q for q, a in tr[:200]], Rtr[:200], txts, Si, cap, win)
