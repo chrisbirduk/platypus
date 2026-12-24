@@ -691,6 +691,14 @@ class Config:
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
     inf_kmc_rulej_excite_steps=1500  # kra169: training steps of each consequence model
     inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
+    inf_epi_ptr_mix=0               # kra170 MIXTURE JOINT SCORING: P(answer) = sum over recalled sentences of P(sentence | question, the hybrid recall score / T) x P(answer | sentence)
+    inf_epi_ptr_mix_t=1.0           # kra170: the mixture temperature before the recall fit sets it
+    inf_epi_ptr_temp=0              # kra170 LEARNED TEMPERATURE of the pointer's z-scored trunk term (z over n candidates is at most sqrt(n - 1))
+    inf_epi_ptr_end=0               # kra170 END POINTER: a learned end given the start (trunk states + boundary features, the rule end as a prior), trained on taught facts' gold ends
+    inf_epi_pointer_shift=0.0       # kra170 SHIFTED WORDINGS: share of self-made pointer questions with the first unit dropped / another sentence before / the last unit dropped
+    inf_epi_recall_fit=0            # kra170 FITTED RECALL WEIGHTS: relation and BM25 weights + the mixture temperature, grid-searched each sleep on taught facts
+    inf_epi_recall_fit_n=800        # kra170: taught facts used by the recall fit
+    inf_epi_ptr_fzcache=0           # kra170 FEATURE CACHE: the pointer's trunk states reused across a sleep's readout variants (same answers, less time)
     inf_epi_selfteach_release_grad=2  # kra168d: sleeps running the trunk alone must be right before a graduated fact is RELEASED (GPU kra168b: released after 2, 0.38 still answered)
     inf_epi_selfteach_release=0    #     kra166b: 1 = a graduated fact's sentence leaves the episodic memory (store item flagged 'epirel'; the store itself unchanged)
     inf_epi_lattice_nostart=0      # kra165w: 1 = the learned START shortlist off (the pointer keeps the byte reader's name starts, as kra165o; GPU kra165v
