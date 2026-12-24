@@ -666,6 +666,10 @@ class Config:
                                    #   swapped self-made items (invented answers put into stored sentences; no gold, no word list); replaces the join rules
     inf_epi_lattice_k=8
     inf_epi_lattice_n=3000
+    inf_epi_lattice_inv=0          # kra165u WORD-FREE INVENTED ANSWERS for the lattice's swapped items: 0 = invented syllables (kra165t); 1 = new units
+                                   #   sampled from a byte 3-gram model of the byte reader's own name-span units of each learned byte class, the classes
+                                   #   and answer lengths (1-3 units) drawn as the TAUGHT facts' answers start and run (no syllable list, no digit or
+                                   #   capital rule); syllables when fewer than 20 taught answers
     inf_epi_qtime=0                # kra165r QUERY TIMING readout: the step-2 precompute's time by stage of the memory query (device-synchronised)
     inf_epi_ans_unit=0             # kra165r: an answer starting at a token that is not a name: the longest run of 1-4 tokens (inner separator between) that
                                    #   recurs as a unit in the stored sentences ('1980 Summer Olympics'), else the token alone

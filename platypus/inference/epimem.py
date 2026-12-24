@@ -438,7 +438,49 @@ def _lat_score(M, X):
     mu, sd, w, b = M; return (((torch.tensor(np.array(X), dtype=torch.float32) - mu) / sd) @ w + b).tolist()
 
 
-def _lat_fit(cfg, txts, LX, win, seed, excl=()):
+def _lat_inv_model(smp, LX, win, ans, IN):
+    """kra165u (inf_epi_lattice_inv 1): WORD-FREE INVENTED ANSWERS - a byte 3-gram model per learned byte class of the byte reader's own
+    name-span units (rare: 2 to inf_df stored sentences), sampled with the classes and lengths of the TAUGHT answers. Offline (24 Dec, 272
+    Re-DocRED questions, given the start, 3 seeds): end exact 0.78/0.78/0.77 vs invented syllables 0.77/0.76/0.77 vs the rule 0.65; spliced real
+    units instead of new ones 0.71. Returns (sampler, note) or (None, note)"""
+    import collections as _co
+    from platypus.inference import bytenames as _bn
+    cl = _EPI.get('cls', {}); K = int(_EPI.get('lat_K', 8)); mx = int(_bn._BY.get('mx', 40)); df = LX['df']
+    ast, alen = _co.Counter(), _co.Counter()
+    for a in ans:
+        st, tk = _lat_toks(a)
+        if tk: ast[cl.get(st[tk[0][0]], K)] += 1; alen[min(3, len(tk))] += 1
+    if sum(alen.values()) < 20: return None, f"invented syllables (only {sum(alen.values())} taught answers)"
+    byc = _co.defaultdict(set)
+    for s in smp[:3000]:
+        st, tk = _lat_toks(s)
+        for x, t in _wspans(s, len(s), 'names', win):
+            for p_, q_, g_ in tk:
+                u = st[p_:q_]
+                if p_ >= x and q_ <= t + 1 and len(u) >= 3 and IN not in u and 2 <= df.get(u.encode('latin-1'), 0) <= mx: byc[cl.get(u[0], K)].add(u)
+    ncl = [k for k, v in byc.items() if len(v) >= 20 and ast[k]]
+    if not ncl: return None, "invented syllables (no learned class with 20+ name units)"
+    wcl = [ast[k] for k in ncl]; NK = sorted(alen); NW = [alen[k] for k in NK]; GM = {}
+    for k in ncl:
+        g = _co.defaultdict(_co.Counter)
+        for u in byc[k]:
+            w = '\x02\x02' + u + '\x03'
+            for i in range(2, len(w)): g[w[i - 2:i]][w[i]] += 1
+        GM[k] = {c: (list(n_.keys()), list(n_.values())) for c, n_ in g.items()}
+    LU = {k: sorted(byc[k]) for k in ncl}
+    def part(r):
+        k = r.choices(ncl, wcl)[0]; g = GM[k]; ctx = '\x02\x02'; out = ''
+        for _ in range(14):
+            ks, ws = g[ctx]; ch = r.choices(ks, ws)[0]
+            if ch == '\x03': break
+            out += ch; ctx = ctx[1] + ch
+        return out or r.choice(LU[k])
+    def inv(r):
+        return IN.join(part(r) for _ in range(r.choices(NK, NW)[0])).encode('latin-1')
+    return inv, f"learned-unit inventions ({sum(len(v) for v in LU.values())} name units in {len(ncl)} classes, from {sum(alen.values())} taught answers)"
+
+
+def _lat_fit(cfg, txts, LX, win, seed, excl=(), ans=()):
     """kra165t LEARNED START SHORTLIST + END CHOOSER (inf_epi_lattice): SWAPPED SELF-MADE ITEMS from the stored sentences - a byte-reader name
     span (not the first) replaced by an INVENTED answer (1-3 name parts of invented syllables, or a digit string), its copies put into 1-4
     other stored sentences so it recurs as a unit; the exact start and end are known (no gold label, no word list). Offline (23 Dec, Re-DocRED
@@ -455,6 +497,10 @@ def _lat_fit(cfg, txts, LX, win, seed, excl=()):
         if t < 0.25: return str(r.randint(1000, 2025)).encode()
         if t < 0.32: return (str(r.randint(1, 28)) + IN + ''.join(r.choice(syl) for _ in range(r.randint(2, 3))).capitalize() + IN + str(r.randint(1000, 2025))).encode('latin-1')
         k = r.choice([1, 1, 2, 2, 3]); return IN.encode('latin-1').join(''.join(r.choice(syl) for _ in range(r.randint(2, 3))).capitalize().encode() for _ in range(k))
+    note = 'invented syllables'
+    if int(getattr(cfg, 'inf_epi_lattice_inv', 0)):                            # kra165u: word-free invented answers from learned units
+        inv2, note = _lat_inv_model(smp, LX, win, [bytes(a) for a in ans], IN)
+        if inv2 is not None: inv = inv2
     pool = list(range(len(txts))); rs.shuffle(pool); made, aug = [], []
     for i in pool:
         if len(made) >= n: break
@@ -479,7 +525,7 @@ def _lat_fit(cfg, txts, LX, win, seed, excl=()):
     _EPI['lat_ix']['aug'] = None; _EPI['lat_ix']['cache'] = {}
     if ne < 50 or ns < 50: _EPI['lat'] = None; return f"too few items (end {ne}, start {ns})"
     _EPI['lat'] = {'e': _lat_lr(XE, YE), 's': _lat_lr(XS, YS), 'k': int(getattr(cfg, 'inf_epi_lattice_k', 8)), 'win': win}
-    return f"{len(made)} swapped items (end {ne}, start {ns}), byte classes {len(set(_EPI['cls'].values()))}"
+    return f"{len(made)} swapped items (end {ne}, start {ns}), byte classes {len(set(_EPI['cls'].values()))}, answers: {note}"
 
 
 def _lat_starts(c, n):
@@ -1412,7 +1458,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 tl9 = time.time(); LXl = LX9 if LX9 is not None else _lex_index(txts, Si)
                 if LXl is None: print(f"  [ANSWER LATTICE | visit {vis + 1}] no byte reader yet: off this sleep", flush=True)
                 else:
-                    ml9 = _lat_fit(cfg, txts, LXl, win, int(cfg.seed) + 7717 + vis, excl=set(str(e.get('A', '')).encode('latin-1', 'replace') for e in (hf or [])[:300] if e.get('A')))
+                    ml9 = _lat_fit(cfg, txts, LXl, win, int(cfg.seed) + 7717 + vis, excl=set(str(e.get('A', '')).encode('latin-1', 'replace') for e in (hf or [])[:300] if e.get('A')), ans=[str(e.get('A', '')).encode('latin-1', 'replace') for e in (fs or [])[:400] if e.get('A')])
                     print(f"  [ANSWER LATTICE | visit {vis + 1}] (kra165t inf_epi_lattice) {ml9}; start shortlist top {int(getattr(cfg, 'inf_epi_lattice_k', 8))}, end chooser over 1-6 tokens [{time.time() - tl9:.0f}s]", flush=True)
             except Exception as e9: _EPI['lat'] = None; print(f"  [ANSWER LATTICE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
