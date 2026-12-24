@@ -700,6 +700,7 @@ class Config:
     inf_kmc_rulej_excite_steps=1500  # kra169: training steps of each consequence model
     inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
     inf_epi_drift_plato=0           # kra171b PLATO'S KEY readouts (arXiv 2612.33762): centred rotation + scale in the KEY DRIFT GRID; chained maps over two sleeps vs direct
+    inf_epi_shape_prior=0           # kra172 TRUNK SHAPE PRIOR readout (paraphrases): + lam x log P_trunk(the candidate start's first byte | the question alone)
     inf_epi_trunk_ends=0            # kra172 TRUNK ENDS readout: candidate answer ends scored by the trunk reading 'sentence question answer.' (no new weights)
     inf_epi_twostep_beam=0          # kra171 TWO STEPS, BEAM readout: hop 1's top k answers (joint scoring) each ask hop 2, p1 x p2 summed by final string (0 = off)
     inf_epi_softgate=0              # kra171 SOFT FAMILIARITY GATE readout: no abstention before recall; confidence x g(surprise of the unknown span) >= t, vs the hard gate

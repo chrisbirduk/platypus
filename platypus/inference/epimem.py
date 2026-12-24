@@ -685,6 +685,10 @@ def _ptr_sc(P, fq, fk, c, q=None):
     positions right after 4+ question bytes join the candidate starts); scores on the training scale (/ 8) when the alignment is on"""
     sc = P['Wk'](fk) @ P['Wq'](fq)
     a9, am9 = _ptr_al(P, c, q, sc.shape[0], sc.device)
+    SP9 = _EPI.get('shape_prior')                                              # kra172 TRUNK SHAPE PRIOR (readout): + lam x log P_trunk(the start's first byte | the
+    if SP9 is not None and q is not None and bytes(q) in SP9:                  #   question alone) - the trunk's own guess of the answer's shape (digit, capital ...)
+        cb9 = torch.tensor(list(bytes(c)[:sc.shape[0]]) + [32] * max(0, sc.shape[0] - len(c)), device=sc.device, dtype=torch.long)
+        sc = sc + float(_EPI.get('shape_lam', 1.0)) * SP9[bytes(q)].to(sc.device)[cb9]
     m = _ns_mask(c, sc.shape[0])
     if m is not None and am9 is not None: m = m.to(sc.device) | am9
     if a9 is not None: sc = _zs(sc, m) * _ptemp(P) + a9                       # kra168: the pointer's own score standardised over the candidates (kra170: x a learned temperature)
@@ -1419,6 +1423,19 @@ def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
                 if fl9: _EPI[fl9] = sv9[0]
                 _EPI['al_subj'] = sv9[1]
                 if P8 is not None and sv9[2] is not None: P8['al'] = sv9[2]
+        if int(getattr(cfg, 'inf_epi_shape_prior', 0)):                     # kra172 TRUNK SHAPE PRIOR on the paraphrased questions (offline: a shape prior
+            try:                                                               #   from same-relation questions + nearness 0.68 vs nearest name 0.28 - here the
+                from platypus.inference.closed_form import _ws_batch, _ws_run  #   prior is the TRUNK's next-byte guess after the question, label-free)
+                SPd = {}
+                for j9 in range(0, len(qs), 32):
+                    bq = [bytes(x) for x in qs[j9:j9 + 32]]; X9, _ = _ws_batch(model, bq)
+                    with torch.no_grad(): lg9 = _ws_run(model, X9, 0).float()
+                    for r9, x in enumerate(bq): SPd[x] = torch.log_softmax(lg9[r9, min(len(x), lg9.shape[1]) - 1], -1).cpu()
+                for lam9 in (0.5, 1.0, 2.0):
+                    _EPI['shape_prior'] = SPd; _EPI['shape_lam'] = lam9
+                    try: an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold); pa9.append(f"TRUNK SHAPE PRIOR x {lam9:g}: EM {m(e8)}, F1 {m(f8)}")
+                    finally: _EPI['shape_prior'] = None
+            except Exception as e9x: pa9.append(f"TRUNK SHAPE PRIOR failed {e9x!r}"[:120])
         if pa9: out.append("PARAPHRASED, each kra168c part off (same questions): " + ' | '.join(pa9))
     else: out.append("PARAPHRASED: no items")
     return f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] (kra165k) " + " || ".join(out)
