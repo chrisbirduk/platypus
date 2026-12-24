@@ -672,6 +672,10 @@ class Config:
                                    #   swapped self-made items (invented answers put into stored sentences; no gold, no word list); replaces the join rules
     inf_epi_lattice_k=8
     inf_epi_lattice_n=3000
+    inf_epi_ptr_align=0            # kra168 QUESTION ALIGNMENT: 1 = the pointer adds a learned term per start position: log(1 + bytes of the question ending right
+                                   #   before it in the context) and whether the start repeats the question (byte matching; the trunk lacks precise lookup)
+    inf_epi_ptr_joint=0            # kra168 JOINT ANSWER SCORING: 1 = one softmax over every position of every recalled sentence; the top positions' answers
+    inf_epi_ptr_joint_k=8          #   with the same string summed; the answer is the most probable string (its probability kept for calibration readouts)
     inf_epi_selfteach=0            # kra166 SELF-TEACHING AND GRADUATION: 1 = each sleep the model quizzes itself on facts it has only read (cloze from a stored
                                    #   sentence's first byte-reader name span to a later one) through its own memory path; answers the memory gets right become
                                    #   practice rows for the next wake (half the facts, by hash, a never-practised control group); a fact the trunk answers alone

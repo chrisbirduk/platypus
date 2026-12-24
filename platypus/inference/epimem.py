@@ -599,9 +599,42 @@ def _ns_mask(c, n, p=None):
     m = torch.zeros(n, dtype=torch.bool); m[xs] = True; return m
 
 
-def _ptr_sc(P, fq, fk, c):
-    """the pointer's scores over the context's positions (kra165n: name starts only, when on)"""
-    sc = P['Wk'](fk) @ P['Wq'](fq); m = _ns_mask(c, sc.shape[0])
+def _align_feats(c, q, n):
+    """kra168 QUESTION ALIGNMENT (inf_epi_ptr_align): per context position p (n of them), [log(1 + bytes of the question that end right before
+    p in the context: their longest common suffix, spaces at the end ignored, capped at 64), 1 if the 5 bytes from p occur in the question
+    (a start that repeats the question)] - the precise in-context lookup a recurrent trunk lacks; byte matching only (no words)"""
+    c = bytes(c); qs = bytes(q).rstrip(); F9 = torch.zeros(2, n)
+    if len(qs) < 2: return F9
+    k = min(3, len(qs)); tail = qs[-k:]; i = c.find(tail)
+    while i >= 0:
+        e = i + k; m = 0                                                       # the question's last bytes end at e; the answer may start at e (+ spaces)
+        while m < 64 and m < len(qs) and e - 1 - m >= 0 and c[e - 1 - m] == qs[len(qs) - 1 - m]: m += 1
+        p = e
+        while p < len(c) and c[p:p + 1] == b' ': p += 1
+        if p < n: F9[0, p] = max(float(F9[0, p]), math.log1p(m))
+        i = c.find(tail, i + 1)
+    for p in range(min(n, len(c))):
+        if c[p:p + 5] and len(c[p:p + 5]) == 5 and c[p:p + 5] in qs: F9[1, p] = 1.0
+    return F9
+
+
+AL_MIN = math.log1p(4)                                                         # kra168: 4+ question bytes right before a position make it a candidate start
+
+
+def _ptr_al(P, c, q, n, dev):
+    """kra168: (the learned alignment term (weights P['al']), the candidate starts it adds) for one context, or (None, None)"""
+    if q is None or P.get('al') is None or _EPI.get('al_off'): return None, None
+    F9 = _align_feats(c, q, n).to(dev); return (P['al'].to(dev)[:, None] * F9).sum(0), F9[0] >= AL_MIN
+
+
+def _ptr_sc(P, fq, fk, c, q=None):
+    """the pointer's scores over the context's positions (kra165n: name starts only, when on; kra168: + the question alignment term, and the
+    positions right after 4+ question bytes join the candidate starts); scores on the training scale (/ 8) when the alignment is on"""
+    sc = P['Wk'](fk) @ P['Wq'](fq)
+    a9, am9 = _ptr_al(P, c, q, sc.shape[0], sc.device)
+    if a9 is not None: sc = sc / 8.0 + a9
+    m = _ns_mask(c, sc.shape[0])
+    if m is not None and am9 is not None: m = m.to(sc.device) | am9
     return sc.masked_fill(~m.to(sc.device), float('-inf')) if m is not None else sc
 
 
@@ -610,7 +643,7 @@ def _ptr_start_acc(model, items, cap):
     P = _EPI.get('ptr')
     if P is None or not items: return float('nan')
     Fz = _ptr_feats(model, [(c, q) for c, q, p in items], cap)
-    with torch.no_grad(): return float(np.mean([int(_ptr_sc(P, fq, fk, c).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)]))
+    with torch.no_grad(): return float(np.mean([int(_ptr_sc(P, fq, fk, c, q).argmax()) == p for (fq, fk), (c, q, p) in zip(Fz, items)]))
 
 
 def _ptr_items(cfg, qa, R, txts, Si):
@@ -659,7 +692,13 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
         g = torch.Generator().manual_seed(int(cfg.seed) + 4243); P = {'Wq': torch.nn.Linear(d, 64).to(dev), 'Wk': torch.nn.Linear(d, 64).to(dev), 'fits': 0}
         with torch.no_grad():
             for W_ in (P['Wq'], P['Wk']): W_.weight.copy_(torch.randn(W_.weight.shape, generator=g).to(dev) * d ** -0.5)
-    opt = torch.optim.Adam(list(P['Wq'].parameters()) + list(P['Wk'].parameters()), lr=3e-3); g2 = torch.Generator().manual_seed(seed); lt = float('nan')
+    AL9 = None
+    if int(getattr(cfg, 'inf_epi_ptr_align', 0)):                             # kra168 QUESTION ALIGNMENT: two learned weights (match length, repeats the question)
+        if P.get('al') is None: P['al'] = torch.zeros(2, device=dev, requires_grad=True)
+        else: P['al'] = P['al'].detach().to(dev).requires_grad_(True)
+        AL9 = [_align_feats(it[0], it[1], fk.shape[0]) for (fq, fk), it in zip(Fz, items)]
+    pg9 = [{'params': list(P['Wq'].parameters()) + list(P['Wk'].parameters()), 'lr': 3e-3}] + ([{'params': [P['al']], 'lr': 0.05}] if AL9 is not None else [])
+    opt = torch.optim.Adam(pg9); g2 = torch.Generator().manual_seed(seed); lt = float('nan')
     bat9 = int(getattr(cfg, 'inf_epi_pointer_batched', 0)) and not NG       # kra165h BATCHED POINTER TRAINING: one padded pass per step (same items,
     if bat9:                                                                   #   same loss up to the order of float sums); negatives keep the loop
         from torch.nn.utils.rnn import pad_sequence
@@ -668,7 +707,9 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
         if _EPI.get('nstart'):
             NS9 = []
             for (fq, fk), it in zip(Fz, items):
-                m9 = _ns_mask(it[0], fk.shape[0], it[2]); NS9.append(m9 if m9 is not None else torch.ones(fk.shape[0], dtype=torch.bool))
+                m9 = _ns_mask(it[0], fk.shape[0], it[2]); m9 = m9 if m9 is not None else torch.ones(fk.shape[0], dtype=torch.bool)
+                if int(getattr(cfg, 'inf_epi_ptr_align', 0)): m9 = m9 | (_align_feats(it[0], it[1], fk.shape[0])[0] >= AL_MIN)   # kra168
+                NS9.append(m9)
         with torch.enable_grad():
             for st in range(steps):
                 bi = torch.randint(0, len(items), (min(32, len(items)),), generator=g2)
@@ -676,6 +717,9 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
                 if not len(bi): continue
                 K9 = pad_sequence([Fz[int(i)][1] for i in bi], batch_first=True).float(); L9 = LK9[bi].to(dev)
                 lg = torch.einsum('bld,bd->bl', P['Wk'](K9), P['Wq'](FQ9[bi].to(dev))) / 8.0
+                if AL9 is not None:                                            # kra168: + the alignment term
+                    A9 = pad_sequence([AL9[int(i)].t() for i in bi], batch_first=True).to(dev)
+                    lg = lg + (A9[:, :lg.shape[1]] * P['al'][None, None, :]).sum(-1)
                 lg = lg.masked_fill(torch.arange(K9.shape[1], device=dev)[None, :] >= L9[:, None], float('-inf'))
                 if NS9 is not None:                                            # kra165n: name starts (+ the answer's start) only
                     MS9 = pad_sequence([NS9[int(i)] for i in bi], batch_first=True, padding_value=False).to(dev)
@@ -688,14 +732,18 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
             for i in bi:
                 fq, fk = Fz[i]; p = items[i][2]
                 if p >= fk.shape[0]: continue
-                lg = P['Wk'](fk) @ P['Wq'](fq); m9 = _ns_mask(items[i][0], lg.shape[0], p)
+                lg = P['Wk'](fk) @ P['Wq'](fq)
+                if AL9 is not None: lg = lg + 8.0 * (P['al'][:, None] * AL9[i].to(dev)).sum(0)   # kra168 (scaled back by the / 8 below)
+                m9 = _ns_mask(items[i][0], lg.shape[0], p)
+                if m9 is not None and AL9 is not None: m9 = m9 | (AL9[i][0] >= AL_MIN)   # kra168
                 if m9 is not None: lg = lg.masked_fill(~m9.to(lg.device), float('-inf'))
                 if i in NG: lg = torch.cat([lg] + [P['Wk'](fkn) @ P['Wq'](fqn) for fqn, fkn in NG[i]])   # one softmax over every recalled sentence
                 loss = loss + F.cross_entropy((lg / 8.0)[None], torch.tensor([p], device=dev)); n9 += 1
             if n9: loss = loss / n9; opt.zero_grad(); loss.backward(); opt.step(); lt = float(loss)
     with torch.no_grad():
-        acc = np.mean([int(torch.cat([_ptr_sc(P, fq, fk, it[0])] + [P['Wk'](b_) @ P['Wq'](a_) for a_, b_ in NG.get(i, [])]).argmax()) == it[2]
+        acc = np.mean([int(torch.cat([_ptr_sc(P, fq, fk, it[0], it[1])] + [P['Wk'](b_) @ P['Wq'](a_) for a_, b_ in NG.get(i, [])]).argmax()) == it[2]
                        for i, ((fq, fk), it) in enumerate(zip(Fz, items))])
+    if P.get('al') is not None: P['al'] = P['al'].detach()
     return P, warm, lt, acc
 
 
@@ -748,13 +796,33 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
         room = L0 - len(q) - 40
         if room < 8: continue
         for c9 in _sents_of(r, txts, Si): items.append((c9[-room:], q)); idx.append(i)
-    ans = [None] * len(qs); best = {}
+    ans = [None] * len(qs); best = {}; jt = {}; _EPI['conf'] = [None] * len(qs)
+    joint = bool(_EPI.get('joint')) and not _EPI.get('joint_off'); kj = int(_EPI.get('joint_k', 8))
     if items:
         Fz = _ptr_feats(model, items, cap)
         with torch.no_grad():
             for (c, q), (fq, fk), i in zip(items, Fz, idx):                    # kra165d: separate reading - the most confident sentence wins
-                sc = _ptr_sc(P, fk=fk, fq=fq, c=c); m9 = float(sc.max())
+                sc = _ptr_sc(P, fk=fk, fq=fq, c=c, q=q); m9 = float(sc.max())
                 if i not in best or m9 > best[i][0]: best[i] = (m9, c, int(sc.argmax()))
+                if joint: jt.setdefault(i, []).append((c, (sc if (P.get('al') is not None and not _EPI.get('al_off')) else sc / 8.0).float().cpu()))
+        if joint:                                                              # kra168 JOINT ANSWER SCORING (inf_epi_ptr_joint): one softmax over every
+            for i, L9 in jt.items():                                           #   position of every recalled sentence; the top positions' answers, the
+                al9 = torch.cat([v for c, v in L9]); Z9 = torch.logsumexp(al9[torch.isfinite(al9)], 0) if torch.isfinite(al9).any() else None   #   same string
+                if Z9 is None: continue                                        #   summed; the answer is the most probable STRING, its probability kept
+                cand = []
+                for c, v in L9:
+                    for p9 in torch.topk(v, min(kj, len(v))).indices.tolist():
+                        if math.isfinite(float(v[p9])): cand.append((float(torch.exp(v[p9] - Z9)), c, p9))
+                cand.sort(key=lambda x: -x[0]); agg = {}; rep = {}
+                for pr, c, p9 in cand[:kj]:
+                    a9 = _ptr_extract(c, p9, win)
+                    if a9 is None: continue
+                    k9 = _sq_norm(a9); agg[k9] = agg.get(k9, 0.0) + pr; rep.setdefault(k9, a9)
+                if agg:
+                    kb = max(agg, key=agg.get); ans[i] = rep[kb]; _EPI['conf'][i] = agg[kb]
+            for i, (m9, c, p9) in best.items():
+                if ans[i] is None: ans[i] = _ptr_extract(c, p9, win)
+            return ans
         for i, (m9, c, p9) in best.items(): ans[i] = _ptr_extract(c, p9, win)
     return ans
 
@@ -864,8 +932,25 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     P = _EPI.get('ptr'); tem = tf1 = float('nan')
     if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
         ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
-        with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+        with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c, q).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
         _, e9, f9 = _sq_scores(at, gold); tem, tf1 = float(np.mean(e9)), float(np.mean(f9))
+    alro = ''
+    if P is not None and (P.get('al') is not None or _EPI.get('joint')):      # kra168 ATTRIBUTION (readout; answers unchanged): alignment and joint
+        cf9 = list(_EPI.get('conf') or [])                                     #   scoring each off, same questions; calibration of the joint confidence
+        sv8 = (_EPI.get('al_off'), _EPI.get('joint_off')); parts = []
+        try:
+            if P.get('al') is not None: parts.append(f"weights: match {float(P['al'][0]):.2f}, repeats the question {float(P['al'][1]):.2f}")
+            for ao9, jo9, nm9 in ((True, False, 'alignment OFF'), (False, True, 'joint OFF (best sentence)'), (True, True, 'both OFF (kra166)')):
+                _EPI['al_off'], _EPI['joint_off'] = ao9, jo9
+                an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold)
+                with torch.no_grad(): at8 = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c, q).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+                _, e7, f7 = _sq_scores(at8, gold); parts.append(f"{nm9}: memory EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}, TRUE source F1 {np.mean(f7):.2f}")
+        except Exception as e9x: parts.append(f'failed: {e9x!r}')
+        finally: _EPI['al_off'], _EPI['joint_off'] = sv8
+        if cf9 and any(x is not None for x in cf9):
+            ix9 = [i for i, x in enumerate(cf9) if x is not None]; hi9 = [i for i in ix9 if cf9[i] >= 0.5]; lo9 = [i for i in ix9 if cf9[i] < 0.5]
+            parts.append(f"CONFIDENCE (joint): >= 0.5 n {len(hi9)} EM {m([em[i] for i in hi9])} F1 {m([f1[i] for i in hi9])} | < 0.5 n {len(lo9)} EM {m([em[i] for i in lo9])} F1 {m([f1[i] for i in lo9])}")
+        alro = ' || POINTER ATTRIBUTION (kra168 readout, same questions): ' + ' | '.join(parts)
     latro = ''
     if _EPI.get('lat') is not None:                                            # kra165w LATTICE ATTRIBUTION (readout; answers unchanged): the same
         sv9 = (_EPI.get('lat_nostart'), _EPI.get('lat_noend')); cmb = []        #   questions with the learned start shortlist and end chooser each on / off
@@ -873,7 +958,7 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             for ns9, ne9 in ((False, False), (True, False), (False, True), (True, True)):
                 _EPI['lat_nostart'], _EPI['lat_noend'] = ns9, ne9; tx9 = ''
                 if P is not None:
-                    with torch.no_grad(): at9 = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+                    with torch.no_grad(): at9 = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c, q).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
                     _, e8, f8 = _sq_scores(at9, gold); tx9 = f", TRUE source EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}"
                 an9 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e7, f7 = _sq_scores(an9, gold)
                 cmb.append(f"starts {'NAME' if ns9 else 'SHORTLIST'} + ends {'RULE' if ne9 else 'CHOOSER'}: memory EM {np.mean(e7):.2f} F1 {np.mean(f7):.2f}{tx9}")
@@ -894,7 +979,7 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             f"(where it reads) {m([h for h, r9 in zip(hold, rd) if r9])} | exact {m(ex)} | NORMALISED EM {m(em)} | F1 {m(f1)} | pointer on the TRUE source: EM {tem:.2f}, F1 {tf1:.2f} || BY ANSWER "
             f"TYPE: " + " | ".join(ty) + f" || GOLD-RELATION pairs {sub(rx)} | other pairs {sub(ox)} || never-read subject (invented name): "
             f"memory reads {m([r[0] is not None for r in Rn])} (n {len(nq)}) || e.g. "
-            f"{[(it[0][:50].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace'), it[5]) for it in its[:3]]}" + latro)
+            f"{[(it[0][:50].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace'), it[5]) for it in its[:3]]}" + latro + alro)
 
 
 _P_LABEL = {'P6': 'head of government', 'P17': 'country', 'P19': 'place of birth', 'P20': 'place of death', 'P22': 'father', 'P25': 'mother',
@@ -997,7 +1082,7 @@ def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
         P = _EPI.get('ptr')
         if P is not None:
             ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its2]; Fz = _ptr_feats(model, ti, cap)
-            with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
+            with torch.no_grad(): at = [_ptr_extract(c, int(_ptr_sc(P, fq, fk, c, q).argmax()), win) for (c, q), (fq, fk) in zip(ti, Fz)]
             out.append(f"pointer on the TRUE source: {_span_report(at, gold, its2, m)}")
         b1, b5 = _bm25_holds(txts, qs, gold); hd = [_hold_any(r, txts, Si, g) if (r[0] is not None and r[4] >= 0) else False for r, g in zip(R, gold)]
         out.append(f"RECALL vs BM25 BASELINE (stage 2): the memory's recall holds the answer {m(hd)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f}")
@@ -1030,7 +1115,7 @@ def _rt_readout(model, cfg, query, txts, Si, cap, win, its, vis):
     P = _EPI.get('ptr'); tsr = float('nan')
     if P is not None:                                                          # the pointer given the TRUE source sentence (retrieval perfect)
         ti = [(it[2][-max(8, L0 - len(it[0]) - 40):], it[0]) for it in its]; Fz = _ptr_feats(model, ti, cap)
-        with torch.no_grad(): tsr = float(np.mean([_ptr_extract(c, int(_ptr_sc(P, fq, fk, c).argmax()), win).strip() == it[1] for (c, q), (fq, fk), it in zip(ti, Fz, its)]))
+        with torch.no_grad(): tsr = float(np.mean([_ptr_extract(c, int(_ptr_sc(P, fq, fk, c, q).argmax()), win).strip() == it[1] for (c, q), (fq, fk), it in zip(ti, Fz, its)]))
     import random as _r; rs = _r.Random(8181 + vis); nq = []                   # never-read control: the subject replaced by an invented name
     for it in its[:150]:
         nq.append(_fresh_name(rs, {it[1]}) + it[0][it[4]:])
@@ -1528,7 +1613,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['win'] = win
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['joint'] = bool(int(getattr(cfg, 'inf_epi_ptr_joint', 0))); _EPI['joint_k'] = int(getattr(cfg, 'inf_epi_ptr_joint_k', 8)); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
