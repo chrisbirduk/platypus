@@ -674,6 +674,8 @@ class Config:
     inf_epi_lattice_n=3000
     inf_epi_ptr_align=0            # kra168 QUESTION ALIGNMENT: 1 = the pointer adds a learned term per start position: log(1 + bytes of the question ending right
                                    #   before it in the context) and whether the start repeats the question (byte matching; the trunk lacks precise lookup)
+    inf_epi_ptr_align_subj=0       # kra168b SUBJECT ANCHORING: 1 = two more learned alignment features - nearness after the question's own name span in the
+                                   #   context and the first name start after it (paraphrased questions: offline nearest name after the subject 0.55 vs 0.16)
     inf_epi_ptr_joint=0            # kra168 JOINT ANSWER SCORING: 1 = one softmax over every position of every recalled sentence; the top positions' answers
     inf_epi_ptr_joint_k=8          #   with the same string summed; the answer is the most probable string (its probability kept for calibration readouts)
     inf_epi_selfteach=0            # kra166 SELF-TEACHING AND GRADUATION: 1 = each sleep the model quizzes itself on facts it has only read (cloze from a stored
@@ -685,6 +687,8 @@ class Config:
     inf_epi_selfteach_rows=8       #     practice rows per question-row step
     inf_epi_selfteach_w=0.5        #     their weight
     inf_epi_selfteach_grad=2       #     sleeps running the trunk alone must be right to graduate
+    inf_kmc_rulej_resid=0          # kra166b RESIDUAL ROUTE J readout: each relation as A + f_r(A) beside the direct operator, an inverse head, drift across sleeps
+    inf_epi_selfteach_release=0    #     kra166b: 1 = a graduated fact's sentence leaves the episodic memory (store item flagged 'epirel'; the store itself unchanged)
     inf_epi_lattice_nostart=0      # kra165w: 1 = the learned START shortlist off (the pointer keeps the byte reader's name starts, as kra165o; GPU kra165v
                                    #   visit 1: stage-2 F1 0.28 vs kra165o 0.34, wrong place 0.57 vs 0.52, TIME F1 0.18 vs 0.37); the end chooser stays; the stage-2
                                    #   readout adds a LATTICE ATTRIBUTION (start shortlist / name starts x end chooser / rule ends, same questions); 0 = kra165t
