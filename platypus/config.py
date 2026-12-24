@@ -676,6 +676,7 @@ class Config:
                                    #   before it in the context) and whether the start repeats the question (byte matching; the trunk lacks precise lookup)
     inf_epi_ptr_align_subj=0       # kra168b SUBJECT ANCHORING: 1 = two more learned alignment features - nearness after the question's own name span in the
                                    #   context and the first name start after it (paraphrased questions: offline nearest name after the subject 0.55 vs 0.16)
+    inf_epi_ptr_wide=0             # kra168c WIDER CANDIDATE STARTS: 1 = token starts within 160 bytes after the question's own name span may start the answer
     inf_epi_ptr_joint=0            # kra168 JOINT ANSWER SCORING: 1 = one softmax over every position of every recalled sentence; the top positions' answers
     inf_epi_ptr_joint_k=8          #   with the same string summed; the answer is the most probable string (its probability kept for calibration readouts)
     inf_epi_selfteach=0            # kra166 SELF-TEACHING AND GRADUATION: 1 = each sleep the model quizzes itself on facts it has only read (cloze from a stored

@@ -218,7 +218,7 @@ def _ctx_of(r, txts, Si, ans=None):
 
 def _sents_of(r, txts, Si):
     """kra165d: the recalled sentences read one at a time (separate reading), best first; else the single context"""
-    if _EPI.get('sep') and len(r) > 7 and r[7]: return [txts[k] for k in r[7][::-1]]
+    if _EPI.get('sep') and len(r) > 7 and r[7]: return [txts[k] for k in (r[7][-1:] if _EPI.get('top1_only') else r[7][::-1])]   # kra168c: top1_only for the readout
     return [_ctx_of(r, txts, Si)]
 
 
@@ -636,7 +636,30 @@ AL_MIN = math.log1p(4)                                                         #
 def _ptr_al(P, c, q, n, dev):
     """kra168: (the learned alignment term (weights P['al']), the candidate starts it adds) for one context, or (None, None)"""
     if q is None or P.get('al') is None or _EPI.get('al_off'): return None, None
-    F9 = _align_feats(c, q, n).to(dev); return (P['al'].to(dev)[:, None] * F9).sum(0), F9[0] >= AL_MIN
+    F9 = _align_feats(c, q, n).to(dev); am = F9[0] >= AL_MIN
+    if _EPI.get('wide') and not _EPI.get('wide_off'): am = am | _wide_mask(c, q, n).to(dev)   # kra168c WIDER CANDIDATE STARTS
+    return (P['al'].to(dev)[:, None] * F9).sum(0), am
+
+
+def _wide_mask(c, q, n):
+    """kra168c WIDER CANDIDATE STARTS (inf_epi_ptr_wide): every byte-reader token start within 160 bytes after an occurrence of the question's own
+    name span (4+ bytes) may be the answer start (offline, paraphrased questions: name starts cover 0.50 of the answers, these 0.98)"""
+    m = torch.zeros(n, dtype=torch.bool)
+    try:
+        from platypus.inference import bytenames as _bn
+        c = bytes(c); qs = bytes(q).rstrip(); w = int(_EPI.get('win', 6))
+        qn = [bytes(qs[x:t + 1]) for x, t in _wspans(qs, len(qs), 'names', w) if t + 1 - x >= 4]
+        if not qn: return m
+        st = c.decode('latin-1'); tk = _bn._tokens(st, _bn._BY['SEP'], _bn._BY['INNER'], _bn._BY.get('EB') or set())
+        for A9 in qn:
+            i9 = c.find(A9)
+            while i9 >= 0:
+                e9 = i9 + len(A9)
+                for x, y, g in tk:
+                    if e9 <= x <= e9 + 160 and x < n: m[x] = True
+                i9 = c.find(A9, i9 + 1)
+    except Exception: pass
+    return m
 
 
 def _ptr_sc(P, fq, fk, c, q=None):
@@ -730,6 +753,7 @@ def _ptr_train(model, cfg, items, cap, steps, seed):
             for (fq, fk), it in zip(Fz, items):
                 m9 = _ns_mask(it[0], fk.shape[0], it[2]); m9 = m9 if m9 is not None else torch.ones(fk.shape[0], dtype=torch.bool)
                 if int(getattr(cfg, 'inf_epi_ptr_align', 0)): m9 = m9 | (_align_feats(it[0], it[1], fk.shape[0])[0] >= AL_MIN)   # kra168
+                if _EPI.get('wide'): m9 = m9 | _wide_mask(it[0], it[1], fk.shape[0])   # kra168c
                 NS9.append(m9)
         with torch.enable_grad():
             for st in range(steps):
@@ -968,8 +992,11 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             cmb7 = [(True, False, False, False, 'alignment OFF'), (False, True, False, False, 'joint OFF (best sentence)'), (True, True, False, False, 'both OFF (kra166)')]
             if _EPI.get('lat') is not None: cmb7.append((False, False, True, False, 'END CHOOSER OFF (rule ends)'))
             if sv7[1]: cmb7.append((False, False, False, True, 'SUBJECT ANCHORING OFF'))
+            cmb7 += [(False, False, False, False, 'TOP-1 RECALLED SENTENCE ONLY')] if _EPI.get('sep') else []
+            cmb7 += [(False, False, False, False, 'WIDER STARTS OFF')] if _EPI.get('wide') else []
             for ao9, jo9, ne9, so9, nm9 in cmb7:
                 _EPI['al_off'], _EPI['joint_off'] = ao9, jo9; _EPI['lat_noend'] = ne9 or sv7[0]; _EPI['al_subj'] = (not so9) and sv7[1]
+                _EPI['top1_only'] = nm9 == 'TOP-1 RECALLED SENTENCE ONLY'; _EPI['wide_off'] = nm9 == 'WIDER STARTS OFF'
                 if so9 and P.get('al') is not None: P['_al4'] = P['al']; P['al'] = P['al'][:2]
                 an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold)
                 with torch.no_grad(): pp8 = [int(_ptr_sc(P, fq, fk, c, q).argmax()) for (c, q), (fq, fk) in zip(ti, Fz)]
@@ -977,7 +1004,7 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
                 sr8 = [bytes(c[p8:p8 + len(g8)]) == bytes(g8) for (c, q), p8, g8 in zip(ti, pp8, gold)]   # the chosen START is the gold answer's
                 _, e7, f7 = _sq_scores(at8, gold); parts.append(f"{nm9}: memory EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}, TRUE source F1 {np.mean(f7):.2f}, start right {np.mean(sr8):.2f}")
                 if P.get('_al4') is not None: P['al'] = P.pop('_al4')
-            _EPI['lat_noend'], _EPI['al_subj'] = sv7
+            _EPI['lat_noend'], _EPI['al_subj'] = sv7; _EPI['top1_only'] = False; _EPI['wide_off'] = False
         except Exception as e9x: parts.append(f'failed: {e9x!r}')
         finally:
             _EPI['al_off'], _EPI['joint_off'] = sv8
@@ -1137,6 +1164,22 @@ def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
         an = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); ex, em, f1 = _sq_scores(an, gold); b1, b5 = _bm25_holds(txts, qs, gold)
         out.append(f"PARAPHRASED gold-relation questions (n {len(p3)}, 'The <relation> of <subject> is '): memory reads {m(rd)} | recall holds the answer {m(hd)} "
                    f"| EM {m(em)}, F1 {m(f1)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f} || e.g. {[(it[0][:60].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace')) for it in p3[:2]]}")
+        pa9 = []                                                               # kra168c: the same paraphrased questions with each new part off
+        for nm9, fl9 in (('TOP-1 RECALLED SENTENCE ONLY', 'top1_only'), ('WIDER STARTS OFF', 'wide_off'), ('SUBJECT ANCHORING OFF', None)):
+            if (fl9 == 'top1_only' and not _EPI.get('sep')) or (fl9 == 'wide_off' and not _EPI.get('wide')) or (fl9 is None and not _EPI.get('al_subj')): continue
+            P8 = _EPI.get('ptr'); sv9 = (_EPI.get(fl9) if fl9 else None, _EPI.get('al_subj'), P8.get('al') if P8 else None)
+            try:
+                if fl9: _EPI[fl9] = True
+                else:
+                    _EPI['al_subj'] = False
+                    if P8 is not None and P8.get('al') is not None: P8['al'] = P8['al'][:2]
+                an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold); pa9.append(f"{nm9}: EM {m(e8)}, F1 {m(f8)}")
+            except Exception as e9x: pa9.append(f"{nm9}: failed {e9x!r}"[:120])
+            finally:
+                if fl9: _EPI[fl9] = sv9[0]
+                _EPI['al_subj'] = sv9[1]
+                if P8 is not None and sv9[2] is not None: P8['al'] = sv9[2]
+        if pa9: out.append("PARAPHRASED, each kra168c part off (same questions): " + ' | '.join(pa9))
     else: out.append("PARAPHRASED: no items")
     return f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] (kra165k) " + " || ".join(out)
 
@@ -1687,7 +1730,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         _passes(model, txts, cap, ep)
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
-        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['joint'] = bool(int(getattr(cfg, 'inf_epi_ptr_joint', 0))); _EPI['al_subj'] = bool(int(getattr(cfg, 'inf_epi_ptr_align_subj', 0))); _EPI['joint_k'] = int(getattr(cfg, 'inf_epi_ptr_joint_k', 8)); _EPI['win'] = win
+        lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['joint'] = bool(int(getattr(cfg, 'inf_epi_ptr_joint', 0))); _EPI['al_subj'] = bool(int(getattr(cfg, 'inf_epi_ptr_align_subj', 0))); _EPI['wide'] = bool(int(getattr(cfg, 'inf_epi_ptr_wide', 0))); _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))) or _EPI.get('sep', False); _EPI['joint_k'] = int(getattr(cfg, 'inf_epi_ptr_joint_k', 8)); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
             except Exception as e9: print(f"  [EPISODIC MEMORY | visit {vis + 1}] lexical index failed: {type(e9).__name__}: {e9}"[:300], flush=True)
