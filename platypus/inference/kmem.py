@@ -1592,9 +1592,16 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         GG9 = model.__dict__.setdefault('_gist_gate', {})       #   of the gist (prequential probe); a relation the gist codes no better than the store is
                         GF9 = [(a, RL9.index(r), b) for r in RL9 if GG9.get(r, {}).get('on', True) for a, b in RG9[r] if a in NI and b in NI and not ho9(a, r)]   #   left to the store (kra174)
                         model.__dict__['_gist'] = {'facts': GF9, 'rels': RL9, 'names': sorted(NI), 'comp': [RL9.index(r) for r in CP9 if r in RL9]}
+                        if int(getattr(cfg, 'inf_gist_hardneg', 0)):          # kra176b HARD NEGATIVES: every relation's recorded answers (other answers of the same
+                            ra9 = {}                                           #   relation are the wake's hard negatives - without them the gist can win by naming
+                            for a_, ri_, b_ in GF9: ra9.setdefault(ri_, set()).add(b_)   #   the relation's answer TYPE; GPU kra174 'is overseen by' 3.7 bits ~ 13 candidates)
+                            model.__dict__['_gist']['ans'] = {k_: sorted(v_) for k_, v_ in ra9.items()}
                         if int(getattr(cfg, 'inf_gist_bank', 0)):             # kra175 (off by default): every recorded name's code as the wake's extra NEGATIVES
                             try:                                               #   (the test picks among all of them; the wake compared with ~48 batch names)
-                                nb8 = sorted(NI); model.__dict__['_gist']['bank'] = (nb8, _gist_z(model, cfg, K, nb8).detach())
+                                nb8 = sorted(NI)
+                                if int(getattr(cfg, 'inf_gist_bank_centre', 0)):   # kra176b: RAW bank codes, centred in the wake on their OWN mean (the live codes on a
+                                    model.__dict__['_gist']['bank'] = (nb8, _kma_tcode(model, K, nb8).float().detach(), 'raw')   #   running live mean): a shared shift of the
+                                else: model.__dict__['_gist']['bank'] = (nb8, _gist_z(model, cfg, K, nb8).detach())   #   live codes no longer beats the sleep's stale bank
                             except Exception: pass
                         an9 = ''                                               # kra175 DIAGNOSTIC: how alike the raw codes are (offline small model 0.03)
                         try:
@@ -1649,12 +1656,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                         gb9 = float(-lp9[torch.arange(len(hf9)), torch.tensor([DP[b] for a, b in hf9], device=lp9.device)].mean()) / np.log(2)
                                     nf9 = len(RG9[r]); pb9 = 2 * Zr9.shape[1] * kk9 * 16; sv9 = sb9 - gb9
                                     g0 = GG9.setdefault(r, {'on': True, 'bad': 0}); g0['bad'] = (g0['bad'] + 1) if sv9 <= 0 else 0
-                                    if g0['bad'] >= 2: g0['on'] = False
+                                    if g0['bad'] >= int(getattr(cfg, 'inf_gist_gate_strikes', 2)): g0['on'] = False   # kra176b: strikes before STORE ONLY (1 = from the first judgement)
                                     elif sv9 > 0: g0['on'] = True
                                     tot9[0] += nf9 * sb9; tot9[1] += nf9 * gb9 + pb9; tot9[2] += pb9
                                     cells9.append(f"'{r}' n {len(hf9)}: gist {gb9:.2f} vs store {sb9:.2f} bits a fact (saves {sv9:+.2f}; predictor {pb9} bits, repaid after "
                                                   + (f"{pb9 / sv9:.0f} facts" if sv9 > 0 else 'never') + f"; {nf9} facts) -> {'GIST' if g0['on'] else 'STORE ONLY (fail closed)'}"
-                                                  + (f" (worse {g0['bad']} of 2)" if g0['on'] and g0['bad'] else ''))
+                                                  + (f" (worse {g0['bad']} of {int(getattr(cfg, 'inf_gist_gate_strikes', 2))})" if g0['on'] and g0['bad'] else ''))
                                 md9 = (" || MDL GATE (held-out share " + f"{HQ9:g}, never trained by the gist): " + ' | '.join(cells9)
                                        + (f" || DESCRIPTION LENGTH of these relations: store {tot9[0]:.0f} bits vs gist (coded facts + predictors) {tot9[1]:.0f} bits" if tot9[0] else ''))
                             except Exception as e8: md9 = f" || MDL GATE unavailable ({type(e8).__name__}: {str(e8)[:120]})"

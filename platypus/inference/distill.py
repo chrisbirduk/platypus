@@ -4535,13 +4535,27 @@ def distill_wake_loss(model, cfg):
                     kc9 = min(len(fc9), int(round(cs9 * kg9)))                 #   the facts; ~250 composite presentations a sleep vs ~35k offline)
                     it9 = [fc9[int(i)] for i in rs.choice(len(fc9), kc9, replace=False)] + it9[:max(0, kg9 - kc9)]
                 nmz = gs9['names']; ex9n = [nmz[int(i)] for i in rs.choice(len(nmz), min(16, len(nmz)), replace=False)]
-                un9 = list(dict.fromkeys([a for a, r, b in it9] + [b for a, r, b in it9] + ex9n)); ui9 = {n: j for j, n in enumerate(un9)}
+                hn9 = []; kh9 = int(getattr(cfg, 'inf_gist_hardneg', 0)); an9 = gs9.get('ans') or {}
+                if kh9 > 0 and an9:                                            # kra176b HARD NEGATIVES: other recorded answers of the batch's relations (live codes,
+                    rr9 = sorted({r for a, r, b in it9}); pr9 = max(1, kh9 // max(1, len(rr9)))   #   gradient on), so the gist must name WHICH answer, not its type
+                    for r_ in rr9:
+                        L9 = an9.get(r_) or []
+                        if L9: hn9 += [L9[int(i)] for i in rs.choice(len(L9), min(pr9, len(L9)), replace=False)]
+                un9 = list(dict.fromkeys([a for a, r, b in it9] + [b for a, r, b in it9] + ex9n + hn9)); ui9 = {n: j for j, n in enumerate(un9)}
                 nb9 = [n.encode('latin-1', 'replace') for n in un9]
                 X9, _ = _ws_batch(model, [b'About ' + n + b'.' for n in nb9]); _, H9 = _ws_hidden(model, lambda: _ws_run(model, X9, 0, grad_=True))
                 if H9 is not None:
                     zc9 = torch.stack([H9[j, 5:5 + len(nb9[j])].float().mean(0) for j in range(len(nb9))])
-                    mu9 = model.__dict__.get('_gist_mu') if int(getattr(cfg, 'inf_gist_centre', 0)) else None
-                    if mu9 is not None: zc9 = zc9 - mu9.to(zc9.device)            # kra175 (off by default): centred as route J's codes (the sleep's mean)
+                    bc9 = int(getattr(cfg, 'inf_gist_bank_centre', 0))
+                    if bc9:                                                    # kra176b LIVE CENTRING: a running mean of the LIVE raw codes (no gradient; seeded from
+                        with torch.no_grad():                                  #   the sleep's mean), so a shared shift of every live code is removed, not rewarded
+                            ml9 = model.__dict__.get('_gist_mu_live'); bm9 = zc9.detach().mean(0)
+                            if ml9 is None or ml9.shape != bm9.shape: ml9 = model.__dict__.get('_gist_mu'); ml9 = bm9 if ml9 is None or ml9.shape != bm9.shape else ml9.to(bm9.device).float()
+                            ml9 = 0.9 * ml9.to(bm9.device) + 0.1 * bm9; model.__dict__['_gist_mu_live'] = ml9
+                        zc9 = zc9 - ml9
+                    else:
+                        mu9 = model.__dict__.get('_gist_mu') if int(getattr(cfg, 'inf_gist_centre', 0)) else None
+                        if mu9 is not None: zc9 = zc9 - mu9.to(zc9.device)        # kra175 (off by default): centred as route J's codes (the sleep's mean)
                     zc9 = F.normalize(zc9, dim=-1)
                     if GP is None:
                         d9 = zc9.shape[1]; k9g = int(getattr(cfg, 'inf_gist_k', 32)); g9 = torch.Generator().manual_seed(int(cfg.seed) + 173)
@@ -4566,6 +4580,7 @@ def distill_wake_loss(model, cfg):
                         kp9 = [j for j, n in enumerate(bk9[0]) if n not in ui9]   #   as extra negatives, as the test picks among all
                         if kp9:
                             zb9 = bk9[1][torch.tensor(kp9, device=bk9[1].device)].to(zc9.device).float()
+                            if len(bk9) > 2 and bk9[2] == 'raw': zb9 = F.normalize(zb9 - bk9[1].to(zc9.device).float().mean(0), dim=-1)   # kra176b: the bank on its OWN mean
                             lo9 = torch.cat([lo9, F.normalize(pa9, dim=-1) @ zb9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))], 1)
                     lg9 = F.cross_entropy(lo9, ib9); loss = loss + float(getattr(cfg, 'inf_gist_w', 0.1)) * lg9
                     gl9 = model.__dict__.setdefault('_gist_l', []); gl9.append(float(lg9.detach()))

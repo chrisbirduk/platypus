@@ -718,6 +718,9 @@ class Config:
     inf_gist_noise_read=0.0        # kra175: extra noise of this size INSIDE the gist predictor's read subspace (offline level 0.58)
     inf_gist_bank=0                # kra175: every recorded name's code (the sleep's, no gradient) as extra negatives in the gist's wake loss
     inf_gist_comp_share=0.0        # kra175: share of the gist's wake rows drawn from composite relations
+    inf_gist_bank_centre=0         # kra176b: raw bank codes centred on their own mean, live codes on a running live mean (a shared shift no longer beats a stale bank)
+    inf_gist_hardneg=0             # kra176b: this many other recorded answers of the batch's relations added as live hard negatives each gist step
+    inf_gist_gate_strikes=2        # kra176b: MDL strikes before a relation goes STORE ONLY and leaves the gist's training (1 = from the first judgement)
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
