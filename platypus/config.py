@@ -712,6 +712,8 @@ class Config:
     inf_gist_hold=0.2              # kra174: the held-out share (by hash of subject and relation)
     inf_exc_ctx_para=0.0           # kra175: share of the many-context rows asked in another phrasing the relational module merged with the fact's relation
     inf_kmc_rulej_zema_align=0     # kra175: last sleep's route J anchor codes moved into today's code space by a ridge map before smoothing
+    inf_chain_answer=0             # kra175: readout of the chaining answer path (familiar subjects only, clean-up margin, MDL gate fail-closed)
+    inf_chain_answer_m='0,0.02,0.05,0.1'   # kra175: clean-up margins reported by that readout
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits

@@ -1525,8 +1525,43 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                        f"direct right {np.mean([x[0] for x in dis]) if dis else float('nan'):.2f}, iterated right {np.mean([x[1] for x in dis]) if dis else float('nan'):.2f}")
                             else: st7 = " || STALENESS: no gist predictor yet"
                         except Exception as e8: st7 = f" || STALENESS unavailable ({type(e8).__name__}: {str(e8)[:100]})"
+                        ap7 = ''                                               # 25 Dec kra175 CHAINING ANSWER PATH (readout of the policy, not yet the live answer): answer
+                        if int(getattr(cfg, 'inf_chain_answer', 0)):           #   only (1) for a FAMILIAR subject (a recorded name; offline T4: fresh names AUC 1.00,
+                            try:                                               #   look-alikes 0.77, so the path sits behind the gate), (2) when every clean-up step is
+                                def it7m(A, rr_):                              #   clear (margin top1 - top2 cosine >= m), (3) FAIL CLOSED AT CAPACITY: the gist's direct
+                                    with torch.no_grad():                      #   answer only for a relation the MDL gate keeps; otherwise the store / abstain
+                                        v = Z[NI[A]]; mg = 9.0
+                                        for r_ in rr_:
+                                            v = app(OP[r_], v); s_ = F.normalize(v, dim=-1) @ Z[DI].t(); t2_ = s_.topk(min(2, s_.shape[0]))
+                                            b_ = DN[int(t2_.indices[0])]; mg = min(mg, float(t2_.values[0] - t2_.values[-1])); v = Z[NI[b_]]
+                                    return b_, mg
+                                MG7 = [float(x) for x in str(getattr(cfg, 'inf_chain_answer_m', '0,0.02,0.05,0.1')).split(',')]
+                                qs7 = []                                       # (subject, relations, truth, kind)
+                                for (d, l, r3, C) in tg[:300]:
+                                    if r3 in rules and all(r_ in OP for r_ in rules[r3]): qs7.append((l, list(rules[r3]), C, 'rule'))
+                                try: qs7 += [(a_, rr_, t_, 'rec2') for a_, rr_, t_ in c2] + [(a_, rr_, t_, 'rec3') for a_, rr_, t_ in c3]
+                                except NameError: pass                         # the recorded-fact chains failed above
+                                fam7 = [q for q in qs7 if q[0] in NI]; unf7 = len(qs7) - len(fam7)
+                                rs7 = [(it7m(q[0], q[1]), q) for q in fam7]
+                                cells7 = []
+                                for m_ in MG7:
+                                    an7 = [(a_ == q[2]) for (a_, mg_), q in rs7 if mg_ >= m_]
+                                    cells7.append(f"m {m_:g}: answers {len(an7)} of {len(qs7)} ({len(an7) / max(1, len(qs7)):.2f}), right {np.mean(an7) if an7 else float('nan'):.2f}")
+                                bk7 = {k_: [(a_ == q[2]) for (a_, mg_), q in rs7 if q[3] == k_ and mg_ >= MG7[min(1, len(MG7) - 1)]] for k_ in ('rule', 'rec2', 'rec3')}
+                                GG7 = model.__dict__.get('_gist_gate', {}); gp7 = model.__dict__.get('_gistP'); gd7 = []; fc7 = 0
+                                if gp7 is not None:
+                                    Zr7 = F.normalize(_kma_tcode(model, K, NM).float(), dim=-1)
+                                    for (d, l, r3, C) in tg[:300]:
+                                        if l not in NI or r3 not in gp7['rels']: continue
+                                        if not GG7.get(r3, {}).get('on', True): fc7 += 1; continue
+                                        ri7 = gp7['rels'].index(r3); U_ = gp7['U'][ri7].detach().to(Zr7.device).float(); V_ = gp7['V'][ri7].detach().to(Zr7.device).float()
+                                        with torch.no_grad(): z_ = Zr7[NI[l]]; gd7.append(DN[int((F.normalize(z_ + U_ @ (V_.t() @ z_), dim=-1) @ Zr7[DI].t()).argmax())] == C)
+                                ap7 = (f" || CHAINING ANSWER PATH (familiar subjects only, clean-up margin m, fail closed at capacity): {len(qs7)} questions, UNFAMILIAR subject -> abstain "
+                                       f"{unf7} | " + ' | '.join(cells7) + f" || at m {MG7[min(1, len(MG7) - 1)]:g} by kind: rules {mm7(bk7['rule'])}, recorded two steps {mm7(bk7['rec2'])}, "
+                                       f"recorded three steps {mm7(bk7['rec3'])} || GIST DIRECT where the MDL gate keeps the relation {mm7(gd7)}, FAIL CLOSED (gate off -> store / abstain) {fc7}")
+                            except Exception as e8: ap7 = f" || CHAINING ANSWER PATH unavailable ({type(e8).__name__}: {str(e8)[:100]})"
                         print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] (kra173) route J's first-hop operator iterated from the subject's code on the targets, "
-                              f"CLEAN-UP to the nearest recorded name between steps: two steps {mm7(h3[2])}, THREE steps {mm7(h3[3])} || no clean-up: two {mm7(h3['2u'])}, three {mm7(h3['3u'])}" + rc7 + st7, flush=True)
+                              f"CLEAN-UP to the nearest recorded name between steps: two steps {mm7(h3[2])}, THREE steps {mm7(h3[3])} || no clean-up: two {mm7(h3['2u'])}, three {mm7(h3['3u'])}" + rc7 + st7 + ap7, flush=True)
                     except Exception as e7: print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_gist', 0)):                           # 25 Dec kra173 THE GIST JEPA (MODEL CHANGE, trained in the wake by distill.py): the
                     try:                                                       #   recorded facts (A, r, B) of every relation go to the next wake, where a rank-k latent
@@ -1584,7 +1619,8 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     elif sv9 > 0: g0['on'] = True
                                     tot9[0] += nf9 * sb9; tot9[1] += nf9 * gb9 + pb9; tot9[2] += pb9
                                     cells9.append(f"'{r}' n {len(hf9)}: gist {gb9:.2f} vs store {sb9:.2f} bits a fact (saves {sv9:+.2f}; predictor {pb9} bits, repaid after "
-                                                  + (f"{pb9 / sv9:.0f} facts" if sv9 > 0 else 'never') + f"; {nf9} facts) -> {'GIST' if g0['on'] else 'STORE ONLY'}")
+                                                  + (f"{pb9 / sv9:.0f} facts" if sv9 > 0 else 'never') + f"; {nf9} facts) -> {'GIST' if g0['on'] else 'STORE ONLY (fail closed)'}"
+                                                  + (f" (worse {g0['bad']} of 2)" if g0['on'] and g0['bad'] else ''))
                                 md9 = (" || MDL GATE (held-out share " + f"{HQ9:g}, never trained by the gist): " + ' | '.join(cells9)
                                        + (f" || DESCRIPTION LENGTH of these relations: store {tot9[0]:.0f} bits vs gist (coded facts + predictors) {tot9[1]:.0f} bits" if tot9[0] else ''))
                             except Exception as e8: md9 = f" || MDL GATE unavailable ({type(e8).__name__}: {str(e8)[:120]})"

@@ -760,7 +760,8 @@
  "inf_gist_mdl": 1,
  "inf_gist_w": 0.5,
  "inf_gist_k": 8,
- "_kra175": "kra175 (in progress): kra174 + PARAPHRASE ROWS in the many-context rows (inf_exc_ctx_para 0.33: merged phrasings of the relational module; offline cca/byte_para_test both together 0.63 / 0.97 vs 0.00-0.07 either alone) + ROUTE J ANCHORS RE-ALIGNED before smoothing (inf_kmc_rulej_zema_align 1; offline drift 0.87 -> 0.97; GPU chaining 0.99 -> 0.84 at visit 3) + readouts: RECORDED-FACT CHAINS over any relations (two / three steps) and the STALENESS detector (gist direct vs iterated).",
+ "_kra175": "kra175 (in progress): kra174 + PARAPHRASE ROWS in the many-context rows (inf_exc_ctx_para 0.33: merged phrasings of the relational module; offline cca/byte_para_test both together 0.63 / 0.97 vs 0.00-0.07 either alone) + ROUTE J ANCHORS RE-ALIGNED before smoothing (inf_kmc_rulej_zema_align 1; offline drift 0.87 -> 0.97; GPU chaining 0.99 -> 0.84 at visit 3) + readouts: RECORDED-FACT CHAINS over any relations (two / three steps) and the STALENESS detector (gist direct vs iterated) + the CHAINING ANSWER PATH readout (familiar subjects only, clean-up margin, fail closed where the MDL gate drops a relation).",
  "inf_exc_ctx_para": 0.33,
- "inf_kmc_rulej_zema_align": 1
+ "inf_kmc_rulej_zema_align": 1,
+ "inf_chain_answer": 1
 }
