@@ -4530,12 +4530,19 @@ def distill_wake_loss(model, cfg):
                 if GP is not None and GP['U'].grad is not None:                #   compose (offline: learned codes + noise, direct two steps on new people 0.79-0.83)
                     GP['opt'].step(); GP['opt'].zero_grad()                    # the predictor's own step for the last wake step's gradient
                 fz9 = gs9['facts']; it9 = [fz9[int(i)] for i in rs.choice(len(fz9), min(kg9, len(fz9)), replace=False)]
+                cs9 = float(getattr(cfg, 'inf_gist_comp_share', 0.0)); fc9 = [f_ for f_ in fz9 if f_[1] in set(gs9.get('comp') or [])]
+                if cs9 > 0 and fc9:                                            # kra175 (off by default): a share of the rows from the COMPOSITE relations (~4% of
+                    kc9 = min(len(fc9), int(round(cs9 * kg9)))                 #   the facts; ~250 composite presentations a sleep vs ~35k offline)
+                    it9 = [fc9[int(i)] for i in rs.choice(len(fc9), kc9, replace=False)] + it9[:max(0, kg9 - kc9)]
                 nmz = gs9['names']; ex9n = [nmz[int(i)] for i in rs.choice(len(nmz), min(16, len(nmz)), replace=False)]
                 un9 = list(dict.fromkeys([a for a, r, b in it9] + [b for a, r, b in it9] + ex9n)); ui9 = {n: j for j, n in enumerate(un9)}
                 nb9 = [n.encode('latin-1', 'replace') for n in un9]
                 X9, _ = _ws_batch(model, [b'About ' + n + b'.' for n in nb9]); _, H9 = _ws_hidden(model, lambda: _ws_run(model, X9, 0, grad_=True))
                 if H9 is not None:
-                    zc9 = F.normalize(torch.stack([H9[j, 5:5 + len(nb9[j])].float().mean(0) for j in range(len(nb9))]), dim=-1)
+                    zc9 = torch.stack([H9[j, 5:5 + len(nb9[j])].float().mean(0) for j in range(len(nb9))])
+                    mu9 = model.__dict__.get('_gist_mu') if int(getattr(cfg, 'inf_gist_centre', 0)) else None
+                    if mu9 is not None: zc9 = zc9 - mu9.to(zc9.device)            # kra175 (off by default): centred as route J's codes (the sleep's mean)
+                    zc9 = F.normalize(zc9, dim=-1)
                     if GP is None:
                         d9 = zc9.shape[1]; k9g = int(getattr(cfg, 'inf_gist_k', 32)); g9 = torch.Generator().manual_seed(int(cfg.seed) + 173)
                         U9 = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(zc9.device).requires_grad_(True)
@@ -4545,9 +4552,21 @@ def distill_wake_loss(model, cfg):
                     ir9 = torch.tensor([r for a, r, b in it9], device=zc9.device)
                     za9 = zc9[ia9]; nz9 = float(getattr(cfg, 'inf_gist_noise', 0.5))
                     if nz9 > 0: za9 = F.normalize(za9 + nz9 * torch.randn_like(za9) / za9.shape[1] ** 0.5, dim=-1)
+                    nr9 = float(getattr(cfg, 'inf_gist_noise_read', 0.0))
+                    if nr9 > 0:                                                # kra175 (off by default): noise INSIDE the predictor's read subspace (isotropic noise
+                        with torch.no_grad():                                  #   reaches V^T z as sqrt(k/d) of its size: 0.58 offline at d 96 / k 32, 0.09 at
+                            Q9, _ = torch.linalg.qr(GP['V'][ir9].detach().float())   #   d 1088 / k 8); norm nr9 in that subspace
+                            e9 = torch.randn(Q9.shape[0], Q9.shape[2], device=za9.device); e9 = nr9 * e9 / e9.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+                        za9 = F.normalize(za9 + torch.einsum('bdk,bk->bd', Q9, e9), dim=-1)
                     pa9 = za9 + torch.einsum('bdk,bk->bd', GP['U'][ir9], torch.einsum('bdk,bd->bk', GP['V'][ir9], za9))
                     lo9 = F.normalize(pa9, dim=-1) @ zc9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))
                     lo9 = lo9.masked_fill(F.one_hot(ia9, zc9.shape[0]).bool(), float('-inf'))   # the subject itself is never its own answer
+                    bk9 = gs9.get('bank') if int(getattr(cfg, 'inf_gist_bank', 0)) else None
+                    if bk9 is not None:                                        # kra175 (off by default): every other recorded name (the sleep's codes, no gradient)
+                        kp9 = [j for j, n in enumerate(bk9[0]) if n not in ui9]   #   as extra negatives, as the test picks among all
+                        if kp9:
+                            zb9 = bk9[1][torch.tensor(kp9, device=bk9[1].device)].to(zc9.device).float()
+                            lo9 = torch.cat([lo9, F.normalize(pa9, dim=-1) @ zb9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))], 1)
                     lg9 = F.cross_entropy(lo9, ib9); loss = loss + float(getattr(cfg, 'inf_gist_w', 0.1)) * lg9
                     gl9 = model.__dict__.setdefault('_gist_l', []); gl9.append(float(lg9.detach()))
             except Exception as e9:

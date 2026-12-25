@@ -671,6 +671,20 @@ def _kma_tcode(model, K, names):
     return torch.stack([C[n] for n in names])
 
 
+def _gist_z(model, cfg, K, names):
+    """kra175: the GIST's codes - the trunk's name codes, CENTRED like route J's when inf_gist_centre (minus their mean; a large trunk's raw codes
+    share one big direction), unit length. The mean is kept for the wake (model._gist_mu)."""
+    R = _kma_tcode(model, K, names).float()
+    if int(getattr(cfg, 'inf_gist_centre', 0)): mu = R.mean(0); model.__dict__['_gist_mu'] = mu.detach(); R = R - mu
+    return F.normalize(R, dim=-1)
+
+
+def _gist_best(sc, pool_ix, a):
+    """kra175 READOUT FIX: argmax over the pool with the SUBJECT ITSELF masked (as in training; the residual z + UV^T z otherwise lands on it)"""
+    if a in pool_ix: sc = sc.clone(); sc[..., pool_ix[a]] = float('-inf')
+    return int(sc.argmax())
+
+
 def _kma_twohop_key(model, cfg, K, S_slot, fs, pool, vis, cap=60):
     """16 Nov READOUT, A MEMORY THAT RETURNS KEYS (route C, tools/key_return.py; inf_kmc_keyread): every written entry's slot address at its
     answer's first byte records the ANSWER NAME (a pointer table beside the slots' byte values); a read returns a DISTRIBUTION over answer names
@@ -1513,13 +1527,13 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         try:                                                   #   ITERATED chain; where they disagree a recent change has not reached the gist
                             gp8 = model.__dict__.get('_gistP')                 #   (offline T3: disagree on edited facts 1.00, unedited 0.00) - which is right?
                             if gp8 is not None:
-                                Zr8 = F.normalize(_kma_tcode(model, K, NM).float(), dim=-1); agr = []; dis = []
+                                Zr8 = _gist_z(model, cfg, K, NM); agr = []; dis = []
                                 for (d, l, r3, C) in tg[:300]:
                                     if r3 not in rules or r3 not in gp8['rels'] or l not in NI: continue
                                     r1, r2 = rules[r3]
                                     if r1 not in OP or r2 not in OP: continue
                                     ri8 = gp8['rels'].index(r3); U_ = gp8['U'][ri8].detach().to(Zr8.device).float(); V_ = gp8['V'][ri8].detach().to(Zr8.device).float()
-                                    with torch.no_grad(): z_ = Zr8[NI[l]]; dA = DN[int((F.normalize(z_ + U_ @ (V_.t() @ z_), dim=-1) @ Zr8[DI].t()).argmax())]
+                                    with torch.no_grad(): z_ = Zr8[NI[l]]; dA = DN[_gist_best(F.normalize(z_ + U_ @ (V_.t() @ z_), dim=-1) @ Zr8[DI].t(), DP, l)]
                                     iA = it7(l, [r1, r2], 1); (agr if dA == iA else dis).append((dA == C, iA == C))
                                 st7 = (f" || STALENESS (gist DIRECT vs ITERATED, targets): agree {len(agr)} (right {np.mean([x[1] for x in agr]) if agr else float('nan'):.2f}) | DISAGREE {len(dis)}: "
                                        f"direct right {np.mean([x[0] for x in dis]) if dis else float('nan'):.2f}, iterated right {np.mean([x[1] for x in dis]) if dis else float('nan'):.2f}")
@@ -1550,12 +1564,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 bk7 = {k_: [(a_ == q[2]) for (a_, mg_), q in rs7 if q[3] == k_ and mg_ >= MG7[min(1, len(MG7) - 1)]] for k_ in ('rule', 'rec2', 'rec3')}
                                 GG7 = model.__dict__.get('_gist_gate', {}); gp7 = model.__dict__.get('_gistP'); gd7 = []; fc7 = 0
                                 if gp7 is not None:
-                                    Zr7 = F.normalize(_kma_tcode(model, K, NM).float(), dim=-1)
+                                    Zr7 = _gist_z(model, cfg, K, NM)
                                     for (d, l, r3, C) in tg[:300]:
                                         if l not in NI or r3 not in gp7['rels']: continue
                                         if not GG7.get(r3, {}).get('on', True): fc7 += 1; continue
                                         ri7 = gp7['rels'].index(r3); U_ = gp7['U'][ri7].detach().to(Zr7.device).float(); V_ = gp7['V'][ri7].detach().to(Zr7.device).float()
-                                        with torch.no_grad(): z_ = Zr7[NI[l]]; gd7.append(DN[int((F.normalize(z_ + U_ @ (V_.t() @ z_), dim=-1) @ Zr7[DI].t()).argmax())] == C)
+                                        with torch.no_grad(): z_ = Zr7[NI[l]]; gd7.append(DN[_gist_best(F.normalize(z_ + U_ @ (V_.t() @ z_), dim=-1) @ Zr7[DI].t(), DP, l)] == C)
                                 ap7 = (f" || CHAINING ANSWER PATH (familiar subjects only, clean-up margin m, fail closed at capacity): {len(qs7)} questions, UNFAMILIAR subject -> abstain "
                                        f"{unf7} | " + ' | '.join(cells7) + f" || at m {MG7[min(1, len(MG7) - 1)]:g} by kind: rules {mm7(bk7['rule'])}, recorded two steps {mm7(bk7['rec2'])}, "
                                        f"recorded three steps {mm7(bk7['rec3'])} || GIST DIRECT where the MDL gate keeps the relation {mm7(gd7)}, FAIL CLOSED (gate off -> store / abstain) {fc7}")
@@ -1577,7 +1591,19 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         ho9 = (lambda a, r: (_z9.crc32(f"{a}|{r}".encode('latin-1', 'replace')) % 1000) < 1000 * HQ9) if MD9 else (lambda a, r: False)   #   of each relation's facts held out
                         GG9 = model.__dict__.setdefault('_gist_gate', {})       #   of the gist (prequential probe); a relation the gist codes no better than the store is
                         GF9 = [(a, RL9.index(r), b) for r in RL9 if GG9.get(r, {}).get('on', True) for a, b in RG9[r] if a in NI and b in NI and not ho9(a, r)]   #   left to the store (kra174)
-                        model.__dict__['_gist'] = {'facts': GF9, 'rels': RL9, 'names': sorted(NI)}   #   trained through the predictor and noise, direct two steps on new
+                        model.__dict__['_gist'] = {'facts': GF9, 'rels': RL9, 'names': sorted(NI), 'comp': [RL9.index(r) for r in CP9 if r in RL9]}
+                        if int(getattr(cfg, 'inf_gist_bank', 0)):             # kra175 (off by default): every recorded name's code as the wake's extra NEGATIVES
+                            try:                                               #   (the test picks among all of them; the wake compared with ~48 batch names)
+                                nb8 = sorted(NI); model.__dict__['_gist']['bank'] = (nb8, _gist_z(model, cfg, K, nb8).detach())
+                            except Exception: pass
+                        an9 = ''                                               # kra175 DIAGNOSTIC: how alike the raw codes are (offline small model 0.03)
+                        try:
+                            with torch.no_grad():
+                                Ra9 = F.normalize(_kma_tcode(model, K, DN[:1500]).float(), dim=-1); Ca9 = Ra9 @ Ra9.t(); na9 = Ca9.shape[0]
+                                Rc9 = Ra9 - Ra9.mean(0); Rc9 = F.normalize(Rc9, dim=-1); Cc9 = Rc9 @ Rc9.t()
+                                an9 = (f" || CODE GEOMETRY ({na9} recorded names): mean cosine between raw codes {float((Ca9.sum() - Ca9.diag().sum()) / (na9 * na9 - na9)):.2f}, "
+                                       f"centred {float((Cc9.sum() - Cc9.diag().sum()) / (na9 * na9 - na9)):.2f}; gist codes centred {'ON' if int(getattr(cfg, 'inf_gist_centre', 0)) else 'off'}")
+                        except Exception as e8: an9 = f" || CODE GEOMETRY unavailable ({type(e8).__name__})"   #   trained through the predictor and noise, direct two steps on new
                         GL9 = model.__dict__.get('_gist_l') or []; model.__dict__['_gist_l'] = []   #   people 0.79-0.83; fixed codes 0.06)
                         dr9 = {}                                               # READOUT, DIRECT two steps from today's codes: for each rule with recorded composites
                         for r3 in rules:                                       #   (>= 5), a ridge map r3 fitted on them (targets excluded), asked of the targets; vs
@@ -1590,19 +1616,24 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 if W9 is None:
                                     X_ = Z[[NI[a] for a, b in pr9]]; Y_ = Z[[NI[b] for a, b in pr9]]; W9 = torch.linalg.solve(X_.t() @ X_ + lam * Id, X_.t() @ Y_)
                                 ok9 = [DN[int((F.normalize(Z[NI[l]] @ W9, dim=-1) @ Z[DI].t()).argmax())] == C for l, C in tq9]
-                                gp9 = model.__dict__.get('_gistP'); okg = []
+                                gp9 = model.__dict__.get('_gistP'); okg = []; dg9 = {'U': [], 'self': [], 'top10': [], 'rank': []}
                                 if gp9 is not None and r3 in gp9['rels'] and gp9['U'].shape[1] == Z.shape[1]:
                                     ri9 = gp9['rels'].index(r3)                # kra174: by name (the relation list grows)
                                     if ri9 is not None:
                                         U_, V_ = gp9['U'][ri9].detach().to(Z.device).float(), gp9['V'][ri9].detach().to(Z.device).float()
-                                        Zr8 = F.normalize(_kma_tcode(model, K, NM).float(), dim=-1)   # kra174: the codes as the wake trains them (raw, unit length)
-                                        for l, C in tq9:
-                                            z_ = Zr8[NI[l]]; v_ = z_ + U_ @ (V_.t() @ z_); okg.append(DN[int((F.normalize(v_, dim=-1) @ Zr8[DI].t()).argmax())] == C)
-                            dr9[r3] = (np.mean(ok9), len(ok9), len(pr9), np.mean(okg) if okg else float('nan'))
+                                        Zr8 = _gist_z(model, cfg, K, NM)       # kra174: the codes as the wake trains them (kra175: centred when inf_gist_centre)
+                                        for l, C in tq9:                       # kra175: SUBJECT MASKED (the readout fix) + DIAGNOSTICS: unmasked, lands on the subject,
+                                            z_ = Zr8[NI[l]]; v_ = z_ + U_ @ (V_.t() @ z_); sc_ = F.normalize(v_, dim=-1) @ Zr8[DI].t()   #   the truth's rank
+                                            okg.append(DN[_gist_best(sc_, DP, l)] == C); g_ = int(sc_.argmax()); dg9['U'].append(DN[g_] == C); dg9['self'].append(DN[g_] == l)
+                                            if C in DP:
+                                                sm_ = sc_.clone()
+                                                if l in DP: sm_[DP[l]] = float('-inf')
+                                                rk_ = int((sm_ > sm_[DP[C]]).sum()) + 1; dg9['rank'].append(rk_); dg9['top10'].append(rk_ <= 10)
+                            dr9[r3] = (np.mean(ok9), len(ok9), len(pr9), np.mean(okg) if okg else float('nan'), dg9)
                         md9 = ''
                         if MD9:                                                # kra174 MDL READOUT: bits per HELD-OUT fact under the gist (softmax over every recorded
                             try:                                               #   name's code, temperature inf_gist_tau) vs log2(names) to store it; the predictor's own
-                                gp9 = model.__dict__.get('_gistP'); Zr9 = F.normalize(_kma_tcode(model, K, NM).float(), dim=-1); cells9 = []; tot9 = [0.0, 0.0, 0.0]   #   cost
+                                gp9 = model.__dict__.get('_gistP'); Zr9 = _gist_z(model, cfg, K, NM); cells9 = []; tot9 = [0.0, 0.0, 0.0]   #   cost
                                 sb9 = float(np.log2(max(2, len(DN)))); tau9 = float(getattr(cfg, 'inf_gist_tau', 0.1)); kk9 = int(getattr(cfg, 'inf_gist_k', 32))
                                 for r in RL9:
                                     hf9 = [(a, b) for a, b in RG9[r] if a in NI and b in NI and b in DP and ho9(a, r)]
@@ -1611,7 +1642,10 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     ri9 = gp9['rels'].index(r); U_ = gp9['U'][ri9].detach().to(Zr9.device).float(); V_ = gp9['V'][ri9].detach().to(Zr9.device).float()
                                     with torch.no_grad():
                                         za9 = Zr9[[NI[a] for a, b in hf9]]; pa9 = za9 + (za9 @ V_) @ U_.t()
-                                        lp9 = torch.log_softmax(F.normalize(pa9, dim=-1) @ Zr9[DI].t() / tau9, -1)
+                                        lq9 = F.normalize(pa9, dim=-1) @ Zr9[DI].t() / tau9   # kra175: the subject masked (as in training)
+                                        for j_, (a, b) in enumerate(hf9):
+                                            if a in DP: lq9[j_, DP[a]] = float('-inf')
+                                        lp9 = torch.log_softmax(lq9, -1)
                                         gb9 = float(-lp9[torch.arange(len(hf9)), torch.tensor([DP[b] for a, b in hf9], device=lp9.device)].mean()) / np.log(2)
                                     nf9 = len(RG9[r]); pb9 = 2 * Zr9.shape[1] * kk9 * 16; sv9 = sb9 - gb9
                                     g0 = GG9.setdefault(r, {'on': True, 'bad': 0}); g0['bad'] = (g0['bad'] + 1) if sv9 <= 0 else 0
@@ -1630,8 +1664,8 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                               f"{int(getattr(cfg, 'inf_gist_k', 32))}, noise {float(getattr(cfg, 'inf_gist_noise', 0.5)):g}, weight {float(getattr(cfg, 'inf_gist_w', 0.1)):g}, {int(getattr(cfg, 'inf_gist_rows', 16))} a step) | "
                               f"last wake's gist loss {np.mean(GL9[:50]) if GL9 else float('nan'):.3f} (first 50 steps) -> {np.mean(GL9[-50:]) if GL9 else float('nan'):.3f} (last 50; {len(GL9)} steps) || "
                               f"DIRECT TWO STEPS from today's codes on the targets (a map fitted on recorded composites): "
-                              + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f})" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')
-                              + " || by sleep: " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in GH9) + md9, flush=True)
+                              + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f} subject masked" + (f", unmasked {np.mean(v[4]['U']):.2f}, lands on the subject {np.mean(v[4]['self']):.2f}, truth in top 10 {np.mean(v[4]['top10']) if v[4]['top10'] else float('nan'):.2f}, median rank {np.median(v[4]['rank']) if v[4]['rank'] else float('nan'):.0f} of {len(DN)}" if v[4]['U'] else '') + ")" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')
+                              + " || by sleep: " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in GH9) + md9 + an9, flush=True)
                     except Exception as e7: print(f"  [GIST JEPA | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_exc_train', 0)):                      # 24 Dec kra172 SLEEP EXCITATION (MODEL CHANGE) + THE TRUNK-ALONE CONSEQUENCE TEST
                     try:                                                       #   Chains from the RECORDED facts A -r1-> B -r2-> C (rule r3 = r2 o r1). Subjects split by
