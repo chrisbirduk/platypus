@@ -694,6 +694,8 @@ class Config:
     inf_exc_k=4                    # kra172: counterfactual edits per training chain each sleep
     inf_exc_rows=8                 # kra172: rows per wake step
     inf_exc_w=0.5                  # kra172: their weight
+    inf_exc_clean=0                # kra172c: 1 = the edited bridges split by hash (rows never use a test bridge) - the clean trunk-alone test
+    inf_exc_ctx=0                  # kra172c: 1 = the true premises also trained after another recorded fact (many contexts), as many rows as the excitation rows
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits

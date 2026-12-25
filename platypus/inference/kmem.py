@@ -1477,15 +1477,29 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         if not CH7: raise ValueError('no recorded chains')
                         grp7 = lambda a: 'ECT'[_z7.crc32(enc7(a)) % 3]
                         RL7 = sorted(R2m7); arm7 = lambda r3: 'E' if (md7 == 'all_e' or (md7 == 'split' and RL7.index(r3) % 2 == 0)) else 'C'   # alternate over the rules (a hash put both rules in one arm)
+                        CL7 = int(getattr(cfg, 'inf_exc_clean', 0)); CX7 = int(getattr(cfg, 'inf_exc_ctx', 0))   # 25 Dec kra172c: CLEAN = the edited bridges split by hash too:
+                        tb7 = (lambda x: grp7(x) == 'T') if CL7 else (lambda x: True)   #   rows use only non-T bridges, the test only T bridges (offline cca/byte_ctx_test:
+                        rb7 = (lambda x: grp7(x) != 'T') if CL7 else (lambda x: True)   #   with bridges shared the trunk scored 0.98, with them held out 0.15)
                         rows7 = []
                         for (r3, r1, r2, a, b, c) in CH7:
                             if grp7(a) == 'T': continue
-                            bs = list(R2m7[r3])
+                            bs = [x for x in R2m7[r3] if rb7(x)]
+                            if not bs: continue
                             for _ in range(K7):
                                 b2 = bs[int(torch.randint(0, len(bs), (1,), generator=g7))]
                                 if b2 == b: continue
                                 c2 = R2m7[r3][b2]; cx = enc7(f"{a} {r1} {b2}. ")
                                 rows7.append(((cx + enc7(f"{a} {r3} ")) if arm7(r3) == 'E' else (cx + enc7(f"{b2} {r2} ")), enc7(c2), sl7(a)))
+                        nx7 = 0
+                        if CX7:                                                # 25 Dec kra172c MANY CONTEXTS: the true premises also asked AFTER another recorded fact
+                            FX7 = [(a, r1, b) for (r3, r1, r2, a, b, c) in CH7] + [(b, r2, c) for (r3, r1, r2, a, b, c) in CH7]   #   (offline: a fact learned in one prompt was
+                            FX7 = sorted(set(FX7))                             #   reachable from a new context 0.00 -> 0.85-0.90 when also learned after other sentences).
+                            PR7 = [(b, r2, c) for (r3, r1, r2, a, b, c) in CH7] + [(a, r1, b) for (r3, r1, r2, a, b, c) in CH7 if grp7(a) != 'T']   # never-dreamed subjects' own
+                            PR7 = sorted(set(PR7)); cap7 = max(len(rows7), 1)  #   premise stays untrained (the contamination baseline); every bridge's second hop is asked
+                            for j in torch.randperm(len(PR7), generator=g7)[:cap7].tolist():
+                                x, r, y = PR7[j]; u, ru, v = FX7[int(torch.randint(0, len(FX7), (1,), generator=g7))]
+                                if (u, ru, v) == (x, r, y): continue
+                                rows7.append((enc7(f"{u} {ru} {v}. {x} {r} "), enc7(y), sl7(x))); nx7 += 1
                         model.__dict__['_excite'] = rows7
                         def alone7(items):                                     # the trunk ALONE: every answer byte its top prediction (as self-teaching)
                             out = []
@@ -1501,7 +1515,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         te7 = []
                         for (r3, r1, r2, a, b, c) in CH7:
                             if grp7(a) != 'T': continue
-                            bs = [x for x in sorted(R2m7[r3]) if x != b]
+                            bs = [x for x in sorted(R2m7[r3]) if x != b and tb7(x)]
                             if not bs: continue
                             b2 = bs[_z7.crc32(enc7(a) + b'|' + enc7(r3)) % len(bs)]; c2 = R2m7[r3][b2]   # a FIXED edit per test subject, the same every sleep
                             if c2 == c: continue
@@ -1532,7 +1546,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 nm7 = {'E': 'excitation-dreamed', 'C': 'control-dreamed', 'T': 'never dreamed'}
                                 ct7 = ' || CONTAMINATION, the bare premise A r1 -> the true B (trunk alone): ' + ' | '.join(f"{nm7[k9]} {np.mean(v9):.2f} (n {len(v9)}; by sleep " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in HC7[k9]) + ")" for k9, v9 in sorted(kp7.items()))
                             except Exception as e9: ct7 = f" || CONTAMINATION check failed: {type(e9).__name__}: {e9}"[:160]
-                            print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} recorded chains over {len(R2m7)} rules, arms {md7}; next wake {len(rows7)} rows "
+                            print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} recorded chains over {len(R2m7)} rules, arms {md7}; next wake {len(rows7)} rows{f' ({nx7} many-context premise rows)' if CX7 else ''}; edited bridges {'HELD OUT (test bridges never in a row)' if CL7 else 'SHARED with the rows'} "
                                   f"(weight {float(getattr(cfg, 'inf_exc_w', 0.5)):g}, {int(getattr(cfg, 'inf_exc_rows', 8))} a step); TEST: {len(te7)} held-out subjects (never in a row), a fixed edit "
                                   f"each, the edit read in context, store and memory OFF || " + ' || '.join(cells) + ct7, flush=True)
                         else: print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} chains, {len(rows7)} rows next wake; no held-out test chains yet", flush=True)
