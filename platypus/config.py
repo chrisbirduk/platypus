@@ -723,6 +723,7 @@ class Config:
     inf_gist_gate_strikes=2        # kra176b: MDL strikes before a relation goes STORE ONLY and leaves the gist's training (1 = from the first judgement)
     inf_gist_stopgrad=0            # kra177: no gradient into the gist's answer / negative codes (only the subject side shapes the trunk)
     inf_gist_sleepfit=0            # kra177: predictor-only steps each sleep on frozen codes of every recorded name (0 = off)
+    inf_gist_chain=0               # kra177: composites with a rule route J found predicted by the single-hop predictors applied twice (no snap)
     inf_epi_fast=0                 # kra177: faster episodic memory build - batched span keys, length-sorted passes, no discarded segmentation (same results)
     inf_epi_timing=0               # kra177: stage timings of the episodic memory build (readout)
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)

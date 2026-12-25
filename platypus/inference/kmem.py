@@ -1592,6 +1592,9 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         GG9 = model.__dict__.setdefault('_gist_gate', {})       #   of the gist (prequential probe); a relation the gist codes no better than the store is
                         GF9 = [(a, RL9.index(r), b) for r in RL9 if GG9.get(r, {}).get('on', True) for a, b in RG9[r] if a in NI and b in NI and not ho9(a, r)]   #   left to the store (kra174)
                         model.__dict__['_gist'] = {'facts': GF9, 'rels': RL9, 'names': sorted(NI), 'comp': [RL9.index(r) for r in CP9 if r in RL9]}
+                        if int(getattr(cfg, 'inf_gist_chain', 0)):            # kra177 CHAINING GIST: a composite whose rule route J found (r3 = r2 of r1) is predicted by the
+                            model.__dict__['_gist']['chain'] = {RL9.index(r3): (RL9.index(r1), RL9.index(r2)) for r3, (r1, r2) in rules.items()   #   single-hop predictors
+                                                                if r3 in RL9 and r1 in RL9 and r2 in RL9 and r3 not in (r1, r2)}   #   applied twice, no snap (offline median rank 2 vs 4)
                         if int(getattr(cfg, 'inf_gist_hardneg', 0)):          # kra176b HARD NEGATIVES: every relation's recorded answers (other answers of the same
                             ra9 = {}                                           #   relation are the wake's hard negatives - without them the gist can win by naming
                             for a_, ri_, b_ in GF9: ra9.setdefault(ri_, set()).add(b_)   #   the relation's answer TYPE; GPU kra174 'is overseen by' 3.7 bits ~ 13 candidates)
@@ -1617,6 +1620,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 with torch.enable_grad():                      #   the wake keeps shaping the trunk). Relations the predictor has (by name); the subject masked.
                                     Zs9 = _gist_z(model, cfg, K, sorted(NI)).detach(); Is9 = {n: k for k, n in enumerate(sorted(NI))}; rx9 = {r: j for j, r in enumerate(gpS['rels'])}
                                     fs9 = [(Is9[a], rx9[RL9[ri]], Is9[b]) for a, ri, b in GF9 if RL9[ri] in rx9 and a in Is9 and b in Is9]
+                                    chS = {rx9[r3]: (rx9[r1], rx9[r2]) for r3, (r1, r2) in rules.items() if r3 in rx9 and r1 in rx9 and r2 in rx9 and r3 not in (r1, r2)} if int(getattr(cfg, 'inf_gist_chain', 0)) else {}
                                     if fs9 and gpS['U'].shape[1] == Zs9.shape[1]:
                                         U_ = gpS['U']; V_ = gpS['V']; os9 = torch.optim.Adam([U_, V_], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))); gS = torch.Generator().manual_seed(int(cfg.seed) + 177 + vis)
                                         nzS = float(getattr(cfg, 'inf_gist_noise', 0.5)); tS = float(getattr(cfg, 'inf_gist_tau', 0.1)); lS = []
@@ -1625,6 +1629,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                             bi = Ft9[torch.randint(0, len(Ft9), (min(64, len(Ft9)),), generator=gS).to(Ft9.device)]
                                             za_ = Zs9[bi[:, 0]]; za_ = F.normalize(za_ + nzS * torch.randn(za_.shape, generator=gS).to(za_.device) / za_.shape[1] ** 0.5, dim=-1) if nzS > 0 else za_
                                             pa_ = za_ + torch.einsum('bdk,bk->bd', U_[bi[:, 1]], torch.einsum('bdk,bd->bk', V_[bi[:, 1]], za_))
+                                            if chS:                            # kra177: composites by the chained single-hop predictors
+                                                mS = torch.tensor([int(r_) in chS for r_ in bi[:, 1].tolist()], device=pa_.device)
+                                                if bool(mS.any()):
+                                                    r1S = torch.tensor([chS[int(r_)][0] for r_ in bi[mS, 1].tolist()], device=pa_.device); r2S = torch.tensor([chS[int(r_)][1] for r_ in bi[mS, 1].tolist()], device=pa_.device)
+                                                    q1 = za_[mS]; q1 = F.normalize(q1 + torch.einsum('bdk,bk->bd', U_[r1S], torch.einsum('bdk,bd->bk', V_[r1S], q1)), dim=-1)
+                                                    pa_ = pa_.clone(); pa_[mS] = q1 + torch.einsum('bdk,bk->bd', U_[r2S], torch.einsum('bdk,bd->bk', V_[r2S], q1))
                                             lo_ = (F.normalize(pa_, dim=-1) @ Zs9.t() / tS).masked_fill(F.one_hot(bi[:, 0], Zs9.shape[0]).bool(), float('-inf'))
                                             ls_ = F.cross_entropy(lo_, bi[:, 2]); os9.zero_grad(); ls_.backward(); os9.step(); lS.append(float(ls_.detach()))
                                         U_.grad = None; V_.grad = None
@@ -1642,7 +1652,17 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 if W9 is None:
                                     X_ = Z[[NI[a] for a, b in pr9]]; Y_ = Z[[NI[b] for a, b in pr9]]; W9 = torch.linalg.solve(X_.t() @ X_ + lam * Id, X_.t() @ Y_)
                                 ok9 = [DN[int((F.normalize(Z[NI[l]] @ W9, dim=-1) @ Z[DI].t()).argmax())] == C for l, C in tq9]
-                                gp9 = model.__dict__.get('_gistP'); okg = []; dg9 = {'U': [], 'self': [], 'top10': [], 'rank': []}
+                                gp9 = model.__dict__.get('_gistP'); okg = []; dg9 = {'U': [], 'self': [], 'top10': [], 'rank': [], 'ch': [], 'ch10': [], 'chrk': []}
+                                if gp9 is not None and r3 in rules and all(r_ in gp9['rels'] for r_ in rules[r3]) and gp9['U'].shape[1] == Z.shape[1]:
+                                    Zc8 = _gist_z(model, cfg, K, NM); c1, c2 = (gp9['rels'].index(r_) for r_ in rules[r3])   # kra177 READOUT: the CHAINED gist (single-hop
+                                    U1, V1, U2, V2 = (gp9[k_][c_].detach().to(Z.device).float() for c_ in (c1, c2) for k_ in ('U', 'V'))   #   predictors applied twice, no snap)
+                                    for l, C in tq9:
+                                        z_ = Zc8[NI[l]]; p1 = F.normalize(z_ + U1 @ (V1.t() @ z_), dim=-1); p2 = p1 + U2 @ (V2.t() @ p1); sc_ = F.normalize(p2, dim=-1) @ Zc8[DI].t()
+                                        dg9['ch'].append(DN[_gist_best(sc_, DP, l)] == C)
+                                        if C in DP:
+                                            sm_ = sc_.clone()
+                                            if l in DP: sm_[DP[l]] = float('-inf')
+                                            rk_ = int((sm_ > sm_[DP[C]]).sum()) + 1; dg9['chrk'].append(rk_); dg9['ch10'].append(rk_ <= 10)
                                 if gp9 is not None and r3 in gp9['rels'] and gp9['U'].shape[1] == Z.shape[1]:
                                     ri9 = gp9['rels'].index(r3)                # kra174: by name (the relation list grows)
                                     if ri9 is not None:
@@ -1690,7 +1710,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                               f"{int(getattr(cfg, 'inf_gist_k', 32))}, noise {float(getattr(cfg, 'inf_gist_noise', 0.5)):g}, weight {float(getattr(cfg, 'inf_gist_w', 0.1)):g}, {int(getattr(cfg, 'inf_gist_rows', 16))} a step) | "
                               f"last wake's gist loss {np.mean(GL9[:50]) if GL9 else float('nan'):.3f} (first 50 steps) -> {np.mean(GL9[-50:]) if GL9 else float('nan'):.3f} (last 50; {len(GL9)} steps) || "
                               f"DIRECT TWO STEPS from today's codes on the targets (a map fitted on recorded composites): "
-                              + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f} subject masked" + (f", unmasked {np.mean(v[4]['U']):.2f}, lands on the subject {np.mean(v[4]['self']):.2f}, truth in top 10 {np.mean(v[4]['top10']) if v[4]['top10'] else float('nan'):.2f}, median rank {np.median(v[4]['rank']) if v[4]['rank'] else float('nan'):.0f} of {len(DN)}" if v[4]['U'] else '') + ")" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')
+                              + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f} subject masked" + (f", unmasked {np.mean(v[4]['U']):.2f}, lands on the subject {np.mean(v[4]['self']):.2f}, truth in top 10 {np.mean(v[4]['top10']) if v[4]['top10'] else float('nan'):.2f}, median rank {np.median(v[4]['rank']) if v[4]['rank'] else float('nan'):.0f} of {len(DN)}" if v[4]['U'] else '') + (f"; CHAINED single-hop predictors {np.mean(v[4]['ch']):.2f}, top 10 {np.mean(v[4]['ch10']) if v[4]['ch10'] else float('nan'):.2f}, median rank {np.median(v[4]['chrk']) if v[4]['chrk'] else float('nan'):.0f}" if v[4].get('ch') else '') + ")" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')
                               + " || by sleep: " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in GH9) + md9 + an9 + SF9, flush=True)
                     except Exception as e7: print(f"  [GIST JEPA | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_exc_train', 0)):                      # 24 Dec kra172 SLEEP EXCITATION (MODEL CHANGE) + THE TRUNK-ALONE CONSEQUENCE TEST
