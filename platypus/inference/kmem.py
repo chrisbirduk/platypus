@@ -1521,9 +1521,20 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 hs = ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in H7[am])
                                 cells.append(f"{'EXCITATION' if am == 'E' else 'CONTROL (premise asked, same tokens)'} rules (n {len(ix)}): second hop known by the trunk alone {len(kn) / len(ix):.2f} | "
                                              f"WHERE KNOWN (n {len(kn)}): NEW consequence {st[0]:.2f}, still the OLD one {st[1]:.2f} | unedited two hops from the weights {st[2]:.2f} || by sleep: {hs}")
+                            ct7 = ''                                           # kra172b CONTAMINATION CHECK (offline cca/dream_select_test: a shared model's bare facts
+                            try:                                               #   fell 0.79 -> 0.36 with counterfactual dreams): the BARE premise "A r1 " -> the TRUE B,
+                                gk7 = {}                                       #   trunk alone, for DREAMED subjects (E / C arms' training subjects) vs never dreamed (T)
+                                for (r3, r1, r2, a, b, c) in CH7:
+                                    k9 = ('T' if grp7(a) == 'T' else arm7(r3))
+                                    if len(gk7.setdefault(k9, [])) < 150: gk7[k9].append((enc7(f"{a} {r1} "), enc7(b), sl7(a)))
+                                kp7 = {k9: alone7(v9) for k9, v9 in gk7.items() if v9}; HC7 = model.__dict__.setdefault('_exc_cont', {})
+                                for k9, v9 in kp7.items(): HC7.setdefault(k9, []).append((vis + 1, float(np.mean(v9))))
+                                nm7 = {'E': 'excitation-dreamed', 'C': 'control-dreamed', 'T': 'never dreamed'}
+                                ct7 = ' || CONTAMINATION, the bare premise A r1 -> the true B (trunk alone): ' + ' | '.join(f"{nm7[k9]} {np.mean(v9):.2f} (n {len(v9)}; by sleep " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in HC7[k9]) + ")" for k9, v9 in sorted(kp7.items()))
+                            except Exception as e9: ct7 = f" || CONTAMINATION check failed: {type(e9).__name__}: {e9}"[:160]
                             print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} recorded chains over {len(R2m7)} rules, arms {md7}; next wake {len(rows7)} rows "
                                   f"(weight {float(getattr(cfg, 'inf_exc_w', 0.5)):g}, {int(getattr(cfg, 'inf_exc_rows', 8))} a step); TEST: {len(te7)} held-out subjects (never in a row), a fixed edit "
-                                  f"each, the edit read in context, store and memory OFF || " + ' || '.join(cells), flush=True)
+                                  f"each, the edit read in context, store and memory OFF || " + ' || '.join(cells) + ct7, flush=True)
                         else: print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} chains, {len(rows7)} rows next wake; no held-out test chains yet", flush=True)
                     except Exception as e7: print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
                 E2F = None; E2T = None
