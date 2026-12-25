@@ -763,11 +763,11 @@
  "_kra174": "kra174: kra173 + EXCITATION ROWS OFF (inf_exc_mode ctx_only; GPU kra172c v2-v3 clean test NEW 0.00 both arms, offline 0.15-0.25) with MANY-CONTEXT rows over EVERY recorded fact (inf_exc_ctx_all 1, 600 a sleep; kra172c v3 never-dreamed premises kept 0.81 vs 0.89-0.98 rehearsed) + MDL GATE (inf_gist_mdl 1: 20% of each relation held out of the gist; bits per held fact gist vs store; a relation worse twice is left to the store; offline cca/mdl_gist_test: a gist codes new facts at 0.27 of the store with a 90% rule, 1.41-2.15 with none). + GIST WEIGHT 0.5 (GPU kra173 v3 at 0.1: BPC 1.897 vs kra172c 1.902, free; offline byte trunk: direct held-out 0.50 at 0.1, 0.63 at 0.5, facts kept 1.00) + the gist predictor kept as relations grow (kra173 reset it whenever the relation list changed: its own readout nan). + GIST RANK 8 (offline cca/gist_suite T5: held-out bits per fact lowest at the lowest rank tried, 2; 8 as a cautious step for richer real relations).",
  "inf_exc_mode": "ctx_only",
  "inf_exc_ctx_all": 1,
- "inf_exc_ctx_n": 600,
+ "inf_exc_ctx_n": 1200,
  "inf_gist_mdl": 1,
  "inf_gist_w": 0.5,
  "inf_gist_k": 8,
- "_kra175": "kra175 (in progress): kra174 + PARAPHRASE ROWS in the many-context rows (inf_exc_ctx_para 0.33: merged phrasings of the relational module; offline cca/byte_para_test both together 0.63 / 0.97 vs 0.00-0.07 either alone) + ROUTE J ANCHORS RE-ALIGNED before smoothing (inf_kmc_rulej_zema_align 1; offline drift 0.87 -> 0.97; GPU chaining 0.99 -> 0.84 at visit 3) + readouts: RECORDED-FACT CHAINS over any relations (two / three steps) and the STALENESS detector (gist direct vs iterated) + the CHAINING ANSWER PATH readout (familiar subjects only, clean-up margin, fail closed where the MDL gate drops a relation).",
+ "_kra175": "kra175 (in progress): kra174 + PARAPHRASE ROWS in the many-context rows (inf_exc_ctx_para 0.33: merged phrasings of the relational module; offline cca/byte_para_test both together 0.63 / 0.97 vs 0.00-0.07 either alone) + ROUTE J ANCHORS RE-ALIGNED before smoothing (inf_kmc_rulej_zema_align 1; offline drift 0.87 -> 0.97; GPU chaining 0.99 -> 0.84 at visit 3) + readouts: RECORDED-FACT CHAINS over any relations (two / three steps) and the STALENESS detector (gist direct vs iterated) + MORE MANY-CONTEXT ROWS (inf_exc_ctx_n 1200; kra174 GPU: the cap of 600 was reached, and ctx-only rows gave the first NEW consequences from the trunk alone, 0.10 / 0.08, with no contamination) + the CHAINING ANSWER PATH readout (familiar subjects only, clean-up margin, fail closed where the MDL gate drops a relation).",
  "inf_exc_ctx_para": 0.33,
  "inf_kmc_rulej_zema_align": 1,
  "inf_chain_answer": 1
