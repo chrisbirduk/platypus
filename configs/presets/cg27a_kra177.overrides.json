@@ -775,5 +775,7 @@
  "inf_gist_gate_strikes": 1,
  "_kra177": "GIST CODES CENTRED (22:20, GPU kra176b visit 2 CODE GEOMETRY: raw name codes 0.91 alike, centred 0.00 - the gist read raw codes, route J centred ones): readouts centred on the sleep mean (inf_gist_centre 1), wake codes on a running LIVE mean (inf_gist_bank_centre 1; no bank). Answer-side stop-gradient stays OFF (offline: top-10 0.97 -> 0.47). kra177 = kra176b + SPEED (inf_epi_fast 1: the episodic memory build without the discarded byte segmentation per sentence, span keys / values / surprise computed a batch at a time with one copy to the CPU, length-sorted passes under the old token budget; local check: identical episodes, keys and values, surprise within 3e-5) + STAGE TIMINGS of the build (inf_epi_timing 1). Gist options present, off until the offline test decides: inf_gist_stopgrad, inf_gist_sleepfit.",
  "inf_epi_fast": 1,
- "inf_epi_timing": 1
+ "inf_epi_timing": 1,
+ "_inf_gist_sleepfit": "22:40 offline (d 96 byte trunk, held-out composites among 136 names): extra predictor-only steps on frozen codes top-1 0.27 vs 0.20 baseline, top-10 0.90 vs 0.97, median rank 3 vs 4",
+ "inf_gist_sleepfit": 2000
 }
