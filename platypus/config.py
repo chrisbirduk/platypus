@@ -696,6 +696,15 @@ class Config:
     inf_exc_w=0.5                  # kra172: their weight
     inf_exc_clean=0                # kra172c: 1 = the edited bridges split by hash (rows never use a test bridge) - the clean trunk-alone test
     inf_exc_ctx=0                  # kra172c: 1 = the true premises also trained after another recorded fact (many contexts), as many rows as the excitation rows
+    inf_kmc_rulej_hop3=0           # kra173 READOUT: route J's first-hop operator iterated three steps (clean-up to the nearest recorded name between steps vs none)
+    inf_gist=0                     # kra173 GIST JEPA (MODEL CHANGE): rank-k latent predictor per relation on the trunk's name codes, noisy input, InfoNCE; the loss reaches the trunk
+    inf_gist_k=32                  # kra173: predictor rank (offline: rank 32 + noise 0.83 direct on new people)
+    inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
+    inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
+    inf_gist_rows=16               # kra173: recorded facts per wake step
+    inf_gist_tau=0.1               # kra173: InfoNCE temperature
+    inf_gist_lr=1e-3               # kra173: the predictor's own Adam learning rate
+    inf_mix_jdfinal_unc=0          # kra173 DREAM CHOICE BY UNCERTAINTY: the k dreamed per cue = the k least sure (predictive entropy) of the cue's top N (0 = off; preset 4)
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits

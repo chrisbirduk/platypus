@@ -1457,6 +1457,62 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         print(f"  [ROUTE J, BRIDGE BEAM | visit {vis + 1}] (kra171 readout) composite C, same targets: AS RUN {m(oAs)} | ONE BRIDGE, snapped {m(oB[1])} | "
                               f"BEAM top 3 {m(oB[3])} | top 5 {m(oB[5])} | top 10 {m(oB[10])} (softmax T {TB7:g}; a recorded first hop stays certain)", flush=True)
                     except Exception as e7: print(f"  [ROUTE J, BRIDGE BEAM | visit {vis + 1}] failed: {type(e7).__name__}: {str(e7)[:200]}", flush=True)
+                if int(getattr(cfg, 'inf_kmc_rulej_hop3', 0)):                 # 25 Dec kra173 READOUT: CHAINING BY RUNNING THE WORLD MODEL, THREE STEPS (offline
+                    try:                                                       #   cca/gist_jepa2_test, fixed codes: iterated with a CLEAN-UP to the nearest known name
+                        def it7(A, rr_, snap_):                                #   between steps 1.00 for two and three steps; without it 0.62 / 0.36): route J's
+                            with torch.no_grad():                              #   operator for r1 applied three times from the subject's code, never trained as a
+                                v = Z[NI[A]]                                   #   chain; the truth from the rule world (r1 of r1 of r1)
+                                for r_ in rr_:
+                                    v = app(OP[r_], v); s_ = F.normalize(v, dim=-1) @ Z[DI].t(); b_ = DN[int(s_.argmax())]
+                                    if snap_: v = Z[NI[b_]]
+                            return b_
+                        h3 = {2: [], 3: [], '2u': [], '3u': []}
+                        for (d, l, r3, C) in tg[:300]:
+                            if r3 not in rules: continue
+                            r1, r2 = rules[r3]
+                            if r1 != r2 or r1 not in OP or l not in NI: continue
+                            t2 = par.get(par.get(l)); t3 = par.get(t2) if t2 is not None else None
+                            if t2 is None: continue
+                            h3[2].append(it7(l, [r1, r1], 1) == t2); h3['2u'].append(it7(l, [r1, r1], 0) == t2)
+                            if t3 is not None and t3 in DP: h3[3].append(it7(l, [r1, r1, r1], 1) == t3); h3['3u'].append(it7(l, [r1, r1, r1], 0) == t3)
+                        mm7 = lambda v: f"{np.mean(v):.2f} (n {len(v)})" if v else 'n/a'
+                        print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] (kra173) route J's first-hop operator iterated from the subject's code on the targets, "
+                              f"CLEAN-UP to the nearest recorded name between steps: two steps {mm7(h3[2])}, THREE steps {mm7(h3[3])} || no clean-up: two {mm7(h3['2u'])}, three {mm7(h3['3u'])}", flush=True)
+                    except Exception as e7: print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
+                if int(getattr(cfg, 'inf_gist', 0)):                           # 25 Dec kra173 THE GIST JEPA (MODEL CHANGE, trained in the wake by distill.py): the
+                    try:                                                       #   recorded facts (A, r, B) of every relation go to the next wake, where a rank-k latent
+                        RL9 = sorted(r for r, p_ in rel9.items() if len(p_) >= 5)   #   predictor per relation (z + U V^T z, input noise) predicts B's trunk code from A's
+                        GF9 = [(a, RL9.index(r), b) for r in RL9 for a, b in rel9[r] if a in NI and b in NI]   #   by InfoNCE and the loss reaches the TRUNK (offline: with codes
+                        model.__dict__['_gist'] = {'facts': GF9, 'rels': RL9, 'names': sorted(NI)}   #   trained through the predictor and noise, direct two steps on new
+                        GL9 = model.__dict__.get('_gist_l') or []; model.__dict__['_gist_l'] = []   #   people 0.79-0.83; fixed codes 0.06)
+                        dr9 = {}                                               # READOUT, DIRECT two steps from today's codes: for each rule with recorded composites
+                        for r3 in rules:                                       #   (>= 5), a ridge map r3 fitted on them (targets excluded), asked of the targets; vs
+                            pr9 = [(a, b) for a, b in rel9.get(r3, []) if a in NI and b in NI]   #   route J's composition (the iterated answer, oJ above)
+                            tq9 = [(l, C) for (d, l, r3_, C) in tg if r3_ == r3 and l in NI]
+                            tl9 = {l for l, C in tq9}; pr9 = [(a, b) for a, b in pr9 if a not in tl9]
+                            if len(pr9) < 5 or not tq9: continue
+                            W9 = fit(pr9) if not HJ else None
+                            with torch.no_grad():
+                                if W9 is None:
+                                    X_ = Z[[NI[a] for a, b in pr9]]; Y_ = Z[[NI[b] for a, b in pr9]]; W9 = torch.linalg.solve(X_.t() @ X_ + lam * Id, X_.t() @ Y_)
+                                ok9 = [DN[int((F.normalize(Z[NI[l]] @ W9, dim=-1) @ Z[DI].t()).argmax())] == C for l, C in tq9]
+                                gp9 = model.__dict__.get('_gistP'); okg = []
+                                if gp9 is not None and r3 in RL9 and gp9['U'].shape[1] == Z.shape[1]:
+                                    ri9 = RL9.index(r3) if r3 in gp9['rels'] else None
+                                    if ri9 is not None and gp9['rels'] == RL9:
+                                        U_, V_ = gp9['U'][ri9].detach().to(Z.device).float(), gp9['V'][ri9].detach().to(Z.device).float()
+                                        for l, C in tq9:
+                                            z_ = Z[NI[l]]; v_ = z_ + U_ @ (V_.t() @ z_); okg.append(DN[int((F.normalize(v_, dim=-1) @ Z[DI].t()).argmax())] == C)
+                            dr9[r3] = (np.mean(ok9), len(ok9), len(pr9), np.mean(okg) if okg else float('nan'))
+                        GH9 = model.__dict__.setdefault('_gist_hist', [])
+                        GH9.append((vis + 1, float(np.mean([v[0] for v in dr9.values()])) if dr9 else float('nan')))
+                        print(f"  [GIST JEPA | visit {vis + 1}] (kra173) MODEL CHANGE: {len(GF9)} recorded facts over {len(RL9)} relations to the next wake (rank "
+                              f"{int(getattr(cfg, 'inf_gist_k', 32))}, noise {float(getattr(cfg, 'inf_gist_noise', 0.5)):g}, weight {float(getattr(cfg, 'inf_gist_w', 0.1)):g}, {int(getattr(cfg, 'inf_gist_rows', 16))} a step) | "
+                              f"last wake's gist loss {np.mean(GL9[:50]) if GL9 else float('nan'):.3f} (first 50 steps) -> {np.mean(GL9[-50:]) if GL9 else float('nan'):.3f} (last 50; {len(GL9)} steps) || "
+                              f"DIRECT TWO STEPS from today's codes on the targets (a map fitted on recorded composites): "
+                              + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f})" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')
+                              + " || by sleep: " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in GH9), flush=True)
+                    except Exception as e7: print(f"  [GIST JEPA | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_exc_train', 0)):                      # 24 Dec kra172 SLEEP EXCITATION (MODEL CHANGE) + THE TRUNK-ALONE CONSEQUENCE TEST
                     try:                                                       #   Chains from the RECORDED facts A -r1-> B -r2-> C (rule r3 = r2 o r1). Subjects split by
                         import zlib as _z7                                     #   hash: E/C train, T held out. Next wake's rows (cross-entropy on the answer, weight

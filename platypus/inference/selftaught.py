@@ -94,6 +94,27 @@ def _inf_cond_bytes(model,cfg,pairs_,slot_):
         for j_,q_ in enumerate(seqs):
             a_=len(q_)-nt_[j_]; out_.append((q_[a_:],(-lp_[j_,a_-1:len(q_)-1].gather(-1,X_[j_,a_:len(q_),None]).squeeze(-1)/math.log(2)).cpu().numpy()))
     return out_
+@torch.no_grad()
+def _inf_cond_entropy(model,cfg,pairs_,slot_):
+    """25 Dec kra173: mean PREDICTIVE ENTROPY (bits per byte) of the trunk over each target given its prefix (pairs_ = [(prefix, target)]) - the
+    model's own uncertainty, not its surprise at the true bytes (offline cca/dream_select_test: entropy-chosen dreams 0.27 vs error-chosen 0.06)"""
+    out_=[]; L0_=int(cfg.seq_len); dev_=model.embed.weight.device
+    for o_ in range(0,len(pairs_),128):
+        seqs=[]; nt_=[]
+        for p_,t_ in pairs_[o_:o_+128]:
+            t_=t_[:L0_//2]; q_=((p_+b' ') if p_ else b' ')+t_; q_=q_[-L0_:]; seqs.append(q_); nt_.append(len(t_))
+        Lq_=max(len(q_) for q_ in seqs); X_=torch.full((len(seqs),Lq_),32,dtype=torch.long,device=dev_)
+        for j_,q_ in enumerate(seqs): X_[j_,:len(q_)]=torch.tensor(list(q_),device=dev_)
+        sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); sc_=_XDG['cur']; _XDG['cur']=slot_; fz_=_INFM.get('force'); _INFM['force']=False; was_=model.training; model.eval()
+        try: lp_=F.log_softmax(model(X_[:,:-1],slot_).float(),-1)
+        finally:
+            _carry_load(sv4_); _XDG['cur']=sc_; model.train(was_)
+            if fz_ is None: _INFM.pop('force',None)
+            else: _INFM['force']=fz_
+        H_=-(lp_.exp()*lp_).sum(-1)/math.log(2)
+        for j_,q_ in enumerate(seqs):
+            a_=len(q_)-nt_[j_]; out_.append(float(H_[j_,a_-1:len(q_)-1].mean()) if len(q_)>a_ else 0.0)
+    return out_
 def _blankw(b_):
     """the passage with every word blanked to spaces (layout and punctuation kept): a baseline with the same form and none of the content"""
     o_=bytearray(b_)

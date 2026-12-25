@@ -418,7 +418,17 @@ def _inf_mix_run(model,cfg,S_,ts):
                     kf9_=int(getattr(cfg,'inf_mix_jdfinal_k',2)); byq9_={}
                     mgF_={(a_,b_):min(gA_,gB_) for a_,b_,_,gA_,gB_ in acc_}; fair_=int(getattr(cfg,'inf_mix_jdfinal_fair',0))
                     for a_,b_,src_ in cf9_: byq9_.setdefault(a_,{}).setdefault(b_,(float(Mf9_[qi9_[a_],bi9_[b_]])+bF_*float(bool(nmF_(T_(a_))&nmF_(T_(b_)))),src_,float(mgF_.get((a_,b_),0.0))))
-                    sel9_=[]
+                    sel9_=[]; up9_=int(getattr(cfg,'inf_mix_jdfinal_unc',0)); ue9_={}   # 25 Dec kra173 UNCERTAINTY CHOICE: the k dreamed per cue = the k of the cue's top
+                    if up9_>0:                                                  #   up9_ pairs (by the ranking below) on which the trunk is LEAST SURE (mean predictive
+                        try:                                                    #   entropy of the pair's second passage given its first; offline entropy, pool 4: 0.27
+                            from platypus.inference.selftaught import _inf_cond_entropy   #   vs 0.20 random, 0.06 by error)
+                            pu9_=[]
+                            for a_,D9_ in byq9_.items():
+                                iu_=sorted(D9_.items(),key=lambda kv_: -kv_[1][0])[:up9_] if not fair_ else list(D9_.items())
+                                pu9_+=[(a_,b_) for b_,_ in iu_]
+                            ev9_=_inf_cond_entropy(model,cfg,[(T_(a_),T_(b_)) for a_,b_ in pu9_],ts) if pu9_ else []
+                            ue9_={k_:v_ for k_,v_ in zip(pu9_,ev9_)}
+                        except Exception as eu9_: ue9_={}; print(f"  [inference MIXING | UNCERTAINTY CHOICE] unavailable ({type(eu9_).__name__}: {eu9_})"[:200],flush=True)
                     for a_,D9_ in byq9_.items():
                         it9_=list(D9_.items())
                         if fair_ and len(it9_)>1:                               # cg26k FAIR RANKING: the JEPA's rank and the judge-gain rank are averaged, so a source the
@@ -426,9 +436,11 @@ def _inf_mix_run(model,cfg,S_,ts):
                             rg_={b_:r_ for r_,(b_,_) in enumerate(sorted(it9_,key=lambda kv_: -kv_[1][2]))}   #   construction; ties go to the JEPA score
                             it9_=sorted(it9_,key=lambda kv_: (rj_[kv_[0]]+rg_[kv_[0]],-kv_[1][0]))
                         else: it9_=sorted(it9_,key=lambda kv_: -kv_[1][0])
+                        if up9_>0 and ue9_ and all((a_,b_) in ue9_ for b_,_ in it9_[:up9_]):
+                            it9_=sorted(it9_[:up9_],key=lambda kv_: -ue9_[(a_,kv_[0])])+it9_[up9_:]
                         sel9_+=[(a_,b_,v_[1]) for b_,v_ in it9_[:kf9_]]
                     from collections import Counter as _Cn9
-                    print(f"  [inference MIXING | JEPA FINAL SELECTION] {len(cf9_)} accepted pairs from {len(set(s_ for _,_,s_ in cf9_))} sources over {len(byq9_)} cues -> {len(sel9_)} dreamed (top {kf9_} per cue by {'JEPA rank and judge-gain rank averaged' if fair_ else 'JEPA score'}) | "
+                    print(f"  [inference MIXING | JEPA FINAL SELECTION] {len(cf9_)} accepted pairs from {len(set(s_ for _,_,s_ in cf9_))} sources over {len(byq9_)} cues -> {len(sel9_)} dreamed (top {kf9_} per cue by {'JEPA rank and judge-gain rank averaged' if fair_ else 'JEPA score'}{f', then the {kf9_} LEAST SURE of the top {up9_} (mean entropy chosen {np.mean([ue9_[(a_,b_)] for a_,b_,_ in sel9_ if (a_,b_) in ue9_]):.2f} vs pool {np.mean(list(ue9_.values())):.2f} bits)' if (up9_>0 and ue9_) else ''}) | "
                           f"accepted by source: {dict(_Cn9(s_ for _,_,s_ in cf9_))} | dreamed by source: {dict(_Cn9(s_ for _,_,s_ in sel9_))}",flush=True)
                     dd9_=sel9_+([z_ for z_ in dd9_ if z_[2]=='sequence'] if 'sequence' in sk9_ else [])   # sequence pairs keep their own path (and cap)
             except Exception as e9_: _fail('inference.mixing:381'); print(f"  [inference MIXING | JEPA FINAL SELECTION] unavailable ({type(e9_).__name__}: {e9_})"[:200],flush=True)

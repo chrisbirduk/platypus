@@ -4515,6 +4515,37 @@ def distill_wake_loss(model, cfg):
             except Exception as e9:
                 _fail('inference.distill:excite')
                 if not D.get('err10'): D['err10'] = 1; print(f"  [SLEEP EXCITATION] a row step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
+        gs9 = model.__dict__.get('_gist') if int(getattr(cfg, 'inf_gist', 0)) else None
+        if gs9 and gs9.get('facts'):                                           # 25 Dec kra173 THE GIST JEPA (MODEL CHANGE): a rank-k latent predictor per relation,
+            try:                                                               #   z_B ~ z_A + U_r V_r^T z_A from NOISY z_A, InfoNCE over the batch's names; the trunk's
+                kg9 = int(getattr(cfg, 'inf_gist_rows', 16)); GP = model.__dict__.get('_gistP')   #   name codes ('About <name>.', last block, mean over the name's
+                if GP is not None and GP['rels'] != gs9['rels']: GP = None     #   bytes, as route J reads them) take the gradient: the codes reorganise so relations
+                if GP is not None and GP['U'].grad is not None:                #   compose (offline: learned codes + noise, direct two steps on new people 0.79-0.83)
+                    GP['opt'].step(); GP['opt'].zero_grad()                    # the predictor's own step for the last wake step's gradient
+                fz9 = gs9['facts']; it9 = [fz9[int(i)] for i in rs.choice(len(fz9), min(kg9, len(fz9)), replace=False)]
+                nmz = gs9['names']; ex9n = [nmz[int(i)] for i in rs.choice(len(nmz), min(16, len(nmz)), replace=False)]
+                un9 = list(dict.fromkeys([a for a, r, b in it9] + [b for a, r, b in it9] + ex9n)); ui9 = {n: j for j, n in enumerate(un9)}
+                nb9 = [n.encode('latin-1', 'replace') for n in un9]
+                X9, _ = _ws_batch(model, [b'About ' + n + b'.' for n in nb9]); _, H9 = _ws_hidden(model, lambda: _ws_run(model, X9, 0, grad_=True))
+                if H9 is not None:
+                    zc9 = F.normalize(torch.stack([H9[j, 5:5 + len(nb9[j])].float().mean(0) for j in range(len(nb9))]), dim=-1)
+                    if GP is None:
+                        d9 = zc9.shape[1]; k9g = int(getattr(cfg, 'inf_gist_k', 32)); g9 = torch.Generator().manual_seed(int(cfg.seed) + 173)
+                        U9 = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(zc9.device).requires_grad_(True)
+                        V9 = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(zc9.device).requires_grad_(True)
+                        GP = {'U': U9, 'V': V9, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([U9, V9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
+                    ia9 = torch.tensor([ui9[a] for a, r, b in it9], device=zc9.device); ib9 = torch.tensor([ui9[b] for a, r, b in it9], device=zc9.device)
+                    ir9 = torch.tensor([r for a, r, b in it9], device=zc9.device)
+                    za9 = zc9[ia9]; nz9 = float(getattr(cfg, 'inf_gist_noise', 0.5))
+                    if nz9 > 0: za9 = F.normalize(za9 + nz9 * torch.randn_like(za9) / za9.shape[1] ** 0.5, dim=-1)
+                    pa9 = za9 + torch.einsum('bdk,bk->bd', GP['U'][ir9], torch.einsum('bdk,bd->bk', GP['V'][ir9], za9))
+                    lo9 = F.normalize(pa9, dim=-1) @ zc9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))
+                    lo9 = lo9.masked_fill(F.one_hot(ia9, zc9.shape[0]).bool(), float('-inf'))   # the subject itself is never its own answer
+                    lg9 = F.cross_entropy(lo9, ib9); loss = loss + float(getattr(cfg, 'inf_gist_w', 0.1)) * lg9
+                    gl9 = model.__dict__.setdefault('_gist_l', []); gl9.append(float(lg9.detach()))
+            except Exception as e9:
+                _fail('inference.distill:gist')
+                if not D.get('err11'): D['err11'] = 1; print(f"  [GIST JEPA] a wake step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
         for pk_, lk_ in (('lf', 'al_lf'), ('para', 'al_pa')):                 # LABEL-FREE ALIGNMENT (never-asked facts) and PARAPHRASE ALIGNMENT (taught facts asked
             lfp_ = (D.get(pk_) or {}).get(sl) if aw > 0 else None             #   with a merged paraphrase of their relation): questions with no answer bytes and
             if not lfp_: continue                                              #   no cross-entropy -> the stored declaration's state
