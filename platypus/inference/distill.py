@@ -4519,7 +4519,14 @@ def distill_wake_loss(model, cfg):
         if gs9 and gs9.get('facts'):                                           # 25 Dec kra173 THE GIST JEPA (MODEL CHANGE): a rank-k latent predictor per relation,
             try:                                                               #   z_B ~ z_A + U_r V_r^T z_A from NOISY z_A, InfoNCE over the batch's names; the trunk's
                 kg9 = int(getattr(cfg, 'inf_gist_rows', 16)); GP = model.__dict__.get('_gistP')   #   name codes ('About <name>.', last block, mean over the name's
-                if GP is not None and GP['rels'] != gs9['rels']: GP = None     #   bytes, as route J reads them) take the gradient: the codes reorganise so relations
+                if GP is not None and GP['rels'] != gs9['rels']:               # kra174: relations GROW sleep by sleep - keep every known relation's predictor (by name),
+                    with torch.no_grad():                                      #   new ones start small (kra173 reset the whole predictor whenever a relation appeared)
+                        o9 = {r: j for j, r in enumerate(GP['rels'])}; d9 = GP['U'].shape[1]; k9g = GP['U'].shape[2]; g9 = torch.Generator().manual_seed(int(cfg.seed) + 174)
+                        Un = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(GP['U'].device); Vn = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(GP['U'].device)
+                        for j, r in enumerate(gs9['rels']):
+                            if r in o9: Un[j] = GP['U'][o9[r]].detach(); Vn[j] = GP['V'][o9[r]].detach()
+                    Un.requires_grad_(True); Vn.requires_grad_(True)
+                    GP = {'U': Un, 'V': Vn, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([Un, Vn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
                 if GP is not None and GP['U'].grad is not None:                #   compose (offline: learned codes + noise, direct two steps on new people 0.79-0.83)
                     GP['opt'].step(); GP['opt'].zero_grad()                    # the predictor's own step for the last wake step's gradient
                 fz9 = gs9['facts']; it9 = [fz9[int(i)] for i in rs.choice(len(fz9), min(kg9, len(fz9)), replace=False)]

@@ -706,6 +706,10 @@ class Config:
     inf_gist_lr=1e-3               # kra173: the predictor's own Adam learning rate
     inf_mix_jdfinal_unc=0          # kra173 DREAM CHOICE BY UNCERTAINTY: the k dreamed per cue = the k least sure (predictive entropy) of the cue's top N (0 = off; preset 4)
     inf_epi_trunk_end_pick=0       # kra173 TRUNK END PICK (MODEL CHANGE, answer path): the chosen start's answer ends where the trunk puts its end mark (kra172c GPU: TRUE source F1 0.81 vs 0.77)
+    inf_exc_ctx_all=0              # kra174: many-context premise rows over EVERY recorded fact (not only the dreamed chains' subjects)
+    inf_exc_ctx_n=600              # kra174: many-context rows per sleep in inf_exc_mode 'ctx_only' (no counterfactual rows)
+    inf_gist_mdl=0                 # kra174 MDL GATE: a held-out share of each relation's facts never trains the gist; bits per held fact gist vs store; a relation worse twice is left to the store
+    inf_gist_hold=0.2              # kra174: the held-out share (by hash of subject and relation)
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
