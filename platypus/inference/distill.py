@@ -4573,7 +4573,8 @@ def distill_wake_loss(model, cfg):
                             e9 = torch.randn(Q9.shape[0], Q9.shape[2], device=za9.device); e9 = nr9 * e9 / e9.norm(dim=-1, keepdim=True).clamp_min(1e-8)
                         za9 = F.normalize(za9 + torch.einsum('bdk,bk->bd', Q9, e9), dim=-1)
                     pa9 = za9 + torch.einsum('bdk,bk->bd', GP['U'][ir9], torch.einsum('bdk,bd->bk', GP['V'][ir9], za9))
-                    lo9 = F.normalize(pa9, dim=-1) @ zc9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))
+                    zt9 = zc9.detach() if int(getattr(cfg, 'inf_gist_stopgrad', 0)) else zc9   # kra177 (off by default): no gradient into the answer / negative codes
+                    lo9 = F.normalize(pa9, dim=-1) @ zt9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))   #   (JEPA practice: the target is not pulled toward the prediction)
                     lo9 = lo9.masked_fill(F.one_hot(ia9, zc9.shape[0]).bool(), float('-inf'))   # the subject itself is never its own answer
                     bk9 = gs9.get('bank') if int(getattr(cfg, 'inf_gist_bank', 0)) else None
                     if bk9 is not None:                                        # kra175 (off by default): every other recorded name (the sleep's codes, no gradient)

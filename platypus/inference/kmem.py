@@ -1611,6 +1611,25 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 an9 = (f" || CODE GEOMETRY ({na9} recorded names): mean cosine between raw codes {float((Ca9.sum() - Ca9.diag().sum()) / (na9 * na9 - na9)):.2f}, "
                                        f"centred {float((Cc9.sum() - Cc9.diag().sum()) / (na9 * na9 - na9)):.2f}; gist codes centred {'ON' if int(getattr(cfg, 'inf_gist_centre', 0)) else 'off'}")
                         except Exception as e8: an9 = f" || CODE GEOMETRY unavailable ({type(e8).__name__})"   #   trained through the predictor and noise, direct two steps on new
+                        SF9 = ''; nsf9 = int(getattr(cfg, 'inf_gist_sleepfit', 0)); gpS = model.__dict__.get('_gistP')
+                        if nsf9 > 0 and gpS is not None and GF9:               # kra177 SLEEP FIT (off by default): the predictor alone, fitted on FROZEN codes of every
+                            try:                                               #   recorded name for nsf9 steps (the long training composition needs, at near-zero cost;
+                                with torch.enable_grad():                      #   the wake keeps shaping the trunk). Relations the predictor has (by name); the subject masked.
+                                    Zs9 = _gist_z(model, cfg, K, sorted(NI)).detach(); Is9 = {n: k for k, n in enumerate(sorted(NI))}; rx9 = {r: j for j, r in enumerate(gpS['rels'])}
+                                    fs9 = [(Is9[a], rx9[RL9[ri]], Is9[b]) for a, ri, b in GF9 if RL9[ri] in rx9 and a in Is9 and b in Is9]
+                                    if fs9 and gpS['U'].shape[1] == Zs9.shape[1]:
+                                        U_ = gpS['U']; V_ = gpS['V']; os9 = torch.optim.Adam([U_, V_], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))); gS = torch.Generator().manual_seed(int(cfg.seed) + 177 + vis)
+                                        nzS = float(getattr(cfg, 'inf_gist_noise', 0.5)); tS = float(getattr(cfg, 'inf_gist_tau', 0.1)); lS = []
+                                        Ft9 = torch.tensor(fs9, device=Zs9.device)
+                                        for st9 in range(nsf9):
+                                            bi = Ft9[torch.randint(0, len(Ft9), (min(64, len(Ft9)),), generator=gS).to(Ft9.device)]
+                                            za_ = Zs9[bi[:, 0]]; za_ = F.normalize(za_ + nzS * torch.randn(za_.shape, generator=gS).to(za_.device) / za_.shape[1] ** 0.5, dim=-1) if nzS > 0 else za_
+                                            pa_ = za_ + torch.einsum('bdk,bk->bd', U_[bi[:, 1]], torch.einsum('bdk,bd->bk', V_[bi[:, 1]], za_))
+                                            lo_ = (F.normalize(pa_, dim=-1) @ Zs9.t() / tS).masked_fill(F.one_hot(bi[:, 0], Zs9.shape[0]).bool(), float('-inf'))
+                                            ls_ = F.cross_entropy(lo_, bi[:, 2]); os9.zero_grad(); ls_.backward(); os9.step(); lS.append(float(ls_.detach()))
+                                        U_.grad = None; V_.grad = None
+                                        SF9 = f" || SLEEP FIT (kra177): {nsf9} predictor steps on frozen codes of {Zs9.shape[0]} names, {len(fs9)} facts, loss {np.mean(lS[:50]):.3f} -> {np.mean(lS[-50:]):.3f}"
+                            except Exception as e8: SF9 = f" || SLEEP FIT failed ({type(e8).__name__}: {str(e8)[:100]})"
                         GL9 = model.__dict__.get('_gist_l') or []; model.__dict__['_gist_l'] = []   #   people 0.79-0.83; fixed codes 0.06)
                         dr9 = {}                                               # READOUT, DIRECT two steps from today's codes: for each rule with recorded composites
                         for r3 in rules:                                       #   (>= 5), a ridge map r3 fitted on them (targets excluded), asked of the targets; vs
@@ -1672,7 +1691,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                               f"last wake's gist loss {np.mean(GL9[:50]) if GL9 else float('nan'):.3f} (first 50 steps) -> {np.mean(GL9[-50:]) if GL9 else float('nan'):.3f} (last 50; {len(GL9)} steps) || "
                               f"DIRECT TWO STEPS from today's codes on the targets (a map fitted on recorded composites): "
                               + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f} subject masked" + (f", unmasked {np.mean(v[4]['U']):.2f}, lands on the subject {np.mean(v[4]['self']):.2f}, truth in top 10 {np.mean(v[4]['top10']) if v[4]['top10'] else float('nan'):.2f}, median rank {np.median(v[4]['rank']) if v[4]['rank'] else float('nan'):.0f} of {len(DN)}" if v[4]['U'] else '') + ")" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')
-                              + " || by sleep: " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in GH9) + md9 + an9, flush=True)
+                              + " || by sleep: " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in GH9) + md9 + an9 + SF9, flush=True)
                     except Exception as e7: print(f"  [GIST JEPA | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_exc_train', 0)):                      # 24 Dec kra172 SLEEP EXCITATION (MODEL CHANGE) + THE TRUNK-ALONE CONSEQUENCE TEST
                     try:                                                       #   Chains from the RECORDED facts A -r1-> B -r2-> C (rule r3 = r2 o r1). Subjects split by

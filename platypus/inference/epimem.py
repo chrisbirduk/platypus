@@ -19,6 +19,7 @@ READOUT [EPISODIC MEMORY]: held-back and taught open recall memory off -> on (gr
   memory's probe evaluation): training is unchanged."""
 import time
 import math
+import collections
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -57,6 +58,14 @@ def _wspans(b, Le, mode, win, maxl=16):
         import copy as _cp                                                     #   tokens; no capital or word-list rule), its state left untouched
         from platypus.inference import bytenames as _bn
         if _bn._BY.get('C') is None or not _bn._BY.get('SEP') or _bn._BY.get('INNER') is None: return []
+        if _EPI.get('fast'):                                                   # kra177 FAST: _ents_tok reads only the normalised string (_seg_o's Viterbi units were
+            br0 = _bn._BY.get('brej')                                          #   computed and thrown away, ~0.4 ms a sentence); the burst-reject counter is
+            if br0 is not None: _bn._BY['brej'] = collections.Counter()        #   swapped out for the call (O(1)) instead of copied - its contents unchanged as before
+            try: out = [(a, e - 1) for a, e in _bn._ents_tok(_bn._norm(bytes(b))[0])]
+            except Exception: out = []
+            finally:
+                if br0 is not None: _bn._BY['brej'] = br0
+            return [(x, t) for x, t in out if t < Le and t - x + 1 >= 3]
         br0 = _cp.copy(_bn._BY.get('brej'))
         try:
             st, ix, units = _bn._seg_o(bytes(b)); out = [(a, e - 1) for a, e in _bn._ents_tok(st)]
@@ -96,7 +105,32 @@ def _passes(model, txts, cap, fn, bs=64):
             Le = min(len(b) - 1, h.shape[1]); fn(j0 + j, b, h[j, :Le], sp[j, :Le])
 
 
+def _passes_fast(model, txts, cap, fnb, tok=15360):
+    """kra177 FAST PASSES (inf_epi_fast): texts in order of length, as many per batch as fit a token budget (64 x 240 bytes, the old batch), the whole
+    batch handed over at once - fnb(original indices, texts, states (B, L, d), surprise (B, L), Le list). The trunk is causal and the padding is on the
+    right, so a text's states do not depend on its batch; callers file results by original index, so every list keeps the old order."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    order = sorted(range(len(txts)), key=lambda i: -len(txts[i])); j = 0
+    while j < len(order):
+        n = max(1, tok // max(8, len(txts[order[j]]))); ix = order[j:j + n]; j += n
+        bb = [txts[i] for i in ix]; X, M = _ws_batch(model, bb)
+        with torch.no_grad(): lg = _ws_run(model, X, 0)
+        h = cap['h'].float(); sp = -torch.log_softmax(lg.float(), -1).gather(-1, X[:, 1:lg.shape[1] + 1, None]).squeeze(-1)
+        fnb(ix, bb, h, sp, [min(len(b) - 1, h.shape[1]) for b in bb])
+
+
+def _mean_states_fast(model, txts, cap):
+    """kra177: _mean_states on fast passes - masked mean over each text's states, one copy to the CPU per batch"""
+    out = [None] * len(txts)
+    def fnb(ix, bb, h, sp, Le):
+        le = torch.tensor(Le, device=h.device).clamp(min=0); m = (torch.arange(h.shape[1], device=h.device)[None, :] < le[:, None]).float()
+        s9 = ((h * m[..., None]).sum(1) / le.clamp(min=1)[:, None].float()).cpu()
+        for k, i in enumerate(ix): out[i] = s9[k] if Le[k] > 0 else torch.zeros(h.shape[2])
+    _passes_fast(model, txts, cap, fnb); return torch.stack(out)
+
+
 def _mean_states(model, txts, cap, bs=512):
+    if _EPI.get('fast'): return _mean_states_fast(model, txts, cap)
     out = [None] * len(txts)
     def fn(i, b, h, sp): out[i] = h.mean(0).cpu() if h.shape[0] else torch.zeros(h.shape[1])
     _passes(model, txts, cap, fn, bs); return torch.stack(out)
@@ -154,7 +188,14 @@ def _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf):
     if new:
         su = {}
         def fn(i, b, h, sp): su[i] = float(sp.mean()) if sp.numel() else float('nan')
-        with torch.no_grad(): _passes(model, new, cap, fn, bs=128)
+        if _EPI.get('fast'):                                                   # kra177: the same per-sentence mean surprise, one copy per batch
+            def fnb(ix, bb, h, sp, Le):
+                le = torch.tensor(Le, device=sp.device).clamp(min=0); m = (torch.arange(sp.shape[1], device=sp.device)[None, :] < le[:, None]).float()
+                mv = ((sp * m).sum(1) / le.clamp(min=1).float()).tolist()
+                for k, i in enumerate(ix): su[i] = mv[k] if Le[k] > 0 else float('nan')
+            with torch.no_grad(): _passes_fast(model, new, cap, fnb)
+        else:
+            with torch.no_grad(): _passes(model, new, cap, fn, bs=128)
         v9 = [x for x in su.values() if x == x]; med = float(np.median(v9)) if v9 else 1.0
         for i, b in enumerate(new): x = su.get(i, med); tag[b] = (x if x == x else med) / max(med, 1e-6)
     lam = float(getattr(cfg, 'inf_epi_retain_lam', 1.0))
@@ -2038,6 +2079,9 @@ def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis, S_=None):
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
+    _EPI['fast'] = bool(int(getattr(cfg, 'inf_epi_fast', 0))); TM9 = [('start', time.time())] if int(getattr(cfg, 'inf_epi_timing', 0)) else None   # kra177
+    def mk9(k):
+        if TM9 is not None: TM9.append((k, time.time()))
     _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))); _EPI['mix'] = bool(int(getattr(cfg, 'inf_epi_ptr_mix', 0))); _EPI['tend'] = bool(int(getattr(cfg, 'inf_epi_trunk_end_pick', 0)))   # kra170 MIXTURE JOINT SCORING; kra173 TRUNK END PICK
     _EPI['bil0'] = not bool(int(getattr(cfg, 'inf_epi_ptr_bil', 1))); _EPI['subj_gate'] = bool(int(getattr(cfg, 'inf_epi_ptr_subj_gate', 0)))   # kra172           # kra171c ALIGNMENT-ONLY POINTER (GPU kra170: bilinear off 0.63 / 0.54 vs 0.59 / 0.50)
     try:
@@ -2063,6 +2107,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         keep9 = str(getattr(cfg, 'inf_epi_retain', 'recent')); ret9 = ''
         if keep9 == 'gainneed' and len(it_all) > n9: it9, ret9 = _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf)
         else: it9 = it_all[-n9:]
+        mk9('retention (incl. readouts before it)')
         txts = [b for b in (_sb(x9) for x9 in it9) if len(b) > win + 2]
         if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
         if ret9: print(ret9, flush=True)
@@ -2078,7 +2123,31 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             v = (cs[hi] - cs[tt + 1]) / (hi - tt - 1).clamp(min=1)[:, None].float(); v = torch.where((hi - tt - 1)[:, None] > 0, v, h[tt])
             Vr.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx); Si.extend([i] * len(sx)); XT9.extend(sx)
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
-        _passes(model, txts, cap, ep)
+        if _EPI.get('fast'):                                                   # kra177 FAST EPISODES: the same keys, values, spans and span surprise, computed for a
+            R9 = [None] * len(txts)                                            #   whole batch at once (one copy to the CPU per batch, not per sentence and span)
+            def ep_b(ix, bb, h, sp, Le):
+                rows, xs, ts, his, per = [], [], [], [], []
+                for k, (i, b, le) in enumerate(zip(ix, bb, Le)):
+                    if le <= 3: continue
+                    sx = _wspans(b, le, mode, win)
+                    if not sx: continue
+                    per.append((i, sx))
+                    for x, t in sx: rows.append(k); xs.append(x); ts.append(t); his.append(min(t + 33, le))
+                if not rows: return
+                dv = h.device; r_ = torch.tensor(rows, device=dv); x_ = torch.tensor(xs, device=dv); t_ = torch.tensor(ts, device=dv); hi_ = torch.tensor(his, device=dv)
+                cs = torch.cat([torch.zeros(h.shape[0], 1, h.shape[2], device=dv), h.cumsum(1)], 1); csp = torch.cat([torch.zeros(sp.shape[0], 1, device=dv), sp.cumsum(1)], 1)
+                K_ = (cs[r_, t_ + 1] - cs[r_, x_]) / (t_ + 1 - x_)[:, None].float()
+                vd = hi_ - t_ - 1; V_ = (cs[r_, hi_] - cs[r_, t_ + 1]) / vd.clamp(min=1)[:, None].float(); V_ = torch.where(vd[:, None] > 0, V_, h[r_, t_])
+                a_ = x_.clamp(min=1) - 1; E_ = torch.where(t_ >= x_.clamp(min=1), (csp[r_, t_] - csp[r_, a_]) / (t_ - a_).clamp(min=1).float(), torch.zeros_like(t_, dtype=torch.float))
+                Kc = K_.half().cpu(); Vc = V_.half().cpu(); El = E_.tolist(); o = 0
+                for i, sx in per: n = len(sx); R9[i] = (Kc[o:o + n], Vc[o:o + n], sx, El[o:o + n]); o += n
+            _passes_fast(model, txts, cap, ep_b)
+            for i, rr in enumerate(R9):                                        # the old order: sentence by sentence
+                if rr is None: continue
+                Kr.append(rr[0]); Vr.append(rr[1]); Wb.extend(bytes(txts[i][x:t + 1]) for x, t in rr[2]); Si.extend([i] * len(rr[2])); XT9.extend(rr[2]); Es.extend(rr[3])
+            del R9
+        else: _passes(model, txts, cap, ep)
+        mk9('spans + trunk pass over the stored sentences')
         if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
         lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['joint'] = bool(int(getattr(cfg, 'inf_epi_ptr_joint', 0))); _EPI['al_subj'] = bool(int(getattr(cfg, 'inf_epi_ptr_align_subj', 0))); _EPI['wide'] = bool(int(getattr(cfg, 'inf_epi_ptr_wide', 0))); _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))) or _EPI.get('sep', False); _EPI['joint_k'] = int(getattr(cfg, 'inf_epi_ptr_joint_k', 8)); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
@@ -2093,9 +2162,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     ml9 = _lat_fit(cfg, txts, LXl, win, int(cfg.seed) + 7717 + vis, excl=set(str(e.get('A', '')).encode('latin-1', 'replace') for e in (hf or [])[:300] if e.get('A')), ans=[str(e.get('A', '')).encode('latin-1', 'replace') for e in (fs or [])[:400] if e.get('A')])
                     print(f"  [ANSWER LATTICE | visit {vis + 1}] (kra165t inf_epi_lattice) {ml9}; start shortlist top {int(getattr(cfg, 'inf_epi_lattice_k', 8))}, end chooser over 1-6 tokens [{time.time() - tl9:.0f}s]", flush=True)
             except Exception as e9: _EPI['lat'] = None; print(f"  [ANSWER LATTICE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
-        Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
+        mk9('lexical index / lattice'); Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
         uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb])
-        Cr = _mean_states(model, uw, cap)                                      # SECOND KEY: each distinct window re-read alone
+        Cr = _mean_states(model, uw, cap); mk9('distinct windows re-read')    # SECOND KEY: each distinct window re-read alone
         if pers9 and int(getattr(cfg, 'inf_epi_drift_readout', 0)):          # kra163i: anchors for the next sleep's KEY DRIFT readout
             grid9 = int(getattr(cfg, 'inf_epi_drift_grid', 0)); na9 = int(getattr(cfg, 'inf_epi_drift_anchors', 24000)) if grid9 else 3000
             ga9 = torch.Generator().manual_seed(99 + vis); ia9 = torch.randperm(len(uw), generator=ga9)[:na9].tolist()
@@ -2134,6 +2203,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 S9 = za @ zb.t() / 0.05; loss = 0.5 * (F.cross_entropy(S9, lab) + F.cross_entropy(S9.t(), lab))
                 opt.zero_grad(); loss.backward(); opt.step(); nce = float(loss)
         with torch.no_grad(): KK = F.normalize(Wk(K0), dim=-1)
+        mk9('drift anchors + whitening + key map')
         # QUESTIONS: taught facts fit the adapter; held-back facts (only read) test it; never-read subjects and look-alikes should abstain
         def qa(e): return (f"{e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')
         tr = [qa(e) for e in fs][:2000]; te = [qa(e) for e in hf][:300]
@@ -2330,7 +2400,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 v9, a9, b9, sk9, sw9 = RB[qi]; out[qi] = (v9, cand[j][1], su, cand[j][3], a9, b9, jst) + ((sk9, sw9) if sk9 else ())
             _qtick('7 answer rows')
             return out
-        US = {}; bo9 = int(getattr(cfg, '_epi_build_only', 0))                     # kra162g lean sleep: build the memory, skip every readout
+        mk9('question setup + recall'); US = {}; bo9 = int(getattr(cfg, '_epi_build_only', 0))                     # kra162g lean sleep: build the memory, skip every readout
         with torch.no_grad():
           if not bo9:
             Rtr = query([q for q, a in tr], calib=True); US['taught'] = list(UNKS); UNKS.clear()
@@ -2355,7 +2425,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             pt9 = ''
             if int(getattr(cfg, 'inf_epi_pointer', 0)):                        # kra163i: the pointer is trained every sleep, lean or not
                 with torch.no_grad(): Rtr9 = query([q for q, a in tr[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]])
-                pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9, query=query)
+                pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9, query=query); mk9('pointer fit')
             if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
             if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
                 try:
@@ -2583,6 +2653,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         _fail("inference.epimem"); import traceback, os; (traceback.print_exc() if os.environ.get("EPI_TB") else None); print(f"  [EPISODIC MEMORY] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     finally:
         _EPI['delta'] = None
+        if TM9 is not None:                                                    # kra177 STAGE TIMINGS (readout)
+            try:
+                TM9.append(('the rest (readouts, adapter, writes)', time.time()))
+                print(f"  [EPISODIC MEMORY TIMING | visit {vis + 1}] {'FAST' if _EPI.get('fast') else 'standard'} passes: " + ' | '.join(f"{k} {TM9[j + 1][1] - TM9[j][1]:.0f}s" for j, (k, _) in enumerate(TM9[1:]) if True)
+                      + f" || total {TM9[-1][1] - TM9[0][1]:.0f}s", flush=True)
+            except Exception: pass
         for h_ in hks:
             try: h_.remove()
             except Exception: pass
