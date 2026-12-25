@@ -1172,6 +1172,18 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                 ZA9 = float(getattr(cfg, 'inf_kmc_rulej_zema', 0.0))           # 24 Nov kra51 ANCHORED CODES: each name's code smoothed with its code from earlier sleeps
                 if ZA9 > 0:                                                    #   (kra47-49: route J destabilises when the fifth domain arrives - the trunk's codes drift)
                     ZE9 = model.__dict__.setdefault('_rj_zema', {})
+                    if int(getattr(cfg, 'inf_kmc_rulej_zema_align', 0)):      # 25 Dec kra175 RE-ALIGNED ANCHORS: last sleep's codes live in the OLD trunk's space;
+                        try:                                                   #   smoothing them into today's codes mixes two spaces (route J chaining 0.99 -> 0.84 at
+                            sh9 = [n9 for n9 in NI if n9 in ZE9 and ZE9[n9].shape == Z[NI[n9]].shape]   #   visit 3, GPU kra171c / kra173). A ridge map old -> today,
+                            if len(sh9) >= 2 * Z.shape[1] // 8:                #   fitted on the names in both (as the memory keys' re-alignment; offline
+                                with torch.no_grad():                          #   cca/gist_suite T2: drifted 0.87, re-aligned 0.97), moves the old codes first
+                                    Xo = torch.stack([ZE9[n9].to(Z.device) for n9 in sh9]).float(); Yn = Z[[NI[n9] for n9 in sh9]]
+                                    c0 = float(F.cosine_similarity(Xo, Yn, dim=-1).mean())
+                                    Wz = torch.linalg.solve(Xo.t() @ Xo + 1.0 * torch.eye(Xo.shape[1], device=Z.device), Xo.t() @ Yn)
+                                    Xa = F.normalize(Xo @ Wz, dim=-1); c1 = float(F.cosine_similarity(Xa, Yn, dim=-1).mean())
+                                    for n9, xa in zip(sh9, Xa): ZE9[n9] = xa.detach().clone()
+                                print(f"  [ROUTE J ANCHORS RE-ALIGNED | visit {vis + 1}] (kra175) {len(sh9)} names in both sleeps: old code vs today's cosine {c0:.2f} -> {c1:.2f} after the ridge map", flush=True)
+                        except Exception as e9: print(f"  [ROUTE J ANCHORS RE-ALIGNED | visit {vis + 1}] unavailable ({type(e9).__name__}: {str(e9)[:120]})", flush=True)
                     with torch.no_grad():
                         for n9, i9 in NI.items():
                             if n9 in ZE9 and ZE9[n9].shape == Z[i9].shape: Z[i9] = F.normalize(ZA9 * ZE9[n9].to(Z.device) + (1 - ZA9) * Z[i9], dim=0)
@@ -1476,8 +1488,45 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             h3[2].append(it7(l, [r1, r1], 1) == t2); h3['2u'].append(it7(l, [r1, r1], 0) == t2)
                             if t3 is not None and t3 in DP: h3[3].append(it7(l, [r1, r1, r1], 1) == t3); h3['3u'].append(it7(l, [r1, r1, r1], 0) == t3)
                         mm7 = lambda v: f"{np.mean(v):.2f} (n {len(v)})" if v else 'n/a'
+                        rc7 = ''                                               # 25 Dec kra175: CHAINS OF RECORDED FACTS over ANY relations (real-text relations
+                        try:                                                   #   included; the rule world has only two generations): A -r1-> B -r2-> C (-r3-> D), every
+                            M1 = {}                                            #   step a recorded fact, the chain itself never recorded; route J's operators iterated
+                            for r_, p_ in rel9.items():                        #   with clean-up (offline cca/gist_suite T1: depth 2-4 1.00)
+                                if r_ not in OP: continue
+                                for a_, b_ in p_: M1.setdefault(a_, []).append((r_, b_))
+                            g8 = torch.Generator().manual_seed(int(cfg.seed) + 175 + vis); ks8 = sorted(M1); c2 = []; c3 = []
+                            for _ in range(4000):
+                                if len(c3) >= 200 and len(c2) >= 200: break
+                                a_ = ks8[int(torch.randint(0, len(ks8), (1,), generator=g8))]; r1_, b_ = M1[a_][int(torch.randint(0, len(M1[a_]), (1,), generator=g8))]
+                                if b_ not in M1 or b_ == a_: continue
+                                r2_, c_ = M1[b_][int(torch.randint(0, len(M1[b_]), (1,), generator=g8))]
+                                if c_ in (a_, b_) or c_ not in DP or a_ not in NI: continue
+                                if len(c2) < 200: c2.append((a_, [r1_, r2_], c_))
+                                if c_ in M1 and len(c3) < 200:
+                                    r3_, d_ = M1[c_][int(torch.randint(0, len(M1[c_]), (1,), generator=g8))]
+                                    if d_ not in (a_, b_, c_) and d_ in DP: c3.append((a_, [r1_, r2_, r3_], d_))
+                            rc7 = (f" || RECORDED-FACT CHAINS (any relations): two steps with clean-up {mm7([it7(a_, rr_, 1) == t_ for a_, rr_, t_ in c2])}, without "
+                                   f"{mm7([it7(a_, rr_, 0) == t_ for a_, rr_, t_ in c2])} | THREE steps with clean-up {mm7([it7(a_, rr_, 1) == t_ for a_, rr_, t_ in c3])}, without "
+                                   f"{mm7([it7(a_, rr_, 0) == t_ for a_, rr_, t_ in c3])}")
+                        except Exception as e8: rc7 = f" || RECORDED-FACT CHAINS unavailable ({type(e8).__name__}: {str(e8)[:100]})"
+                        st7 = ''                                               # 25 Dec kra175 STALENESS DETECTOR (readout): the gist's DIRECT composite vs the
+                        try:                                                   #   ITERATED chain; where they disagree a recent change has not reached the gist
+                            gp8 = model.__dict__.get('_gistP')                 #   (offline T3: disagree on edited facts 1.00, unedited 0.00) - which is right?
+                            if gp8 is not None:
+                                Zr8 = F.normalize(_kma_tcode(model, K, NM).float(), dim=-1); agr = []; dis = []
+                                for (d, l, r3, C) in tg[:300]:
+                                    if r3 not in rules or r3 not in gp8['rels'] or l not in NI: continue
+                                    r1, r2 = rules[r3]
+                                    if r1 not in OP or r2 not in OP: continue
+                                    ri8 = gp8['rels'].index(r3); U_ = gp8['U'][ri8].detach().to(Zr8.device).float(); V_ = gp8['V'][ri8].detach().to(Zr8.device).float()
+                                    with torch.no_grad(): z_ = Zr8[NI[l]]; dA = DN[int((F.normalize(z_ + U_ @ (V_.t() @ z_), dim=-1) @ Zr8[DI].t()).argmax())]
+                                    iA = it7(l, [r1, r2], 1); (agr if dA == iA else dis).append((dA == C, iA == C))
+                                st7 = (f" || STALENESS (gist DIRECT vs ITERATED, targets): agree {len(agr)} (right {np.mean([x[1] for x in agr]) if agr else float('nan'):.2f}) | DISAGREE {len(dis)}: "
+                                       f"direct right {np.mean([x[0] for x in dis]) if dis else float('nan'):.2f}, iterated right {np.mean([x[1] for x in dis]) if dis else float('nan'):.2f}")
+                            else: st7 = " || STALENESS: no gist predictor yet"
+                        except Exception as e8: st7 = f" || STALENESS unavailable ({type(e8).__name__}: {str(e8)[:100]})"
                         print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] (kra173) route J's first-hop operator iterated from the subject's code on the targets, "
-                              f"CLEAN-UP to the nearest recorded name between steps: two steps {mm7(h3[2])}, THREE steps {mm7(h3[3])} || no clean-up: two {mm7(h3['2u'])}, three {mm7(h3['3u'])}", flush=True)
+                              f"CLEAN-UP to the nearest recorded name between steps: two steps {mm7(h3[2])}, THREE steps {mm7(h3[3])} || no clean-up: two {mm7(h3['2u'])}, three {mm7(h3['3u'])}" + rc7 + st7, flush=True)
                     except Exception as e7: print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_gist', 0)):                           # 25 Dec kra173 THE GIST JEPA (MODEL CHANGE, trained in the wake by distill.py): the
                     try:                                                       #   recorded facts (A, r, B) of every relation go to the next wake, where a rank-k latent
@@ -1592,9 +1641,16 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 FX7 = sorted(set(FX7 + PR7))
                             PR7 = sorted(set(PR7)); cap7 = max(len(rows7), 1)  #   premise stays untrained (the contamination baseline); every bridge's second hop is asked
                             if md7 == 'ctx_only': cap7 = min(len(PR7), int(getattr(cfg, 'inf_exc_ctx_n', 600)))
+                            PQ7 = float(getattr(cfg, 'inf_exc_ctx_para', 0.0)); EQ7 = {}; np7 = 0   # 25 Dec kra175 PARAPHRASE ROWS: a share of the many-context rows ask
+                            if PQ7 > 0:                                        #   the fact in ANOTHER phrasing the relational module merged with its relation (offline
+                                for a9, b9 in (model.__dict__.get('_rm_merged') or ()):   #   cca/byte_para_test: paraphrase of facts never seen in it 0.00 plain, 0.05 many
+                                    a9 = str(a9).strip(); b9 = str(b9).strip()   #   contexts, 0.05 pairs, 0.63 (0.97 after a sentence) BOTH)
+                                    if a9 and b9 and a9 != b9: EQ7.setdefault(a9, set()).add(b9); EQ7.setdefault(b9, set()).add(a9)
                             for j in torch.randperm(len(PR7), generator=g7)[:cap7].tolist():
                                 x, r, y = PR7[j]; u, ru, v = FX7[int(torch.randint(0, len(FX7), (1,), generator=g7))]
                                 if (u, ru, v) == (x, r, y): continue
+                                if PQ7 > 0 and EQ7.get(r) and float(torch.rand(1, generator=g7)) < PQ7:
+                                    al7 = sorted(EQ7[r]); r = al7[int(torch.randint(0, len(al7), (1,), generator=g7))]; np7 += 1
                                 rows7.append((enc7(f"{u} {ru} {v}. {x} {r} "), enc7(y), sl7(x))); nx7 += 1
                         model.__dict__['_excite'] = rows7
                         def alone7(items):                                     # the trunk ALONE: every answer byte its top prediction (as self-teaching)
@@ -1642,7 +1698,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 nm7 = {'E': 'excitation-dreamed', 'C': 'control-dreamed', 'T': 'never dreamed'}
                                 ct7 = ' || CONTAMINATION, the bare premise A r1 -> the true B (trunk alone): ' + ' | '.join(f"{nm7[k9]} {np.mean(v9):.2f} (n {len(v9)}; by sleep " + ', '.join(f"v{v_} {x_:.2f}" for v_, x_ in HC7[k9]) + ")" for k9, v9 in sorted(kp7.items()))
                             except Exception as e9: ct7 = f" || CONTAMINATION check failed: {type(e9).__name__}: {e9}"[:160]
-                            print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} recorded chains over {len(R2m7)} rules, arms {md7}; next wake {len(rows7)} rows{f' ({nx7} many-context premise rows)' if CX7 else ''}; edited bridges {'HELD OUT (test bridges never in a row)' if CL7 else 'SHARED with the rows'} "
+                            print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} recorded chains over {len(R2m7)} rules, arms {md7}; next wake {len(rows7)} rows{f' ({nx7} many-context premise rows' + (f', {np7} of them in a merged phrasing over {len(EQ7)} phrasings' if float(getattr(cfg, 'inf_exc_ctx_para', 0.0)) > 0 else '') + ')' if CX7 else ''}; edited bridges {'HELD OUT (test bridges never in a row)' if CL7 else 'SHARED with the rows'} "
                                   f"(weight {float(getattr(cfg, 'inf_exc_w', 0.5)):g}, {int(getattr(cfg, 'inf_exc_rows', 8))} a step); TEST: {len(te7)} held-out subjects (never in a row), a fixed edit "
                                   f"each, the edit read in context, store and memory OFF || " + ' || '.join(cells) + ct7, flush=True)
                         else: print(f"  [SLEEP EXCITATION: THE TRUNK ALONE | visit {vis + 1}] (kra172) {len(CH7)} chains, {len(rows7)} rows next wake; no held-out test chains yet", flush=True)

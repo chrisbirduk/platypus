@@ -710,6 +710,8 @@ class Config:
     inf_exc_ctx_n=600              # kra174: many-context rows per sleep in inf_exc_mode 'ctx_only' (no counterfactual rows)
     inf_gist_mdl=0                 # kra174 MDL GATE: a held-out share of each relation's facts never trains the gist; bits per held fact gist vs store; a relation worse twice is left to the store
     inf_gist_hold=0.2              # kra174: the held-out share (by hash of subject and relation)
+    inf_exc_ctx_para=0.0           # kra175: share of the many-context rows asked in another phrasing the relational module merged with the fact's relation
+    inf_kmc_rulej_zema_align=0     # kra175: last sleep's route J anchor codes moved into today's code space by a ridge map before smoothing
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
