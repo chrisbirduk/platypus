@@ -1481,13 +1481,20 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                     except Exception as e7: print(f"  [CHAINING BY RUNNING THE WORLD MODEL | visit {vis + 1}] unavailable ({type(e7).__name__}: {str(e7)[:160]})", flush=True)
                 if int(getattr(cfg, 'inf_gist', 0)):                           # 25 Dec kra173 THE GIST JEPA (MODEL CHANGE, trained in the wake by distill.py): the
                     try:                                                       #   recorded facts (A, r, B) of every relation go to the next wake, where a rank-k latent
-                        RL9 = sorted(r for r, p_ in rel9.items() if len(p_) >= 5)   #   predictor per relation (z + U V^T z, input noise) predicts B's trunk code from A's
-                        GF9 = [(a, RL9.index(r), b) for r in RL9 for a, b in rel9[r] if a in NI and b in NI]   #   by InfoNCE and the loss reaches the TRUNK (offline: with codes
+                        tl7 = {l for (d, l, r3_, C) in tg}; CP9 = {}           # 25 Dec: the COMPOSITES READ in visited domains' text (as inf_belief_read_ex) join the
+                        for r3 in rules:                                       #   gist's facts - without them no direct composite map can form (targets excluded)
+                            kq9 = [k for k, v in ph.items() if v == r3]
+                            cp = [(a_, b_) for (d_, s_, k_, a_, b_) in W.get('planted', []) if k_ in kq9 and int(d_) in seen and a_ in NI and b_ in NI and a_ not in tl7]
+                            if len(cp) >= 5: CP9[r3] = sorted(set(cp))
+                        RG9 = {r: list(p_) for r, p_ in rel9.items()}
+                        for r3, cp in CP9.items(): RG9[r3] = sorted(set(RG9.get(r3, []) + cp))
+                        RL9 = sorted(r for r, p_ in RG9.items() if len(p_) >= 5)   #   predictor per relation (z + U V^T z, input noise) predicts B's trunk code from A's
+                        GF9 = [(a, RL9.index(r), b) for r in RL9 for a, b in RG9[r] if a in NI and b in NI]   #   by InfoNCE and the loss reaches the TRUNK (offline: with codes
                         model.__dict__['_gist'] = {'facts': GF9, 'rels': RL9, 'names': sorted(NI)}   #   trained through the predictor and noise, direct two steps on new
                         GL9 = model.__dict__.get('_gist_l') or []; model.__dict__['_gist_l'] = []   #   people 0.79-0.83; fixed codes 0.06)
                         dr9 = {}                                               # READOUT, DIRECT two steps from today's codes: for each rule with recorded composites
                         for r3 in rules:                                       #   (>= 5), a ridge map r3 fitted on them (targets excluded), asked of the targets; vs
-                            pr9 = [(a, b) for a, b in rel9.get(r3, []) if a in NI and b in NI]   #   route J's composition (the iterated answer, oJ above)
+                            pr9 = [(a, b) for a, b in RG9.get(r3, []) if a in NI and b in NI]   #   route J's composition (the iterated answer, oJ above)
                             tq9 = [(l, C) for (d, l, r3_, C) in tg if r3_ == r3 and l in NI]
                             tl9 = {l for l, C in tq9}; pr9 = [(a, b) for a, b in pr9 if a not in tl9]
                             if len(pr9) < 5 or not tq9: continue
@@ -1506,7 +1513,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             dr9[r3] = (np.mean(ok9), len(ok9), len(pr9), np.mean(okg) if okg else float('nan'))
                         GH9 = model.__dict__.setdefault('_gist_hist', [])
                         GH9.append((vis + 1, float(np.mean([v[0] for v in dr9.values()])) if dr9 else float('nan')))
-                        print(f"  [GIST JEPA | visit {vis + 1}] (kra173) MODEL CHANGE: {len(GF9)} recorded facts over {len(RL9)} relations to the next wake (rank "
+                        print(f"  [GIST JEPA | visit {vis + 1}] (kra173) MODEL CHANGE: {len(GF9)} recorded facts over {len(RL9)} relations (composites read in text: " + (', '.join(f"'{r}' {len(v)}" for r, v in CP9.items()) or 'none') + f") to the next wake (rank "
                               f"{int(getattr(cfg, 'inf_gist_k', 32))}, noise {float(getattr(cfg, 'inf_gist_noise', 0.5)):g}, weight {float(getattr(cfg, 'inf_gist_w', 0.1)):g}, {int(getattr(cfg, 'inf_gist_rows', 16))} a step) | "
                               f"last wake's gist loss {np.mean(GL9[:50]) if GL9 else float('nan'):.3f} (first 50 steps) -> {np.mean(GL9[-50:]) if GL9 else float('nan'):.3f} (last 50; {len(GL9)} steps) || "
                               f"DIRECT TWO STEPS from today's codes on the targets (a map fitted on recorded composites): "

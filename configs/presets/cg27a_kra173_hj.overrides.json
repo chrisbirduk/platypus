@@ -754,8 +754,10 @@
  "_kra172c": "kra172c: kra172b + CLEAN trunk-alone excitation test (inf_exc_clean 1: edited bridges split by hash, test bridges never in a row; offline the shared-bridge test scored 0.98, held out 0.15) + MANY-CONTEXT premise rows (inf_exc_ctx 1: the true premises also trained after another recorded fact; offline reach from a new context 0.00 -> 0.85-0.90).",
  "inf_exc_clean": 1,
  "inf_exc_ctx": 1,
- "_kra173": "kra173: kra172c + GIST JEPA (inf_gist 1, MODEL CHANGE: rank-32 latent predictor per relation on the trunk's name codes, input noise 0.5, InfoNCE, weight 0.1, the loss reaches the trunk; offline cca/gist_jepa: learned codes + noise direct two steps on new people 0.79-0.83, fixed codes 0.06) + THREE-STEP CHAINING readout (inf_kmc_rulej_hop3 1: route J iterated with clean-up; offline 1.00) + DREAM CHOICE BY UNCERTAINTY (inf_mix_jdfinal_unc 4: the least sure of each cue's top 4; offline 0.27 vs 0.20 random).",
+ "_kra173": "kra173: kra172c + GIST JEPA (inf_gist 1, MODEL CHANGE: rank-32 latent predictor per relation on the trunk's name codes, input noise 1.0 (offline sweep: direct two steps 0.35 / 0.53 / 0.79 / 0.93 at noise 0 / 0.25 / 0.5 / 1.0), InfoNCE, weight 0.1, the loss reaches the trunk; offline cca/gist_jepa: learned codes + noise direct two steps on new people 0.79-0.83, fixed codes 0.06) + THREE-STEP CHAINING readout (inf_kmc_rulej_hop3 1: route J iterated with clean-up; offline 1.00) + DREAM CHOICE BY UNCERTAINTY (inf_mix_jdfinal_unc 4: the least sure of each cue's top 4; offline 0.27 vs 0.20 random). + TRUNK END PICK (inf_epi_trunk_end_pick 1, MODEL CHANGE in the answer path: the answer ends at the trunk's end mark; kra172c GPU visit 1 on the TRUE source F1 0.81 vs 0.77 rule ends).",
  "inf_gist": 1,
  "inf_kmc_rulej_hop3": 1,
- "inf_mix_jdfinal_unc": 4
+ "inf_mix_jdfinal_unc": 4,
+ "inf_epi_trunk_end_pick": 1,
+ "inf_gist_noise": 1.0
 }

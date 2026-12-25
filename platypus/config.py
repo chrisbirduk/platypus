@@ -705,6 +705,7 @@ class Config:
     inf_gist_tau=0.1               # kra173: InfoNCE temperature
     inf_gist_lr=1e-3               # kra173: the predictor's own Adam learning rate
     inf_mix_jdfinal_unc=0          # kra173 DREAM CHOICE BY UNCERTAINTY: the k dreamed per cue = the k least sure (predictive entropy) of the cue's top N (0 = off; preset 4)
+    inf_epi_trunk_end_pick=0       # kra173 TRUNK END PICK (MODEL CHANGE, answer path): the chosen start's answer ends where the trunk puts its end mark (kra172c GPU: TRUE source F1 0.81 vs 0.77)
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits

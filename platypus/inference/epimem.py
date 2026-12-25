@@ -912,6 +912,31 @@ def _trunk_ends_ro(model, P, ti, Fz, gold, typ, win):
     return f"TRUNK ENDS (kra172, TRUE source at the pointer's start, {len(rows)} candidates): " + ' ; '.join(out)
 
 
+def _tend_pick(model, picks, win):
+    """kra173 TRUNK END PICK (inf_epi_trunk_end_pick, MODEL CHANGE in the answer path): for each chosen (context, question, start) the candidate ends
+    are the rule end and the two nearest boundaries either side (as the kra172 readout); the answer ends where the TRUNK puts its end mark -
+    log P('.' after the answer) reading 'sentence question answer.' (kra172c GPU visit 1, TRUE source: F1 0.81 vs 0.77 rule ends). {i: answer}"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    rows = []
+    for i, c, q, s0 in picks:
+        E, Fe = _end_cands(c, s0, win); c = bytes(c); q = bytes(q)
+        if not E: continue
+        ri = [j for j in range(len(E)) if float(Fe[j, 5]) == 1.0]; r0 = ri[0] if ri else 0
+        for j in range(max(0, r0 - 2), min(len(E), r0 + 3)):
+            a = c[s0:E[j]].strip()
+            if a: pre = c + b' ' + q; rows.append((i, a, pre + a + b'.', len(pre)))
+    best = {}
+    for j in range(0, len(rows), 32):
+        bt = rows[j:j + 32]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
+        with torch.no_grad(): lp = torch.log_softmax(_ws_run(model, X, 0).float(), -1)
+        for r9, (i, a, t, p0) in enumerate(bt):
+            n = len(a)
+            if p0 < 1 or p0 + n >= X.shape[1] or p0 + n - 1 >= lp.shape[1]: continue
+            v9 = float(lp[r9, p0 + n - 1, int(X[r9, p0 + n])])
+            if i not in best or v9 > best[i][0]: best[i] = (v9, a)
+    return {i: v[1] for i, v in best.items()}
+
+
 def _softgate_readout(model, cfg, query, txts, Si, cap, win, te, Rte, nrq, Rnr, la, Rla, vis):
     """kra171 SOFT FAMILIARITY GATE (inf_epi_softgate, readout): today an unknown, surprising span in the question makes the memory abstain BEFORE
     recall (a hard gate). Here the same questions are recalled with no gate, the gate's evidence kept (the most surprising unknown span, su),
@@ -1080,7 +1105,14 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
         S9 = _sents_of(r, txts, Si); W9 = _sents_w(r, len(S9))
         for c9, w9 in zip(S9, W9): items.append((c9[-room:], q)); idx.append(i); wts.append(w9)
     ans = [None] * len(qs); best = {}; jt = {}; _EPI['conf'] = [None] * len(qs); _EPI['topk'] = [None] * len(qs)   # kra171: the top answers with probabilities
-    joint = bool(_EPI.get('joint')) and not _EPI.get('joint_off'); kj = int(_EPI.get('joint_k', 8))
+    joint = bool(_EPI.get('joint')) and not _EPI.get('joint_off'); kj = int(_EPI.get('joint_k', 8)); src9 = {}
+    te9 = bool(_EPI.get('tend')) and not _EPI.get('tend_off')                  # kra173 TRUNK END PICK: the chosen start's end re-picked by the trunk's end mark
+    def tend9(ans):
+        if not te9: return ans
+        try:
+            tp9 = _tend_pick(model, [(i, c, qs[i], p9) for i, (c, p9) in src9.items() if ans[i] is not None], win)
+            return [tp9.get(i, a) if a is not None else a for i, a in enumerate(ans)]
+        except Exception: return ans
     if items:
         Fz = _ptr_feats(model, items, cap)
         with torch.no_grad():
@@ -1100,19 +1132,19 @@ def _ptr_answer(model, cfg, qs, R, txts, Si, cap, win):
                 for c, v, fq9, fk9 in L9:
                     for p9 in torch.topk(v, min(kj, len(v))).indices.tolist():
                         if math.isfinite(float(v[p9])): cand.append((float(torch.exp(v[p9] - Z9)), c, p9, fq9, fk9))
-                cand.sort(key=lambda x: -x[0]); agg = {}; rep = {}
+                cand.sort(key=lambda x: -x[0]); agg = {}; rep = {}; rsc = {}
                 for pr, c, p9, fq9, fk9 in cand[:kj]:
                     for a9, pe9 in _end_pick(P, c, p9, fq9, fk9, win, k=2):    # kra170: (start, end) pairs - the end pointer's top 2 ends, probabilities multiplied
                         if a9 is None: continue
-                        k9 = _sq_norm(a9); agg[k9] = agg.get(k9, 0.0) + pr * pe9; rep.setdefault(k9, a9)
+                        k9 = _sq_norm(a9); agg[k9] = agg.get(k9, 0.0) + pr * pe9; rep.setdefault(k9, a9); rsc.setdefault(k9, (c, p9))
                 if agg:
-                    kb = max(agg, key=agg.get); ans[i] = rep[kb]; _EPI['conf'][i] = agg[kb]
+                    kb = max(agg, key=agg.get); ans[i] = rep[kb]; _EPI['conf'][i] = agg[kb]; src9[i] = rsc[kb]
                     _EPI['topk'][i] = [(rep[k9], v9) for k9, v9 in sorted(agg.items(), key=lambda x: -x[1])[:5]]
             for i, (m9, c, p9, fq9, fk9) in best.items():
-                if ans[i] is None: ans[i] = _end_pick(P, c, p9, fq9, fk9, win)[0][0]
-            return ans
-        for i, (m9, c, p9, fq9, fk9) in best.items(): ans[i] = _end_pick(P, c, p9, fq9, fk9, win)[0][0]
-    return ans
+                if ans[i] is None: ans[i] = _end_pick(P, c, p9, fq9, fk9, win)[0][0]; src9[i] = (c, p9)
+            return tend9(ans)
+        for i, (m9, c, p9, fq9, fk9) in best.items(): ans[i] = _end_pick(P, c, p9, fq9, fk9, win)[0][0]; src9[i] = (c, p9)
+    return tend9(ans)
 
 
 def _rt_items(cfg, model, win, n, seed):
@@ -1240,10 +1272,11 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
             cmb7 += [(False, False, False, False, 'BILINEAR OFF (alignment only)')] if P.get('al') is not None else []
             cmb7 += [(False, False, False, False, 'END POINTER OFF (rule ends)')] if P.get('end') is not None else []
             cmb7 += [(False, False, False, False, 'ANCHORING UNGATED (kra171c)')] if _EPI.get('subj_gate') else []
+            cmb7 += [(False, False, False, False, 'TRUNK END PICK OFF (rule ends, kra172c)')] if _EPI.get('tend') else []
             for ao9, jo9, ne9, so9, nm9 in cmb7:
                 _EPI['al_off'], _EPI['joint_off'] = ao9, jo9; _EPI['lat_noend'] = ne9 or sv7[0]; _EPI['al_subj'] = (not so9) and sv7[1]
                 _EPI['top1_only'] = nm9 == 'TOP-1 RECALLED SENTENCE ONLY'; _EPI['wide_off'] = nm9 == 'WIDER STARTS OFF'
-                _EPI['mix_off'] = nm9.startswith('MIXTURE OFF'); _EPI['bil_off'] = nm9.startswith('BILINEAR OFF'); _EPI['endp_off'] = nm9.startswith('END POINTER OFF'); _EPI['subj_gate_off'] = nm9.startswith('ANCHORING UNGATED')
+                _EPI['mix_off'] = nm9.startswith('MIXTURE OFF'); _EPI['bil_off'] = nm9.startswith('BILINEAR OFF'); _EPI['endp_off'] = nm9.startswith('END POINTER OFF'); _EPI['subj_gate_off'] = nm9.startswith('ANCHORING UNGATED'); _EPI['tend_off'] = nm9.startswith('TRUNK END PICK OFF')
                 if so9 and P.get('al') is not None: P['_al4'] = P['al']; P['al'] = P['al'][:2]
                 an8 = _ptr_answer(model, cfg, qs, R, txts, Si, cap, win); _, e8, f8 = _sq_scores(an8, gold)
                 with torch.no_grad(): pp8 = [int(_ptr_sc(P, fq, fk, c, q).argmax()) for (c, q), (fq, fk) in zip(ti, Fz)]
@@ -1251,10 +1284,10 @@ def _rt2_readout(model, cfg, query, txts, Si, cap, win, its, vis):
                 sr8 = [bytes(c[p8:p8 + len(g8)]) == bytes(g8) for (c, q), p8, g8 in zip(ti, pp8, gold)]   # the chosen START is the gold answer's
                 _, e7, f7 = _sq_scores(at8, gold); parts.append(f"{nm9}: memory EM {np.mean(e8):.2f} F1 {np.mean(f8):.2f}, TRUE source F1 {np.mean(f7):.2f}, start right {np.mean(sr8):.2f}")
                 if P.get('_al4') is not None: P['al'] = P.pop('_al4')
-            _EPI['lat_noend'], _EPI['al_subj'] = sv7; _EPI['top1_only'] = False; _EPI['wide_off'] = False; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = _EPI['subj_gate_off'] = False
+            _EPI['lat_noend'], _EPI['al_subj'] = sv7; _EPI['top1_only'] = False; _EPI['wide_off'] = False; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = _EPI['subj_gate_off'] = _EPI['tend_off'] = False
         except Exception as e9x: parts.append(f'failed: {e9x!r}')
         finally:
-            _EPI['al_off'], _EPI['joint_off'] = sv8; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = _EPI['subj_gate_off'] = False
+            _EPI['al_off'], _EPI['joint_off'] = sv8; _EPI['mix_off'] = _EPI['bil_off'] = _EPI['endp_off'] = _EPI['subj_gate_off'] = _EPI['tend_off'] = False
             if P.get('_al4') is not None: P['al'] = P.pop('_al4')
         if cf9 and any(x is not None for x in cf9):
             ix9 = [i for i, x in enumerate(cf9) if x is not None]; hi9 = [i for i in ix9 if cf9[i] >= 0.5]; lo9 = [i for i in ix9 if cf9[i] < 0.5]
@@ -1416,9 +1449,10 @@ def _rt3_readout(model, cfg, query, txts, Si, cap, win, its2, its1, vis):
                    f"| EM {m(em)}, F1 {m(f1)} | BM25 top-1 {b1:.2f}, top-5 {b5:.2f} || e.g. {[(it[0][:60].decode('utf-8', 'replace'), it[1].decode('utf-8', 'replace')) for it in p3[:2]]}")
         pa9 = []                                                               # kra168c: the same paraphrased questions with each new part off
         for nm9, fl9 in (('TOP-1 RECALLED SENTENCE ONLY', 'top1_only'), ('WIDER STARTS OFF', 'wide_off'), ('SUBJECT ANCHORING OFF', None),
-                         ('MIXTURE OFF', 'mix_off'), ('BILINEAR OFF', 'bil_off'), ('END POINTER OFF', 'endp_off'), ('ANCHORING UNGATED', 'subj_gate_off')):   # kra170: + its three parts
+                         ('MIXTURE OFF', 'mix_off'), ('BILINEAR OFF', 'bil_off'), ('END POINTER OFF', 'endp_off'), ('ANCHORING UNGATED', 'subj_gate_off'), ('TRUNK END PICK OFF', 'tend_off')):   # kra170: + its three parts
             if (fl9 == 'top1_only' and not _EPI.get('sep')) or (fl9 == 'wide_off' and not _EPI.get('wide')) or (fl9 is None and not _EPI.get('al_subj')): continue
             if fl9 == 'subj_gate_off' and not _EPI.get('subj_gate'): continue
+            if fl9 == 'tend_off' and not _EPI.get('tend'): continue
             if (fl9 == 'mix_off' and not _EPI.get('mix')) or (fl9 == 'endp_off' and (_EPI.get('ptr') or {}).get('end') is None) or (fl9 == 'bil_off' and (_EPI.get('ptr') or {}).get('al') is None): continue
             P8 = _EPI.get('ptr'); sv9 = (_EPI.get(fl9) if fl9 else None, _EPI.get('al_subj'), P8.get('al') if P8 else None)
             try:
@@ -2004,7 +2038,7 @@ def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis, S_=None):
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
-    _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))); _EPI['mix'] = bool(int(getattr(cfg, 'inf_epi_ptr_mix', 0)))   # kra170 MIXTURE JOINT SCORING
+    _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))); _EPI['mix'] = bool(int(getattr(cfg, 'inf_epi_ptr_mix', 0))); _EPI['tend'] = bool(int(getattr(cfg, 'inf_epi_trunk_end_pick', 0)))   # kra170 MIXTURE JOINT SCORING; kra173 TRUNK END PICK
     _EPI['bil0'] = not bool(int(getattr(cfg, 'inf_epi_ptr_bil', 1))); _EPI['subj_gate'] = bool(int(getattr(cfg, 'inf_epi_ptr_subj_gate', 0)))   # kra172           # kra171c ALIGNMENT-ONLY POINTER (GPU kra170: bilinear off 0.63 / 0.54 vs 0.59 / 0.50)
     try:
         from platypus.inference.closed_form import _ws_batch, _ws_run
