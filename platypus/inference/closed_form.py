@@ -44,6 +44,18 @@ def _ws_rep(model,X_,slot_):                                                   #
              nm9_.get('force'),nm9_.get('mode'),nm9_.get('own_name'),bool(nm9_.get('ready')))
         _WSREP['last']=k9_ in _WSREP['seen']; _WSREP['seen'].add(k9_)
     except Exception: _WSREP['last']=False
+def _vec_on(model):
+    """kra178 (inf_vec_reads): per-row reads of a batch's logits collected and copied to the CPU ONCE per batch (the same per-row tensor ops,
+    stacked - bit-identical values; only the GPU waits between rows are gone)"""
+    try: return bool(int(getattr(model.cfg,'inf_vec_reads',0)))
+    except Exception: return False
+def _vals(ts):
+    """kra178: a list of 0-d tensors (or None) -> floats / ints in one copy; None stays None"""
+    ix=[k for k,t in enumerate(ts) if t is not None]; out=[None]*len(ts)
+    if ix:
+        v=torch.stack([ts[k] for k in ix]).tolist()
+        for k,x in zip(ix,v): out[k]=x
+    return out
 def _ws_run(model,X_,slot_,grad_=False):
     """logits of X_[:, :-1] through slot_, store off, no carried context"""
     if _WSREP['on'] and not grad_: _ws_rep(model,X_,slot_)

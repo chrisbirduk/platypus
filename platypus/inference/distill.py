@@ -148,6 +148,11 @@ def _dw_cand_mc(model, sl, prompt, cands):
     from platypus.inference.closed_form import _ws_batch, _ws_run
     pb = prompt.encode('latin-1', 'replace'); cb = [(c + '.').encode('latin-1', 'replace') for c in cands]
     X, _ = _ws_batch(model, [pb + c for c in cb]); lp = F.log_softmax(_ws_run(model, X, sl).float(), -1); sc = []
+    from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+    if _vo9(model):                                                            # kra178: the same per-row means, one copy
+        p0 = len(pb) - 1; nn9 = [min(len(c), lp.shape[1] - p0) for c in cb]
+        v9 = _vl9([lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean() if n_ > 0 else None for j, n_ in enumerate(nn9)])
+        return int(np.argmax([float(x) if x is not None else -1e9 for x in v9]))
     for j, c in enumerate(cb):
         p0 = len(pb) - 1; n_ = min(len(c), lp.shape[1] - p0)
         sc.append(float(lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean()) if n_ > 0 else -1e9)
@@ -159,6 +164,11 @@ def _dw_cand_scores(model, sl, prompt, cands):
     from platypus.inference.closed_form import _ws_batch, _ws_run
     pb = prompt.encode('latin-1', 'replace'); cb = [(c + '.').encode('latin-1', 'replace') for c in cands]
     X, _ = _ws_batch(model, [pb + c for c in cb]); lp = F.log_softmax(_ws_run(model, X, sl).float(), -1); sc = []
+    from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+    if _vo9(model):                                                            # kra178: the same per-row means, one copy
+        p0 = len(pb) - 1; nn9 = [min(len(c), lp.shape[1] - p0) for c in cb]
+        v9 = _vl9([lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean() if n_ > 0 else None for j, n_ in enumerate(nn9)])
+        return [float(x) if x is not None else float('nan') for x in v9]
     for j, c in enumerate(cb):
         p0 = len(pb) - 1; n_ = min(len(c), lp.shape[1] - p0)
         sc.append(float(lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean()) if n_ > 0 else float('nan'))
@@ -1069,10 +1079,16 @@ def _dw_probe_rank(model, S_slot, probe, hprobe, pool, vis, k=10):
             pb = f"It is on record that {e['A']} {e['r']} ".encode('latin-1', 'replace'); sc = []
             X, _ = _ws_batch(model, [pb + (c + '.').encode('latin-1', 'replace') for c in cands])
             with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, int(S_slot(e['d']))).float(), -1)
-            for j, c in enumerate(cands):
-                n = len((c + '.').encode('latin-1', 'replace')); p0 = len(pb) - 1
-                if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): sc.append(-1e9); continue
-                sc.append(float(lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum()))
+            from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+            if _vo9(model):                                                    # kra178: the same per-row sums, one copy
+                p0 = len(pb) - 1; nn9 = [len((c + '.').encode('latin-1', 'replace')) for c in cands]
+                v9 = _vl9([None if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1) else lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum() for j, n in enumerate(nn9)])
+                sc = [float(x) if x is not None else -1e9 for x in v9]
+            else:
+                for j, c in enumerate(cands):
+                    n = len((c + '.').encode('latin-1', 'replace')); p0 = len(pb) - 1
+                    if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): sc.append(-1e9); continue
+                    sc.append(float(lp[j, p0:p0 + n].gather(-1, X[j, p0 + 1:p0 + n + 1][:, None]).sum()))
             o = int((np.array(sc[1:]) > sc[0]).sum()); first.append(o == 0); rank.append(o + 1)
         return first, rank
     t1, tr = one(probe, 0); c1, cr = one(hprobe, 1)
@@ -1100,6 +1116,11 @@ def _dw_probe_recog(model, S_slot, probe, hprobe, pool, vis, k=20, cap=250, prec
         X, _ = _ws_batch(model, [enc(pb) + enc(c + '.') for pb, c in pcs])
         with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
         out = []
+        from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+        if _vo9(model):                                                        # kra178: the same per-row sums, one copy
+            v9 = _vl9([None if (len(enc(pb)) - 1) + len(enc(c + '.')) + 1 > min(X.shape[1], lp.shape[1] + 1) else
+                       lp[j, len(enc(pb)) - 1:len(enc(pb)) - 1 + len(enc(c + '.'))].gather(-1, X[j, len(enc(pb)):len(enc(pb)) + len(enc(c + '.'))][:, None]).sum() for j, (pb, c) in enumerate(pcs)])
+            return [float(x) if x is not None else -1e9 for x in v9]
         for j, (pb, c) in enumerate(pcs):
             n = len(enc(c + '.')); p0 = len(enc(pb)) - 1
             if p0 + n + 1 > min(X.shape[1], lp.shape[1] + 1): out.append(-1e9); continue
@@ -3334,10 +3355,12 @@ def _dw_greedy_many(model, items, n=24, bs=64):
             for _ in range(n):
                 if not act: break
                 X, _m = _ws_batch(model, [bytes(bufs[i]) + b' ' for i in act]); lg = _ws_run(model, X, sl); nxt = []
+                from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+                am9 = _vl9([lg[r, len(bufs[i]) - 1].argmax() if len(bufs[i]) - 1 < lg.shape[1] else None for r, i in enumerate(act)]) if _vo9(model) else None   # kra178
                 for r, i in enumerate(act):
                     p = len(bufs[i]) - 1
                     if p >= lg.shape[1]: continue
-                    c = int(lg[r, p].argmax())
+                    c = int(am9[r]) if am9 is not None else int(lg[r, p].argmax())
                     if c in (46, 10): continue
                     bufs[i].append(c); nxt.append(i)
                 act = nxt

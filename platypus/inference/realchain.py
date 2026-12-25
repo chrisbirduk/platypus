@@ -151,13 +151,23 @@ def align_loss(hc, hp, cfg):
 
 def _greedy_batch(model, prompts, sl, n=60, lp=False):
     """greedy continuation up to '.' or a newline; lp=True also returns each answer's mean byte log-probability (its confidence)"""
-    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.closed_form import _ws_batch, _ws_run, _vec_on, _vals
     bs = [bytearray(p) for p in prompts]; done = [False] * len(bs); LP = [[] for _ in bs]
     for _ in range(n):
         live = [j for j in range(len(bs)) if not done[j]]
         if not live: break
         X, _m = _ws_batch(model, [bytes(bs[j]) + b' ' for j in live])
         with torch.no_grad(): lg = _ws_run(model, X, sl)
+        if _vec_on(model):                                                      # kra178: the same per-row ops, one copy to the CPU per step
+            ps = [len(bs[j]) - 1 for j in live]; am = _vals([lg[r, p].argmax() if p < lg.shape[1] else None for r, p in enumerate(ps)])
+            lv = _vals([F.log_softmax(lg[r, p].float(), -1)[am[r]] if (lp and am[r] is not None) else None for r, p in enumerate(ps)]) if lp else None
+            for r, j in enumerate(live):
+                if am[r] is None: done[j] = True; continue
+                ch = int(am[r])
+                if lp: LP[j].append(float(lv[r]))
+                if ch in (46, 10): done[j] = True
+                else: bs[j].append(ch)
+            continue
         for r, j in enumerate(live):
             p = len(bs[j]) - 1
             if p >= lg.shape[1]: done[j] = True; continue

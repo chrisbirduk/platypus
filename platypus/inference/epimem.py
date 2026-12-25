@@ -970,10 +970,13 @@ def _tend_pick(model, picks, win):
     for j in range(0, len(rows), 32):
         bt = rows[j:j + 32]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
         with torch.no_grad(): lp = torch.log_softmax(_ws_run(model, X, 0).float(), -1)
+        from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+        okr9 = lambda p0, n: not (p0 < 1 or p0 + n >= X.shape[1] or p0 + n - 1 >= lp.shape[1])
+        vv9 = _vl9([lp[r9, p0 + len(a) - 1, X[r9, p0 + len(a)]] if okr9(p0, len(a)) else None for r9, (i, a, t, p0) in enumerate(bt)]) if _vo9(model) else None   # kra178
         for r9, (i, a, t, p0) in enumerate(bt):
             n = len(a)
             if p0 < 1 or p0 + n >= X.shape[1] or p0 + n - 1 >= lp.shape[1]: continue
-            v9 = float(lp[r9, p0 + n - 1, int(X[r9, p0 + n])])
+            v9 = float(vv9[r9]) if vv9 is not None else float(lp[r9, p0 + n - 1, int(X[r9, p0 + n])])
             if i not in best or v9 > best[i][0]: best[i] = (v9, a)
     return {i: v[1] for i, v in best.items()}
 
@@ -2499,10 +2502,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     X, M = _ws_batch(model, [c + b' ' for c in cur])
                     with torch.no_grad():
                         _EPI['delta'] = delta(RR, X.shape[1] - 1) if on else None; lg = _ws_run(model, X, 0)
+                    from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
+                    am9 = _vl9([lg[i, len(c) - 1].argmax() if (not done[i] and len(c) - 1 < lg.shape[1]) else None for i, c in enumerate(cur)]) if _vo9(model) else None
                     for i, c in enumerate(cur):
                         if done[i]: continue
                         if len(c) - 1 >= lg.shape[1]: done[i] = True; continue      # kra161 fix: the text reached the trunk's window (seq_len)
-                        nb = int(lg[i, len(c) - 1].argmax()); cur[i] = c + bytes([nb])
+                        nb = int(am9[i]) if am9 is not None else int(lg[i, len(c) - 1].argmax()); cur[i] = c + bytes([nb])   # kra178: one copy per step
                         if nb == 46 or len(cur[i]) - len(rr[i][0]) > len(rr[i][1]) + 2: done[i] = True
                     if all(done): break
                 _EPI['delta'] = None
