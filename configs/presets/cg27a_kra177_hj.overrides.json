@@ -771,18 +771,19 @@
  "inf_kmc_rulej_zema_align": 1,
  "inf_chain_answer": 1,
  "_kra176": "kra176 = kra175 with the GIST TRAINING FIXES ON (kra174 GPU: the gist predictor itself 0.06-0.07 on new subjects among ~3400 names vs 0.63 offline among 16; causes: rank 8 in 1088 dims, input noise reaching the predictor ~0.09 vs 0.58 offline, ~48 batch negatives vs a 3400-name test, ~4% composite rows): centred codes (inf_gist_centre 1), noise inside the read subspace (inf_gist_noise_read 0.58), every recorded name as negatives (inf_gist_bank 1), half the rows from composite relations (inf_gist_comp_share 0.5), rank 32. Local three visits: 3.013 / 2.661 / 2.756 (kra175 2.787), clean.",
- "inf_gist_centre": 1,
+ "inf_gist_centre": 0,
  "inf_gist_noise_read": 0.0,
  "inf_gist_bank": 0,
  "inf_gist_comp_share": 0.0,
  "inf_gist_k": 8,
  "_kra176b": "UPDATED 21:05 after the offline fix-by-fix test (every kra176 fix neutral or harmful in the small model: read noise top-10 0.97 -> 0.67, all names 0.90, half composites 0.73, centring 0.47): ALL FOUR kra176 training fixes OFF (centring, read noise, bank, composite share), rank back to 8; kept: same-relation HARD NEGATIVES 16 and MDL gate drops at the first judgement. Earlier text: kra176b = kra176 with the gist review fixes (25 Dec 20:30): READ-SUBSPACE NOISE OFF (the signal shrinks with the read subspace too, so 0.58 at d 1088 swamps it; offline: top-10 0.97 -> 0.67), the all-name BANK CENTRED on its own mean and the live codes on a running live mean (inf_gist_bank_centre 1: a shared shift of the live codes no longer beats the sleep's stale bank; local kra176: raw codes 0.09 -> 0.93 alike), HARD NEGATIVES from the same relation's recorded answers (inf_gist_hardneg 16: the gist must name which answer, not its type; GPU kra174 held-out \"is overseen by\" 3.7 bits ~ 13 candidates), and relations the MDL gate finds worse than storage leave the gist at the FIRST judgement (inf_gist_gate_strikes 1).",
- "inf_gist_bank_centre": 1,
+ "inf_gist_bank_centre": 0,
  "inf_gist_hardneg": 16,
  "inf_gist_gate_strikes": 1,
- "_kra177": "GIST CODES CENTRED (22:20, GPU kra176b visit 2 CODE GEOMETRY: raw name codes 0.91 alike, centred 0.00 - the gist read raw codes, route J centred ones): readouts centred on the sleep mean (inf_gist_centre 1), wake codes on a running LIVE mean (inf_gist_bank_centre 1; no bank). Answer-side stop-gradient stays OFF (offline: top-10 0.97 -> 0.47). kra177 = kra176b + SPEED (inf_epi_fast 1: the episodic memory build without the discarded byte segmentation per sentence, span keys / values / surprise computed a batch at a time with one copy to the CPU, length-sorted passes under the old token budget; local check: identical episodes, keys and values, surprise within 3e-5) + STAGE TIMINGS of the build (inf_epi_timing 1). Gist options present, off until the offline test decides: inf_gist_stopgrad, inf_gist_sleepfit.",
+ "_kra177": "23:00 kra176b visit 3: raw codes only 0.10 alike after the first gist wake (0.91 at visit 2, before any gist training) - CENTRING BACK OFF (offline it hurt on codes that are not alike); the chained answer joins the combined rule-world answer at clean-up margin 0.1 (inf_chain_answer_live_m; visit 3: answered 0.71, right 1.00; the combined answer answered 0.18 of held-back questions). GIST CODES CENTRED (22:20, GPU kra176b visit 2 CODE GEOMETRY: raw name codes 0.91 alike, centred 0.00 - the gist read raw codes, route J centred ones): readouts centred on the sleep mean (inf_gist_centre 1), wake codes on a running LIVE mean (inf_gist_bank_centre 1; no bank). Answer-side stop-gradient stays OFF (offline: top-10 0.97 -> 0.47). kra177 = kra176b + SPEED (inf_epi_fast 1: the episodic memory build without the discarded byte segmentation per sentence, span keys / values / surprise computed a batch at a time with one copy to the CPU, length-sorted passes under the old token budget; local check: identical episodes, keys and values, surprise within 3e-5) + STAGE TIMINGS of the build (inf_epi_timing 1). Gist options present, off until the offline test decides: inf_gist_stopgrad, inf_gist_sleepfit.",
  "inf_epi_fast": 1,
  "inf_epi_timing": 1,
  "_inf_gist_sleepfit": "22:40 offline (d 96 byte trunk, held-out composites among 136 names): extra predictor-only steps on frozen codes top-1 0.27 vs 0.20 baseline, top-10 0.90 vs 0.97, median rank 3 vs 4",
- "inf_gist_sleepfit": 2000
+ "inf_gist_sleepfit": 2000,
+ "inf_chain_answer_live_m": 0.1
 }

@@ -714,6 +714,7 @@ class Config:
     inf_kmc_rulej_zema_align=0     # kra175: last sleep's route J anchor codes moved into today's code space by a ridge map before smoothing
     inf_chain_answer=0             # kra175: readout of the chaining answer path (familiar subjects only, clean-up margin, MDL gate fail-closed)
     inf_chain_answer_m='0,0.02,0.05,0.1'   # kra175: clean-up margins reported by that readout
+    inf_chain_answer_live_m=0.0    # kra177: the chained answer joins the combined rule-world answer (after route J and step by step) when its clean-up margin >= this (0 = off)
     inf_gist_centre=0              # kra175: the gist's codes centred like route J's (minus the mean over the recorded names)
     inf_gist_noise_read=0.0        # kra175: extra noise of this size INSIDE the gist predictor's read subspace (offline level 0.58)
     inf_gist_bank=0                # kra175: every recorded name's code (the sleep's, no gradient) as extra negatives in the gist's wake loss

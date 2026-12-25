@@ -1562,6 +1562,13 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     an7 = [(a_ == q[2]) for (a_, mg_), q in rs7 if mg_ >= m_]
                                     cells7.append(f"m {m_:g}: answers {len(an7)} of {len(qs7)} ({len(an7) / max(1, len(qs7)):.2f}), right {np.mean(an7) if an7 else float('nan'):.2f}")
                                 bk7 = {k_: [(a_ == q[2]) for (a_, mg_), q in rs7 if q[3] == k_ and mg_ >= MG7[min(1, len(MG7) - 1)]] for k_ in ('rule', 'rec2', 'rec3')}
+                                ml7 = float(getattr(cfg, 'inf_chain_answer_live_m', 0.0))
+                                if ml7 > 0:                                    # kra177 LIVE: the chained answer for every rule-world target with a familiar subject,
+                                    CA7 = {}                                   #   GATED by the clean-up margin (GPU kra176b visit 3: m 0.1 answered 0.71, right 1.00;
+                                    for (d, l, r3, C) in tg:                   #   m 0.05 answered 0.94, right 0.98) - the combined answer's third tier, after route J's
+                                        if r3 in rules and l in NI and all(r_ in OP for r_ in rules[r3]):   #   gated composite and the gated step by step
+                                            a_, mg_ = it7m(l, list(rules[r3])); CA7[(l, r3)] = (a_, mg_ >= ml7, vis)
+                                    model.__dict__['_chain_ans'] = CA7
                                 GG7 = model.__dict__.get('_gist_gate', {}); gp7 = model.__dict__.get('_gistP'); gd7 = []; fc7 = 0
                                 if gp7 is not None:
                                     Zr7 = _gist_z(model, cfg, K, NM)

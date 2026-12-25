@@ -3250,17 +3250,21 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                   f"HELD BACK, NEVER WRITTEN {fs(sh)} || PURE FAMILIES, NEVER WRITTEN {fs(su)}", flush=True)
             RJ9 = model.__dict__.get('_rj_ans') or {}
             if RJ9:                                                            # 23 Nov kra46 COMBINED: route J's gated composite, else the step-by-step gated answer
+                CA9 = model.__dict__.get('_chain_ans') or {}                   # kra177: the gated CHAINED answer (kmem) as a third tier
                 def cmb(L):
                     o_ = []
                     for (x, b, c_, conf, Bt) in L:
-                        rj = RJ9.get((x[3], rw[x[2]]))
+                        rj = RJ9.get((x[3], rw[x[2]])); ca = CA9.get((x[3], rw[x[2]]))
                         if rj and rj[1]: o_.append(('J', rj[0] == x[4]))
                         elif b is not None and gt((x, b, c_, conf, Bt)): o_.append(('S', c_ == x[4]))
+                        elif ca and ca[1] and ca[2] == vis: o_.append(('C', ca[0] == x[4]))
                         else: o_.append(('-', None))
                     if not o_: return "0"
-                    an = [v for k, v in o_ if k != '-']; jn = [v for k, v in o_ if k == 'J']; sn = [v for k, v in o_ if k == 'S']
-                    return (f"{len(o_)}: answered {len(an) / len(o_):.2f} (route J {len(jn) / len(o_):.2f}, step by step where route J abstains {len(sn) / len(o_):.2f}), right when answered "
-                            f"{np.mean(an) if an else float('nan'):.2f} (route J {np.mean(jn) if jn else float('nan'):.2f}, step by step {np.mean(sn) if sn else float('nan'):.2f})")
+                    an = [v for k, v in o_ if k != '-']; jn = [v for k, v in o_ if k == 'J']; sn = [v for k, v in o_ if k == 'S']; cn = [v for k, v in o_ if k == 'C']
+                    return (f"{len(o_)}: answered {len(an) / len(o_):.2f} (route J {len(jn) / len(o_):.2f}, step by step where route J abstains {len(sn) / len(o_):.2f}"
+                            + (f", CHAINED where both abstain {len(cn) / len(o_):.2f}" if CA9 else '') + "), right when answered "
+                            f"{np.mean(an) if an else float('nan'):.2f} (route J {np.mean(jn) if jn else float('nan'):.2f}, step by step {np.mean(sn) if sn else float('nan'):.2f}"
+                            + (f", chained {np.mean(cn) if cn else float('nan'):.2f}" if CA9 else '') + ")")
                 print(f"  [RULE WORLD, COMBINED ANSWER | visit {vis + 1}] route J's gated composite (this or the last sleep's), else the step-by-step gated answer: HELD BACK {cmb(sh)} || "
                       f"PURE FAMILIES {cmb(su)}", flush=True)
                 def cmb86(L):                                                  # 7 Dec kra86 READOUT: route J and the trunk's step by step DISAGREE (kra83/85 GPU visit 4:
