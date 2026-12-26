@@ -3148,6 +3148,54 @@ def _dw_stored(model, S_, S_slot, es, L0, bs=32):
 
 @torch.no_grad()
 @torch.no_grad()
+def _dw_combined_fresh(model, cfg, vis):
+    """kra182 COMBINED ANSWER AFTER ROUTE J (readout). The combined rule-world answer is printed by the distillation sleep, which runs BEFORE this sleep's
+    route J and chaining (kmem): it used the LAST sleep's route J answers and chained table, fitted when the newest domain's subjects were never read
+    (kra180 visit 3: route J 0.00 and chained 2 of 45 in the combined line, while route J's own readout gave composite 0.84, gated 0.79 answered, right
+    1.00). Called from kmem right after route J: the same questions and step-by-step answers, every tier from THIS sleep, plus each tier alone."""
+    CI = model.__dict__.get('_comb_in')
+    if not CI or int(CI.get('vis', -1)) != int(vis): return
+    sh, su, th, TH9, rw, LR = CI['sh'], CI['su'], CI['th'], CI['TH9'], CI['rw'], CI['LR']
+    gt = lambda o: o[1] is not None and o[3] >= TH9.get(o[0][2], th)
+    RJ = model.__dict__.get('_rj_ans') or {}; CF = model.__dict__.get('_chain_fn')
+    from platypus.inference.epimem import _EPI as _EM9
+    HOP = _EM9.get('hop2') if int(_EM9.get('hop2_vis', -9)) >= vis - 3 else None
+    nk = lambda r_: ' '.join(str(r_).split()); pl = lambda x: LR.get(rw[x[2]]) or LR.get(nk(rw[x[2]]))
+    def tiers(L):
+        T = []
+        mem = {}
+        if HOP is not None:
+            js_ = [j for j, o in enumerate(L) if pl(o[0])]
+            try:
+                a1_ = HOP([f"{L[j][0][3]} {pl(L[j][0])[0]} ".encode('latin-1', 'replace') for j in js_]); k2_ = [(j, x1) for j, x1 in zip(js_, a1_) if x1]
+                a2_ = HOP([x1 + b' ' + str(pl(L[j][0])[1]).encode('latin-1', 'replace') + b' ' for j, x1 in k2_]) if k2_ else []
+                for (j, x1), x2 in zip(k2_, a2_):
+                    if x2: mem[j] = bytes(x2).decode('latin-1', 'replace').strip()
+            except Exception: mem = {}
+        for j, o in enumerate(L):
+            x = o[0]; rj = RJ.get((x[3], rw[x[2]])); rj = rj if (rj and int(rj[2]) == int(vis)) else None
+            ca = None
+            if CF is not None and int(CF[2]) == int(vis):
+                try: ca = CF[0](x[3], rw[x[2]], pl(x))
+                except Exception: ca = None
+            T.append({'J': (rj[0] == x[4]) if (rj and rj[1]) else None, 'S': (o[2] == x[4]) if gt(o) else None,
+                      'C': (ca[0] == x[4]) if (ca is not None and ca[1] >= CF[1]) else None, 'M': (mem[j] == str(x[4]).strip()) if j in mem else None})
+        return T
+    def fmt(L):
+        if not L: return "0"
+        T = tiers(L); n = len(T); out = []
+        for order in (('J', 'S'), ('J', 'S', 'C'), ('J', 'S', 'C', 'M')):
+            an = []
+            for t in T:
+                v = next((t[k] for k in order if t[k] is not None), None)
+                if v is not None: an.append(v)
+            out.append(f"{'+'.join(order)} answered {len(an) / n:.2f}, right {np.mean(an) if an else float('nan'):.2f}")
+        al = [f"{k} alone {sum(t[k] is not None for t in T) / n:.2f} / right {np.mean([t[k] for t in T if t[k] is not None]) if any(t[k] is not None for t in T) else float('nan'):.2f}" for k in ('J', 'S', 'C', 'M')]
+        return f"{n}: " + " | ".join(out) + " || " + ", ".join(al)
+    print(f"  [RULE WORLD, COMBINED ANSWER AFTER ROUTE J | visit {vis + 1}] (kra182) every tier from THIS sleep (J route J gated, S step by step gated, C chaining "
+          f"{'gated' if CF is not None else 'off'}, M memory two steps {'on' if HOP is not None else 'off'}): HELD BACK {fmt(sh)} || PURE FAMILIES {fmt(su)}", flush=True)
+
+
 def _dw_rule_chain(model, cfg, S_slot, vis):
     """21 Nov kra23 ROUTE B: does the TRUNK compose? Rule-world composites planted with their bridge ('X is a grandchild of M > Z.') teach the
     decomposition; the HELD-BACK composites (never planted in any form) and those of PURE families (no composite planted in the family) are
@@ -3261,6 +3309,7 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                 th = max(th, max(BADC) + 1e-3); TH9 = {k_: max(v_, th) for k_, v_ in TH9.items()}   #   0.40 right; the 3 contradicted ones were all wrong)
             gt = lambda o: o[1] is not None and o[3] >= TH9.get(o[0][2], th)
             model.__dict__['_ss_gated'] = {(rw[o[0][2]], o[0][3]): o[2] for o in sh + su if gt(o) and o[2]}   # 7 Dec kra88: the GATED step-by-step answers (route J's stale writes, inf_kmc_rulej_stepwins)
+            model.__dict__['_comb_in'] = {'sh': list(sh), 'su': list(su), 'th': th, 'TH9': dict(TH9), 'rw': dict(rw), 'LR': dict(LR), 'vis': vis}   # kra182: for the combined answer AFTER route J
             def fs(L):
                 if not L: return "0"
                 pl_ = [o for o in L if o[1] is not None]; g_ = [o for o in pl_ if gt(o)]

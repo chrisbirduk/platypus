@@ -2225,6 +2225,10 @@ def kmi_readout(model, cfg, S_slot, ents, held, vis):
             if int(getattr(cfg, 'inf_kmc_rulecomp', 0)):
                 try: kma_rule_compose(model, cfg, K, S_slot, fs + (hf if int(getattr(cfg, 'inf_kmc_rulej_allrec', 0)) else []), vis)   # 19 Nov kra11: every RECORDED fact, held-back control too
                 except Exception as e8: print(f"  [ROUTE A: COMPOSITION THROUGH THE MEMORY | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
+                try:                                                           # kra182: the combined rule-world answer again, with THIS sleep's route J and chaining
+                    from platypus.inference.distill import _dw_combined_fresh
+                    _dw_combined_fresh(model, cfg, vis)
+                except Exception as e8: print(f"  [RULE WORLD, COMBINED ANSWER AFTER ROUTE J | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
             if int(getattr(cfg, 'inf_kmc_compose', 0)):                        # 17 Nov THE COMPOSING BUILD: composed two-hop conclusions written to the ledger
                 try: kma_compose_write(model, cfg, K, S_slot, fs, vis)
                 except Exception as e9: print(f"  [COMPOSED WRITES | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
