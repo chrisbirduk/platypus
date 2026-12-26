@@ -1573,6 +1573,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                         if r3 in rules and l in NI and all(r_ in OP for r_ in rules[r3]):   #   gated composite and the gated step by step
                                             a_, mg_ = it7m(l, list(rules[r3])); CA7[(l, r3)] = (a_, mg_ >= ml7, vis)
                                     model.__dict__['_chain_ans'] = CA7
+                                    _rl7 = {' '.join(str(k_).split()): list(v_) for k_, v_ in rules.items()}; _op7 = set(OP); _ni7 = set(NI)
+                                    def _cfn7(A, r3, plan=None):                # kra180: the same gated chained answer for ANY question (subject, composite
+                                        rr_ = _rl7.get(' '.join(str(r3).split())) or (list(plan) if plan else None)   #   relation), its plan from route J's
+                                        if not rr_ or A not in _ni7 or not all(r_ in _op7 for r_ in rr_): return None   #   rules or the caller's (kra179b:
+                                        return it7m(A, rr_)                     #   the stored table matched none of the combined answer's questions)
+                                    model.__dict__['_chain_fn'] = (_cfn7, ml7, vis)
                                 GG7 = model.__dict__.get('_gist_gate', {}); gp7 = model.__dict__.get('_gistP'); gd7 = []; fc7 = 0
                                 if gp7 is not None:
                                     Zr7 = _gist_z(model, cfg, K, NM)
