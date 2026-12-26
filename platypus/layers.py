@@ -298,15 +298,23 @@ def _delta_q_blocked(k, kw, v, be, lg, q, b, prec):
         finally: _BLK['prec']=pv_
     try:
         r=v-delta_blocked(k,v,be,lg,b=min(b,T),kw=kw if sep_ else None)
-        u=be[...,None]*r; del r; g=torch.cumsum(lg,-1) if lg is not None else None; outs=[]; ar=torch.arange(T,device=k.device)
-        for s0 in range(0,T,b):
-            s1=min(T,s0+b); P=_mm(q[:,s0:s1],kw[:,:s1].transpose(1,2))                                   # (b x s1)
-            msk=ar[s0:s1,None]>=ar[None,:s1]
-            if g is not None:
-                dd=g[:,s0:s1,None]-g[:,None,:s1]; P=P*torch.exp(torch.where(msk,dd,torch.full_like(dd,-float('inf'))))
-            else: P=P*msk
-            outs.append(_mm(P,u[:,:s1]))
-        return torch.cat(outs,1)
+        u=be[...,None]*r; del r; g=torch.cumsum(lg,-1) if lg is not None else None
+        def read_(q_,kw_,u_,g_):                                               # the causal read, block by block (b x s1 tiles)
+            outs=[]; ar=torch.arange(T,device=q_.device); pv2_=_BLK['prec']; _BLK['prec']=prec
+            try:
+                for s0 in range(0,T,b):
+                    s1=min(T,s0+b); P=_mm(q_[:,s0:s1],kw_[:,:s1].transpose(1,2))
+                    msk=ar[s0:s1,None]>=ar[None,:s1]
+                    if g_ is not None:
+                        dd=g_[:,s0:s1,None]-g_[:,None,:s1]; P=P*torch.exp(torch.where(msk,dd,torch.full_like(dd,-float('inf'))))
+                    else: P=P*msk
+                    outs.append(_mm(P,u_[:,:s1]))
+                return torch.cat(outs,1)
+            finally: _BLK['prec']=pv2_
+        if torch.is_grad_enabled() and int(_QBLK.get('ckpt_read',1)):          # kra182 MEMORY: the read's tiles recomputed in the backward pass instead of kept
+            import torch.utils.checkpoint as cp_                               #   (kra180/181 GPU: wake peak 83 GB vs 64 with the tiles kept; the read is cheap GEMMs)
+            return cp_.checkpoint(read_,q,kw,u,g,use_reentrant=False)
+        return read_(q,kw,u,g)
     finally: _BLK['prec']=pv_
 _QCHUNK={'mb':1024}                                                      # 14 Dec kra127 GPU OOM: set from cfg.mix_query_chunk_mb by the model
 
