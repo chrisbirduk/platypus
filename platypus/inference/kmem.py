@@ -1999,6 +1999,15 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                 if int(getattr(cfg, 'inf_kmc_rulej_write', 0)) and (src.startswith('LEARNED') or int(getattr(cfg, 'inf_kmc_rulecomp_oracle_write', 0))):
                     hasr = {(e['A'], str(e['r']).strip()) for e in fs0}; RW = model.__dict__.setdefault('_ra_written', {}); nw = 0; ok_ = []; why = {'margin': 0, 'same name': 0, 'B has no recorded r2 fact': 0}
                     E2W = int(getattr(cfg, 'inf_kmc_rulej_e2_write', 0)); nE = 0; okE9 = []
+                    AGW = int(getattr(cfg, 'inf_kmc_rulej_write_agree', 0)) if HJ else 0   # 26 Dec kra183 MODEL CHANGE, AGREEMENT GATE (offline chain_write_ens: never-read
+                    TWO = int(getattr(cfg, 'inf_kmc_rulej_write_two', 0))      #   writes 0.15-0.20 at sleep 1 -> 0.00 from sleep 2 vs margin-only 0.19-0.25 every sleep,
+                    OPSW = []                                                  #   precision 1.00, two seeds, random and grouped codes): AGW-1 more seeds of route J must
+                    if AGW > 1:                                                #   give the SAME composite; TWO: a candidate is written only when it passed every gate in
+                        try:                                                   #   TWO CONSECUTIVE sleeps (first pass: pending)
+                            nd9 = {x_ for v_ in rules.values() for x_ in v_}
+                            OPSW = [{r: fit(p, seed=11 + 100 * k9) for r, p in rel9.items() if len(p) >= 5 and r in nd9} for k9 in range(1, AGW)]
+                        except Exception as e9: print(f"  [ROUTE J WRITES | visit {vis + 1}] agreement seeds unavailable ({type(e9).__name__}: {str(e9)[:100]}); margin gate only", flush=True); OPSW = []
+                    PEND = model.__dict__.setdefault('_rj_pend', {}); okA9, okP9, okM9 = [], [], []   # precision of: refused by the seeds | waiting | margin-only (what kra182 wrote)
                     for e in fs0:
                         for r3, (r1, r2) in rules.items():
                             if str(e['r']).strip() != r1 or (e['A'], r3) in hasr: continue
@@ -2012,6 +2021,21 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             if len({e['A'], x[0], x[1]}) < 3: why['same name'] += 1; continue
                             if (x[0], r2) not in hasr: why['B has no recorded r2 fact'] += 1; continue
                             if ovr_block(r3, e['A'], x[0], x[1]): why.setdefault('edited premise (kra57 override)', 0); why['edited premise (kra57 override)'] += 1; continue
+                            m0_ = {ph['grand']: W.get('parent', {}), ph['skip']: W.get('mgr', {})}.get(r3)
+                            tr0_ = (x[1] == m0_.get(m0_.get(e['A']))) if (m0_ is not None and e['A'] in m0_) else None   # evaluation only
+                            if (r3, e['A'], x[1]) not in RW:
+                                if tr0_ is not None: okM9.append(tr0_)
+                                if OPSW and not viaE:
+                                    ys9 = [comp(e['A'], r3, O_) for O_ in OPSW]
+                                    if any(y_ is None or y_[1] != x[1] for y_ in ys9):
+                                        why.setdefault('seeds disagree (kra183)', 0); why['seeds disagree (kra183)'] += 1; PEND.pop((r3, e['A'], x[1]), None)
+                                        if tr0_ is not None: okA9.append(tr0_)
+                                        continue
+                                if TWO and PEND.get((r3, e['A'], x[1])) != vis - 1:
+                                    PEND[(r3, e['A'], x[1])] = vis; why.setdefault('waiting for a second sleep (kra183)', 0); why['waiting for a second sleep (kra183)'] += 1
+                                    if tr0_ is not None: okP9.append(tr0_)
+                                    continue
+                                PEND.pop((r3, e['A'], x[1]), None)
                             if (r3, e['A'], x[1]) not in RW: RW[(r3, e['A'], x[1])] = vis; nw += 1; nE += viaE
                             model.__dict__.setdefault('_ra_bridge', {})[(r3, e['A'], x[1])] = x[0]
                             m_ = {ph['grand']: W.get('parent', {}), ph['skip']: W.get('mgr', {})}.get(r3)
@@ -2021,7 +2045,10 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                     print(f"  [ROUTE J WRITES | visit {vis + 1}] MODEL CHANGE, {src}: {nw} new composites written ({len(RW)} so far) | refused: " + ", ".join(f"{k} {v}" for k, v in why.items())
                           + f" | precision against the rule world's truth {np.mean(ok_) if ok_ else float('nan'):.2f} (n {len(ok_)}; a subject with no composite counts as wrong)"
                           + (f" || ENERGY WRITES (latent search where the greedy margin refused; energy <= {E2T if E2T is not None else float('nan'):.3f}, the never-read cut): "
-                             f"{nE} written, precision {np.mean(okE9) if okE9 else float('nan'):.2f} (n {len(okE9)})" if E2W else ''), flush=True)
+                             f"{nE} written, precision {np.mean(okE9) if okE9 else float('nan'):.2f} (n {len(okE9)})" if E2W else '')
+                          + (f" || kra183 AGREEMENT GATE ({AGW} seeds of route J must agree{', then two consecutive sleeps' if TWO else ''}): new candidates passing the margin gate (kra182 would have written them) "
+                             f"{len(okM9)}, right {np.mean(okM9) if okM9 else float('nan'):.2f} | REFUSED because the seeds disagree {len(okA9)} (were right {np.mean(okA9) if okA9 else float('nan'):.2f}) | "
+                             f"WAITING for a second sleep {len(okP9)} (right {np.mean(okP9) if okP9 else float('nan'):.2f}) | pending now {sum(1 for v_ in PEND.values() if v_ == vis)}" if (OPSW or TWO) else ''), flush=True)
                     MV = W.get('moves') or {}
                     def tru9(A, r3, C):                                         # truth after any move READ so far (the moved leaf's new composite)
                         mv9 = MV.get(A)
