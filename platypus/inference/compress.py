@@ -43,6 +43,11 @@ def _cg_bits(model, sl, seqs, bs=64):
             cut = max(0, len(s_) - L0); ch.append((s_[cut:], max(1, a - cut), b - cut))
         X, _ = _ws_batch(model, [c[0] + b' ' for c in ch])
         with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+        from platypus.inference.closed_form import _vec_on, _vals
+        if _vec_on(model):                                                     # kra179: the same per-row sums, one copy per batch (was one per row:
+            v9 = _vals([-lp[j, torch.arange(a, b, device=lp.device) - 1, X[j, torch.arange(a, b, device=lp.device)]].sum() for j, (c, a, b) in enumerate(ch)])   #   ~400k a sleep)
+            for j in range(len(ch)): out[i + j] = float(v9[j]) / np.log(2)
+            continue
         for j, (c, a, b) in enumerate(ch):
             t = torch.arange(a, b, device=lp.device); out[i + j] = float(-lp[j, t - 1, X[j, t]].sum()) / np.log(2)
     return out

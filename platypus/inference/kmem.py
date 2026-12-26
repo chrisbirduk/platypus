@@ -622,6 +622,10 @@ def _kma_twohop(model, cfg, K, S_slot, fs, pool, te, vis, cap=30, memonly=False)
         X, _ = _ws_batch(model, [pb + c for c in cb]); z = _ws_run(model, X, sl).float()
         if use: z = kmi_logits(model, K, [pb] * len(cb), X, z, sl)
         lp = F.log_softmax(z, -1); p0 = len(pb) - 1; sc = []
+        from platypus.inference.closed_form import _vec_on, _vals
+        if _vec_on(model):                                                     # kra179: the same per-row means, one copy
+            v9 = _vals([lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean() if n_ > 0 else None for j, n_ in enumerate([min(len(c), lp.shape[1] - p0) for c in cb])])
+            sc = [float(x) if x is not None else -1e9 for x in v9]; return int(sc[0] > max(sc[1:]))
         for j, c in enumerate(cb):
             n_ = min(len(c), lp.shape[1] - p0); sc.append(float(lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean()) if n_ > 0 else -1e9)
         return int(sc[0] > max(sc[1:]))
@@ -2168,8 +2172,13 @@ def kmi_readout(model, cfg, S_slot, ents, held, vis):
                 lg = _ws_run(model, X, sl).float(); K['_open'] = {}; lgm = kmi_logits(model, K, [pb] * len(cb), X, lg, sl); gop.append(int(bool(K['_open'].get(0, False))))
                 for z, acc in ((lg, off), (lgm, on)):
                     lp = F.log_softmax(z, -1); p0 = len(pb) - 1; sc = []
-                    for j, c in enumerate(cb):
-                        n_ = min(len(c), lp.shape[1] - p0); sc.append(float(lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean()) if n_ > 0 else -1e9)
+                    from platypus.inference.closed_form import _vec_on, _vals
+                    if _vec_on(model):                                         # kra179: the same per-row means, one copy
+                        v9 = _vals([lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean() if n_ > 0 else None for j, n_ in enumerate([min(len(c), lp.shape[1] - p0) for c in cb])])
+                        sc = [float(x) if x is not None else -1e9 for x in v9]
+                    else:
+                        for j, c in enumerate(cb):
+                            n_ = min(len(c), lp.shape[1] - p0); sc.append(float(lp[j, torch.arange(p0, p0 + n_, device=lp.device), X[j, p0 + 1:p0 + 1 + n_]].mean()) if n_ > 0 else -1e9)
                     acc.append(int(sc[0] > max(sc[1:])))
                 tb = e['ans'].encode('latin-1', 'replace'); outs = []
                 for use in ((False, True) if greedy else ()):                                      # greedy, byte by byte: the exact name

@@ -48,6 +48,11 @@ def _ws_states(model, bs, sl):
             ix = order[i0:i0 + B_]; ch = [bs[i] for i in ix]; X, _ = _ws_batch(model, ch)
             with torch.no_grad(): _ws_run(model, X, sl)
             h = cap['h'].float()
+            from platypus.inference.closed_form import _vec_on as _vo9
+            if _vo9(model):                                                    # kra179: the same per-row vectors, one copy to the CPU per batch
+                hv9 = torch.stack([torch.cat([h[j, :max(1, min(len(b) - 1, h.shape[1]))].mean(0), h[j, max(1, min(len(b) - 1, h.shape[1])) - 1]]) for j, b in enumerate(ch)]).cpu()
+                for j, i in enumerate(ix): out[i] = hv9[j]
+                continue
             for j, (i, b) in enumerate(zip(ix, ch)):
                 n = max(1, min(len(b) - 1, h.shape[1])); out[i] = torch.cat([h[j, :n].mean(0), h[j, n - 1]]).cpu()
     finally: h9.remove()
@@ -788,6 +793,11 @@ def _surprise_bpb(model, bs, sl):
         ix = order[i0:i0 + B_]; ch = [bs[i] for i in ix]; X, M_ = _ws_batch(model, ch)
         with torch.no_grad(): lg = F.log_softmax(_ws_run(model, X, sl).float(), -1)
         T_ = lg.shape[1]; nll = -lg.gather(-1, X[:, 1:T_ + 1, None].to(lg.device)).squeeze(-1) / np.log(2)
+        from platypus.inference.closed_form import _vec_on, _vals
+        if _vec_on(model):                                                     # kra179: the same per-row means, one copy per batch
+            v9 = _vals([nll[j, :max(1, min(len(b) - 1, T_))].mean() for j, b in enumerate(ch)])
+            for j, i in enumerate(ix): out[i] = float(v9[j])
+            continue
         for j, (i, b) in enumerate(zip(ix, ch)):
             n = max(1, min(len(b) - 1, T_)); out[i] = float(nll[j, :n].mean())
     return out
