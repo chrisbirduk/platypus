@@ -1954,6 +1954,7 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
                         if i not in best or m9 > best[i][0]: best[i] = (m9, c, int(sc.argmax()))
                 for i, (m9, c, p9) in best.items(): ans[i] = extract(c, p9)
             return ans
+        _EPI['hop2'] = hop                                                      # kra182: the memory's recall -> point step, for the combined answer's MEMORY tier
         if ch:
             q1 = [(f"{a['A']} {a['r']} ").encode('latin-1', 'replace') for a, b in ch]; a1 = hop(q1)
             q2 = [(x + b' ' + str(b['r']).encode('latin-1', 'replace') + b' ') if x else b'' for x, (a, b) in zip(a1, ch)]
@@ -2685,7 +2686,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         mk9('pointer answer path, real-text cloze, soft gate, self-teaching')
         if int(getattr(cfg, 'inf_epi_reading', 0)):                           # kra163g READING FROM CONTEXT readout
             hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
-            try: rd9 = _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win, sets=sets, RS=RS, query=query)
+            try: rd9 = _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win, sets=sets, RS=RS, query=query); _EPI['hop2_vis'] = vis
             except Exception as e9: rd9 = f"failed: {type(e9).__name__}: {e9}"[:300]
             finally: hk8.remove()
         mk9('reading from context')
