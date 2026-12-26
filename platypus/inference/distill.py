@@ -3272,10 +3272,13 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
             RJ9 = model.__dict__.get('_rj_ans') or {}
             if RJ9:                                                            # 23 Nov kra46 COMBINED: route J's gated composite, else the step-by-step gated answer
                 CA9 = model.__dict__.get('_chain_ans') or {}                   # kra177: the gated CHAINED answer (kmem) as a third tier
+                nk9 = lambda a_, r_: (str(a_).strip(), ' '.join(str(r_).split()))   # kra179b: keys compared after trimming (kra178 GPU: tier 'C' still 0.00)
+                CAn9 = {nk9(*k_): v_ for k_, v_ in CA9.items()}; CD9 = {'q': 0, 'entry': 0, 'gate': 0, 'fresh': 0}
                 def cmb(L):
                     o_ = []
                     for (x, b, c_, conf, Bt) in L:
-                        rj = RJ9.get((x[3], rw[x[2]])); ca = CA9.get((x[3], rw[x[2]]))
+                        rj = RJ9.get((x[3], rw[x[2]])); ca = CA9.get((x[3], rw[x[2]])) or CAn9.get(nk9(x[3], rw[x[2]]))
+                        CD9['q'] += 1; CD9['entry'] += int(ca is not None); CD9['gate'] += int(bool(ca and ca[1])); CD9['fresh'] += int(bool(ca and ca[1] and ca[2] >= vis - 1))
                         if rj and rj[1]: o_.append(('J', rj[0] == x[4]))
                         elif b is not None and gt((x, b, c_, conf, Bt)): o_.append(('S', c_ == x[4]))
                         elif ca and ca[1] and ca[2] >= vis - 1: o_.append(('C', ca[0] == x[4]))   # kra178 FIX: this or the LAST sleep's (kmem's chaining readout runs after this one; kra177 visit 3 used none)
@@ -3288,6 +3291,11 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                             + (f", chained {np.mean(cn) if cn else float('nan'):.2f}" if CA9 else '') + ")")
                 print(f"  [RULE WORLD, COMBINED ANSWER | visit {vis + 1}] route J's gated composite (this or the last sleep's), else the step-by-step gated answer: HELD BACK {cmb(sh)} || "
                       f"PURE FAMILIES {cmb(su)}", flush=True)
+                try:                                                           # kra179b DIAGNOSTIC (readout): why the chained tier answers nothing
+                    vv9 = sorted({v_[2] for v_ in CA9.values()}); ex9 = list(CA9)[:2]; qx9 = [(x[3], rw[x[2]]) for (x, *_r) in (sh + su)[:2]]
+                    print(f"  [RULE WORLD, CHAINED TIER CHECK | visit {vis + 1}] chained answers kept {len(CA9)} (from sleeps {[v_ + 1 for v_ in vv9]}) | questions {CD9['q']}: with a chained "
+                          f"entry {CD9['entry']}, gate passed {CD9['gate']}, recent enough {CD9['fresh']} | e.g. kept keys {ex9} vs question keys {qx9}"[:600], flush=True)
+                except Exception as e9: print(f"  [RULE WORLD, CHAINED TIER CHECK | visit {vis + 1}] unavailable ({type(e9).__name__}: {str(e9)[:100]})", flush=True)
                 def cmb86(L):                                                  # 7 Dec kra86 READOUT: route J and the trunk's step by step DISAGREE (kra83/85 GPU visit 4:
                     sf, dj, ds, nd = [], [], [], 0                              #   route J's held-back answers right 0.00, the step by step's 0.96): who is right, and the
                     for (x, b, c_, conf, Bt) in L:                              #   answer with the trunk's step by step FIRST (ungated where route J also answers)
