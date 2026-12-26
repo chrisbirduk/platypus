@@ -3364,7 +3364,7 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                             + (f", CHAINED where both abstain {len(cn) / len(o_):.2f}" if (CA9 or CF9) else '') + "), right when answered "
                             f"{np.mean(an) if an else float('nan'):.2f} (route J {np.mean(jn) if jn else float('nan'):.2f}, step by step {np.mean(sn) if sn else float('nan'):.2f}"
                             + (f", chained {np.mean(cn) if cn else float('nan'):.2f}" if (CA9 or CF9) else '') + ")" + mtxt)
-                print(f"  [RULE WORLD, COMBINED ANSWER | visit {vis + 1}] route J's gated composite (this or the last sleep's), else the step-by-step gated answer: HELD BACK {cmb(sh)} || "
+                print(f"  [RULE WORLD, COMBINED ANSWER | visit {vis + 1}] (route J and chaining from the LAST sleep - this runs before route J; see AFTER ROUTE J) route J's gated composite, else the step-by-step gated answer: HELD BACK {cmb(sh)} || "
                       f"PURE FAMILIES {cmb(su)}", flush=True)
                 try:                                                           # kra179b DIAGNOSTIC (readout): why the chained tier answers nothing
                     mt9 = 'off' if HOP9 is None else ('asked %d, hop 1 answered %d, hop 2 answered %d' % (MD9['q'], MD9['h1'], MD9['h2']) + (', error ' + MD9['err'] if MD9.get('err') else ''))

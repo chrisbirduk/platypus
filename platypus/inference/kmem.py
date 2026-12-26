@@ -1562,9 +1562,13 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                 fam7 = [q for q in qs7 if q[0] in NI]; unf7 = len(qs7) - len(fam7)
                                 rs7 = [(it7m(q[0], q[1]), q) for q in fam7]
                                 cells7 = []
+                                nv7 = []                                       # kra182: NEVER-READ families (tuJ) through the same path - what would leak past each margin
+                                for (d, l, r3, C) in tuJ:
+                                    if r3 in rules and l in NI and all(r_ in OP for r_ in rules[r3]): nv7.append(it7m(l, list(rules[r3]))[1])
                                 for m_ in MG7:
                                     an7 = [(a_ == q[2]) for (a_, mg_), q in rs7 if mg_ >= m_]
-                                    cells7.append(f"m {m_:g}: answers {len(an7)} of {len(qs7)} ({len(an7) / max(1, len(qs7)):.2f}), right {np.mean(an7) if an7 else float('nan'):.2f}")
+                                    cells7.append(f"m {m_:g}: answers {len(an7)} of {len(qs7)} ({len(an7) / max(1, len(qs7)):.2f}), right {np.mean(an7) if an7 else float('nan'):.2f}"
+                                                  + (f", never-read passing {np.mean([x_ >= m_ for x_ in nv7]):.2f} (n {len(nv7)})" if nv7 else ''))
                                 bk7 = {k_: [(a_ == q[2]) for (a_, mg_), q in rs7 if q[3] == k_ and mg_ >= MG7[min(1, len(MG7) - 1)]] for k_ in ('rule', 'rec2', 'rec3')}
                                 ml7 = float(getattr(cfg, 'inf_chain_answer_live_m', 0.0))
                                 if ml7 > 0:                                    # kra177 LIVE: the chained answer for every rule-world target with a familiar subject,
