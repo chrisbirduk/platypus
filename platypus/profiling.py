@@ -26,7 +26,7 @@ def _label_regions():
 
 
 # ---------------- cg26q FUNCTION TIMES (PLATYPUS_FNTIME=1): wall-clock seconds per sleep and readout function, to find what to run less often ----------------
-_FT={'on':False,'run':True,'t':{},'stk':[],'tot':{},'nm':[],'wc':{},'wr':[0,0,0.0],'wd':{}}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
+_FT={'on':False,'run':True,'mem':False,'mst':[],'pm':{},'t':{},'stk':[],'tot':{},'nm':[],'wc':{},'wr':[0,0,0.0],'wd':{}}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
 _FT_MODULES=('inference.audit','inference.closed_form','inference.decay','inference.evaluate','inference.infer','inference.jepa','inference.ledger',
              'inference.mixing','inference.need','inference.readouts','inference.rem','inference.selftaught','inference.sentences','inference.sleep',
              'diagnostics','importance','meta','dream_bank','orth')
@@ -35,6 +35,10 @@ def _timed(fn,name):
     @functools.wraps(fn)
     def g(*a,**k):
         if not _FT['run']: return fn(*a,**k)                                  # kra179: profiler idle (no GPU sync) before PLATYPUS_FNTIME_FROM
+        mm_=_FT['mem'] and torch.cuda.is_available()                          # kra181 NEW MEMORY HIGHS per wrapped function: the high-water mark before and after
+        if mm_:                                                               #   the call (never reset here: the memory guard and stage readouts read it)
+            try: m0_=torch.cuda.max_memory_allocated()
+            except Exception: mm_=False
         t0=time.perf_counter(); _FT['stk'].append(0.0); _FT['nm'].append(name)
         try: return fn(*a,**k)
         finally:
@@ -42,6 +46,11 @@ def _timed(fn,name):
                 try: torch.cuda.synchronize()
                 except Exception: pass
             dt=time.perf_counter()-t0; ch=_FT['stk'].pop(); _FT['nm'].pop()
+            if mm_:
+                try:
+                    m1_=torch.cuda.max_memory_allocated()
+                    if m1_>m0_: w_=_FT['pm'].setdefault(name,[0.0,0]); w_[0]=max(w_[0],m1_/2**30); w_[1]+=1   # this call (or one it made) set a new high
+                except Exception: pass
             if name=='_ws_run':
                 cl=_FT['nm'][-1] if _FT['nm'] else '(top)'; w=_FT['wc'].setdefault(cl,[0,0.0,0]); w[0]+=1; w[1]+=dt
                 try:                                                          # 12 Dec kra118: the PYTHON caller (nested functions are not wrapped, so the wrapped
@@ -99,7 +108,7 @@ def _ft_arm(vi):
     import os
     try: fr=int(os.environ.get('PLATYPUS_FNTIME_FROM','0') or 0)
     except Exception: fr=0
-    _FT['run']=bool(vi>=fr)
+    _FT['run']=bool(vi>=fr); _FT['mem']=bool(int(os.environ.get('PLATYPUS_FNMEM','1') or 0))   # kra181: per-function peak memory with the function times
     try:
         import platypus.inference.closed_form as cf9; cf9._WSREP['on']=bool(_FT['on'] and _FT['run'])
     except Exception: pass
@@ -125,6 +134,10 @@ def _ft_report(tag,top=30):
             import sys as _s9; cf9=_s9.modules.get('platypus.inference.closed_form')
             if cf9: cf9._WSREP['seen']=set()
         except Exception: pass
+    if _FT['pm']:                                                             # kra181: where the GPU memory peaks come from
+        pm=sorted(_FT['pm'].items(),key=lambda kv:-kv[1][0])[:20]
+        print(f"  [PEAK GPU MEMORY BY FUNCTION | {tag}] calls that set a NEW high-water mark of allocated GPU memory (GB reached, nested calls included; such calls): "+" | ".join(f"{k} {v[0]:.1f} ({v[1]})" for k,v in pm),flush=True)
+        _FT['pm']={}
     _FT['t']={}
 def _ft_total(top=25):
     if not _FT['on']: return

@@ -290,10 +290,15 @@ def _delta_q_blocked(k, kw, v, be, lg, q, b, prec):
     blocked WY solve (delta_blocked, exact), u = beta r, then a blocked causal read out_i = sum_{s<=t} (q_t . kw_s) exp(g_t - g_s) u_s, one row
     block at a time (GEMMs in the solve's precision). Same recurrence as the full solve: k, kw, q normalised (BH,T,dh), be (BH,T), lg (BH,T) log
     decays or None. CPU check: output and every gradient within 2e-7 (relative) of the full fp32 solve."""
-    BH,T,dh=k.shape; pv_=_BLK['prec']; _BLK['prec']=prec
+    BH,T,dh=k.shape; pv_=_BLK['prec']; _BLK['prec']=prec; sep_=kw is not k
+    gb_=max(1,int(int(_QBLK.get('grp_mb',256))*2**20//max(1,T*dh*4)))         # kra181 MEMORY: head-rows per group so each fp32 (rows,T,dh) intermediate stays
+    if gb_<BH:                                                                  #   under grp_mb (kra179b/180 GPU: 1,000-row short-text passes built ~12 full-size
+        try: return torch.cat([_delta_q_blocked(k[i:i+gb_],kw[i:i+gb_] if sep_ else k[i:i+gb_],v[i:i+gb_],be[i:i+gb_],None if lg is None else lg[i:i+gb_],q[i:i+gb_],b,prec)   #   copies at once:
+                               for i in range(0,BH,gb_)],0)                     #   allocator out-of-memory warnings in the visit-3 sleep)
+        finally: _BLK['prec']=pv_
     try:
-        r=v-delta_blocked(k,v,be,lg,b=min(b,T),kw=kw if kw is not k else None)
-        u=be[...,None]*r; g=torch.cumsum(lg,-1) if lg is not None else None; outs=[]; ar=torch.arange(T,device=k.device)
+        r=v-delta_blocked(k,v,be,lg,b=min(b,T),kw=kw if sep_ else None)
+        u=be[...,None]*r; del r; g=torch.cumsum(lg,-1) if lg is not None else None; outs=[]; ar=torch.arange(T,device=k.device)
         for s0 in range(0,T,b):
             s1=min(T,s0+b); P=_mm(q[:,s0:s1],kw[:,:s1].transpose(1,2))                                   # (b x s1)
             msk=ar[s0:s1,None]>=ar[None,:s1]
