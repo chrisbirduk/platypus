@@ -1643,11 +1643,12 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     fs9 = [(Is9[a], rx9[RL9[ri]], Is9[b]) for a, ri, b in GF9 if RL9[ri] in rx9 and a in Is9 and b in Is9]
                                     chS = {rx9[r3]: (rx9[r1], rx9[r2]) for r3, (r1, r2) in rules.items() if r3 in rx9 and r1 in rx9 and r2 in rx9 and r3 not in (r1, r2)} if int(getattr(cfg, 'inf_gist_chain', 0)) else {}
                                     if fs9 and gpS['U'].shape[1] == Zs9.shape[1]:
-                                        U_ = gpS['U']; V_ = gpS['V']; os9 = torch.optim.Adam([U_, V_], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))); gS = torch.Generator().manual_seed(int(cfg.seed) + 177 + vis)
+                                        U_ = gpS['U']; V_ = gpS['V']; os9 = torch.optim.Adam(gpS['params'] if gpS.get('shared') else [U_, V_], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))); gS = torch.Generator().manual_seed(int(cfg.seed) + 177 + vis)
                                         nzS = float(getattr(cfg, 'inf_gist_noise', 0.5)); tS = float(getattr(cfg, 'inf_gist_tau', 0.1)); lS = []
                                         Ft9 = torch.tensor(fs9, device=Zs9.device)
                                         for st9 in range(nsf9):
                                             bi = Ft9[torch.randint(0, len(Ft9), (min(64, len(Ft9)),), generator=gS).to(Ft9.device)]
+                                            if gpS.get('shared'): U_ = gpS['U']; V_ = gpS['V']   # kra184: the shared basis recomposed every step (live)
                                             za_ = Zs9[bi[:, 0]]; za_ = F.normalize(za_ + nzS * torch.randn(za_.shape, generator=gS).to(za_.device) / za_.shape[1] ** 0.5, dim=-1) if nzS > 0 else za_
                                             pa_ = za_ + torch.einsum('bdk,bk->bd', U_[bi[:, 1]], torch.einsum('bdk,bd->bk', V_[bi[:, 1]], za_))
                                             if chS:                            # kra177: composites by the chained single-hop predictors
@@ -1658,7 +1659,9 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                                     pa_ = pa_.clone(); pa_[mS] = q1 + torch.einsum('bdk,bk->bd', U_[r2S], torch.einsum('bdk,bd->bk', V_[r2S], q1))
                                             lo_ = (F.normalize(pa_, dim=-1) @ Zs9.t() / tS).masked_fill(F.one_hot(bi[:, 0], Zs9.shape[0]).bool(), float('-inf'))
                                             ls_ = F.cross_entropy(lo_, bi[:, 2]); os9.zero_grad(); ls_.backward(); os9.step(); lS.append(float(ls_.detach()))
-                                        U_.grad = None; V_.grad = None
+                                        if gpS.get('shared'):
+                                            for p_ in gpS['params']: p_.grad = None
+                                        else: U_.grad = None; V_.grad = None
                                         SF9 = f" || SLEEP FIT (kra177): {nsf9} predictor steps on frozen codes of {Zs9.shape[0]} names, {len(fs9)} facts, loss {np.mean(lS[:50]):.3f} -> {np.mean(lS[-50:]):.3f}"
                             except Exception as e8: SF9 = f" || SLEEP FIT failed ({type(e8).__name__}: {str(e8)[:100]})"
                         GL9 = model.__dict__.get('_gist_l') or []; model.__dict__['_gist_l'] = []   #   people 0.79-0.83; fixed codes 0.06)
@@ -1714,7 +1717,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                             if a in DP: lq9[j_, DP[a]] = float('-inf')
                                         lp9 = torch.log_softmax(lq9, -1)
                                         gb9 = float(-lp9[torch.arange(len(hf9)), torch.tensor([DP[b] for a, b in hf9], device=lp9.device)].mean()) / np.log(2)
-                                    nf9 = len(RG9[r]); pb9 = 2 * Zr9.shape[1] * kk9 * 16; sv9 = sb9 - gb9
+                                    nf9 = len(RG9[r]); pb9 = (2 * Zr9.shape[1] * gp9['Us'].shape[1] * 16 / max(1, len(gp9['rels'])) + gp9['Us'].shape[1] * 16) if gp9.get('shared') else 2 * Zr9.shape[1] * kk9 * 16; sv9 = sb9 - gb9   # kra184 shared: its share of the basis + its coefficients
                                     g0 = GG9.setdefault(r, {'on': True, 'bad': 0}); g0['bad'] = (g0['bad'] + 1) if sv9 <= 0 else 0
                                     if g0['bad'] >= int(getattr(cfg, 'inf_gist_gate_strikes', 2)): g0['on'] = False   # kra176b: strikes before STORE ONLY (1 = from the first judgement)
                                     elif sv9 > 0: g0['on'] = True
@@ -1728,7 +1731,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         GH9 = model.__dict__.setdefault('_gist_hist', [])
                         GH9.append((vis + 1, float(np.mean([v[0] for v in dr9.values()])) if dr9 else float('nan')))
                         print(f"  [GIST JEPA | visit {vis + 1}] (kra173) MODEL CHANGE: {len(GF9)} recorded facts over {len(RL9)} relations (composites read in text: " + (', '.join(f"'{r}' {len(v)}" for r, v in CP9.items()) or 'none') + f") to the next wake (rank "
-                              f"{int(getattr(cfg, 'inf_gist_k', 32))}, noise {float(getattr(cfg, 'inf_gist_noise', 0.5)):g}, weight {float(getattr(cfg, 'inf_gist_w', 0.1)):g}, {int(getattr(cfg, 'inf_gist_rows', 16))} a step) | "
+                              f"{('SHARED BASIS ' + str(int(getattr(cfg, 'inf_gist_shared', 0))) + ' (kra184)') if int(getattr(cfg, 'inf_gist_shared', 0)) else int(getattr(cfg, 'inf_gist_k', 32))}, noise {float(getattr(cfg, 'inf_gist_noise', 0.5)):g}, weight {float(getattr(cfg, 'inf_gist_w', 0.1)):g}, {int(getattr(cfg, 'inf_gist_rows', 16))} a step) | "
                               f"last wake's gist loss {np.mean(GL9[:50]) if GL9 else float('nan'):.3f} (first 50 steps) -> {np.mean(GL9[-50:]) if GL9 else float('nan'):.3f} (last 50; {len(GL9)} steps) || "
                               f"DIRECT TWO STEPS from today's codes on the targets (a map fitted on recorded composites): "
                               + (' | '.join(f"'{r}': {v[0]:.2f} (n {v[1]}, fitted on {v[2]}; the gist predictor itself {v[3]:.2f} subject masked" + (f", unmasked {np.mean(v[4]['U']):.2f}, lands on the subject {np.mean(v[4]['self']):.2f}, truth in top 10 {np.mean(v[4]['top10']) if v[4]['top10'] else float('nan'):.2f}, median rank {np.median(v[4]['rank']) if v[4]['rank'] else float('nan'):.0f} of {len(DN)}" if v[4]['U'] else '') + (f"; CHAINED single-hop predictors {np.mean(v[4]['ch']):.2f}, top 10 {np.mean(v[4]['ch10']) if v[4]['ch10'] else float('nan'):.2f}, median rank {np.median(v[4]['chrk']) if v[4]['chrk'] else float('nan'):.0f}" if v[4].get('ch') else '') + ")" for r, v in dr9.items()) or 'no rule with 5+ recorded composites')

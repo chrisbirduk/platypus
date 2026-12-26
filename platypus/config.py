@@ -699,6 +699,7 @@ class Config:
     inf_kmc_rulej_hop3=0           # kra173 READOUT: route J's first-hop operator iterated three steps (clean-up to the nearest recorded name between steps vs none)
     inf_gist=0                     # kra173 GIST JEPA (MODEL CHANGE): rank-k latent predictor per relation on the trunk's name codes, noisy input, InfoNCE; the loss reaches the trunk
     inf_gist_k=32                  # kra173: predictor rank (offline: rank 32 + noise 0.83 direct on new people)
+    inf_gist_shared=0              # kra184 (MODEL CHANGE): > 0 = ONE shared basis of this rank for every relation, each relation a coefficient vector (offline: 4x faster MDL repayment)
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

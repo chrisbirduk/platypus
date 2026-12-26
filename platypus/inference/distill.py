@@ -19,6 +19,17 @@ import torch
 import torch.nn.functional as F
 from platypus.common import _fail, _HO_TWO
 
+
+class _GistShared(dict):
+    """26 Dec kra184 SHARED-BASIS GIST (inf_gist_shared K): one basis U_s, V_s (d x K) for every relation, each relation only a K-vector of coefficients c_r:
+    z_B ~ z_A + U_s diag(c_r) V_s^T z_A. Offline (gist_cost_test, 24 relations, 2 seeds): held-out right 0.23-0.24 vs 0.16-0.19 at rank 8 per relation, 6.1-6.3 vs
+    7.1-7.2 bits a fact, 13,824 vs 36,864 parameters, repaid after 85-90k facts vs 360-390k; chaining as well (two hops 0.21 vs 0.20-0.22). Behaves as the
+    per-relation dict: ['U'] = U_s * c_r per relation (R x d x K, live), ['V'] = V_s for every relation; 'leaf' and 'params' are the trained tensors."""
+    def __getitem__(s, k):
+        if k == 'U': return dict.__getitem__(s, 'Us').unsqueeze(0) * dict.__getitem__(s, 'C').unsqueeze(1)
+        if k == 'V': return dict.__getitem__(s, 'Vs').unsqueeze(0).expand(dict.__getitem__(s, 'C').shape[0], -1, -1)
+        return dict.__getitem__(s, k)
+
 _DT_FORMS = ("In short, {A} {r} ", "Notes on {A}: {A} {r} ", "{A}, as noted before, {r} ", "As for {A}, people say {A} {r} ",
              "Q: {A} {r} whom? A: ", "{A}, whose name came up earlier in the report, {r} ", "From the notes: {A} {r} ")
 _DT_PARA = {'works with': 'is a colleague of', 'lives near': 'is a neighbour of', 'reports to': 'is managed by', 'is a partner of': 'is partnered with',
@@ -4636,9 +4647,18 @@ def distill_wake_loss(model, cfg):
                         Un = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(GP['U'].device); Vn = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(GP['U'].device)
                         for j, r in enumerate(gs9['rels']):
                             if r in o9: Un[j] = GP['U'][o9[r]].detach(); Vn[j] = GP['V'][o9[r]].detach()
-                    Un.requires_grad_(True); Vn.requires_grad_(True)
-                    GP = {'U': Un, 'V': Vn, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([Un, Vn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
-                if GP is not None and GP['U'].grad is not None:                #   compose (offline: learned codes + noise, direct two steps on new people 0.79-0.83)
+                    if GP.get('shared'):                                       # kra184 SHARED BASIS: the basis is kept; coefficients by relation name, new ones start at 1
+                        with torch.no_grad():
+                            Cn = torch.ones(len(gs9['rels']), GP['Us'].shape[1], device=GP['Us'].device)
+                            for j, r in enumerate(gs9['rels']):
+                                if r in o9: Cn[j] = GP['C'][o9[r]].detach()
+                        Cn.requires_grad_(True)
+                        GP = _GistShared(Us=GP['Us'], Vs=GP['Vs'], C=Cn, rels=list(gs9['rels']), shared=1, leaf=GP['Us'], params=[GP['Us'], GP['Vs'], Cn],
+                                         opt=torch.optim.Adam([GP['Us'], GP['Vs'], Cn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))); model.__dict__['_gistP'] = GP
+                    else:
+                        Un.requires_grad_(True); Vn.requires_grad_(True)
+                        GP = {'U': Un, 'V': Vn, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([Un, Vn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
+                if GP is not None and (GP['leaf'] if GP.get('shared') else GP['U']).grad is not None:                #   compose (offline: learned codes + noise, direct two steps on new people 0.79-0.83)
                     GP['opt'].step(); GP['opt'].zero_grad()                    # the predictor's own step for the last wake step's gradient
                 fz9 = gs9['facts']; it9 = [fz9[int(i)] for i in rs.choice(len(fz9), min(kg9, len(fz9)), replace=False)]
                 cs9 = float(getattr(cfg, 'inf_gist_comp_share', 0.0)); fc9 = [f_ for f_ in fz9 if f_[1] in set(gs9.get('comp') or [])]
@@ -4672,7 +4692,15 @@ def distill_wake_loss(model, cfg):
                         d9 = zc9.shape[1]; k9g = int(getattr(cfg, 'inf_gist_k', 32)); g9 = torch.Generator().manual_seed(int(cfg.seed) + 173)
                         U9 = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(zc9.device).requires_grad_(True)
                         V9 = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(zc9.device).requires_grad_(True)
-                        GP = {'U': U9, 'V': V9, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([U9, V9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
+                        KS9 = int(getattr(cfg, 'inf_gist_shared', 0))
+                        if KS9 > 0:                                            # kra184 SHARED BASIS (see _GistShared)
+                            Us9 = (0.01 * torch.randn(d9, KS9, generator=g9)).to(zc9.device).requires_grad_(True); Vs9 = (0.01 * torch.randn(d9, KS9, generator=g9)).to(zc9.device).requires_grad_(True)
+                            Cs9 = torch.ones(len(gs9['rels']), KS9, device=zc9.device).requires_grad_(True)
+                            GP = _GistShared(Us=Us9, Vs=Vs9, C=Cs9, rels=list(gs9['rels']), shared=1, leaf=Us9, params=[Us9, Vs9, Cs9],
+                                             opt=torch.optim.Adam([Us9, Vs9, Cs9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))))
+                        else:
+                            GP = {'U': U9, 'V': V9, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([U9, V9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}
+                        model.__dict__['_gistP'] = GP
                     ia9 = torch.tensor([ui9[a] for a, r, b in it9], device=zc9.device); ib9 = torch.tensor([ui9[b] for a, r, b in it9], device=zc9.device)
                     ir9 = torch.tensor([r for a, r, b in it9], device=zc9.device)
                     za9 = zc9[ia9]; nz9 = float(getattr(cfg, 'inf_gist_noise', 0.5))
