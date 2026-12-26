@@ -439,7 +439,7 @@ def _delta_core(k, v, bt, la, mh, beta_p, B, T, kern='torch', q=None, s0=None, c
         if mb: beta=bt.float().transpose(1,2).reshape(B*mh,1,T)           # column s scaled by beta_s
         else: beta=torch.sigmoid(beta_p.float())
         Qs_=_QBLK['by'].get(dh) if (q is not None and s0 is None) else None
-        Qf_=(Qs_.get('g') if torch.is_grad_enabled() else Qs_.get('ng')) if Qs_ else None
+        Qf_=((Qs_.get('gs', Qs_.get('g')) if B<=int(_QBLK.get('bs',0)) else Qs_.get('g')) if torch.is_grad_enabled() else Qs_.get('ng')) if Qs_ else None   # kra179b: real-only (16) vs merged dream (48) batches
         if Qf_:                                                            # kra179b BLOCKED QUERY PATH (chosen by start-up timing on the query shape)
             be_=(bt.float().transpose(1,2).reshape(B*mh,T) if mb else torch.sigmoid(beta_p.float()).reshape(1,1).expand(B*mh,T).contiguous())
             la_=la.float().transpose(1,2).reshape(B*mh,T) if md else None
@@ -493,7 +493,7 @@ def _kernel_check(dh, mh, T, bmax, dev, decay=True):
     rel=lambda a,b: float((a-b).norm()/(b.norm()+1e-12))
     return max(rel(a,b) for a,b in zip(res['fla'],res['torch']))
 
-def _time_qpath(mh, C, B, T, Bn, dev):
+def _time_qpath(mh, C, B, T, Bn, dev, Bs=None):
     """kra179b: forward+backward (training batch B) and no-grad forward (batch Bn) of the query path: the full T x T solve as the trunk runs it
     (row groups under mix_query_chunk_mb, checkpointed) vs the blocked query path (blocks 128 / 256, TF32 or fp32 GEMMs). A form is kept only if
     its output is within 1e-3 (relative) of the full solve; returns {'g': (b, prec) or None, 'ng': ...}"""
@@ -514,7 +514,7 @@ def _time_qpath(mh, C, B, T, Bn, dev):
             torch.cuda.synchronize(); dt=(time.perf_counter()-t0)/2*1e3
         return dt,o_.detach()
     res={}
-    for grad,n,key in ((True,B,'g'),(False,Bn,'ng')):
+    for grad,n,key in ((True,B,'g'),)+(((True,int(Bs),'gs'),) if Bs and int(Bs)!=int(B) else ())+((False,Bn,'ng'),):   # kra179b: real-only steps timed too
         tm={}; err={}; ref=None
         for f in cands:
             try:
@@ -590,10 +590,13 @@ def setup_kernel(model, cfg):
         _QBLK['by']={}
         if int(getattr(cfg,'mix_qblk',0)):                                 # kra179b: time the QUERY path (the trunk's real path when mix_query is on)
             qshapes=sorted({(getattr(b_,'mh',1),b_.d_state) for b_ in model.blocks if not getattr(b_,'loc',False) and getattr(b_,'mq',False)})
-            for mh,C in qshapes:
+            qby_={}                                                        # kra179b FIX (GPU kra179b): _time_qpath clears _QBLK['by'], so filing straight into it
+            for mh,C in qshapes:                                           #   kept only the LAST head dim's choice (blocks 1-2 stayed on the full solve)
                 dh=C//mh
-                try: _QBLK['by'][dh]=_time_qpath(mh,C,B,T,Bn_,dev)
+                try: qby_[dh]=_time_qpath(mh,C,B,T,Bn_,dev,Bs=int(cfg.batch_size))
                 except Exception as ex: _fail('layers:qblk'); print(f"  [delta solve | query path] timing failed at {mh}x{dh} ({repr(ex)[:120]}): full solve"); torch.cuda.empty_cache()
+            _QBLK['by']=qby_; _QBLK['bs']=int(cfg.batch_size)
+            print(f"  [delta solve | query path] in use: "+(", ".join(f"head dim {d_}: training {('blocked %d %s' % v_['g']) if v_.get('g') else 'full'} (real-only steps {('blocked %d %s' % v_['gs']) if v_.get('gs') else 'full'}), no-grad {('blocked %d %s' % v_['ng']) if v_.get('ng') else 'full'}" for d_,v_ in sorted(qby_.items())) or 'full solve everywhere'),flush=True)
         S0_=_CHUNK['by'].get(model.blocks[0].d_state//getattr(model.blocks[0],'mh',1)) or next(iter(_CHUNK['by'].values()),{'C':0,'B':None,'Cng':0,'Bng':None})
         _CHUNK['C'],_CHUNK['B'],_CHUNK['Cng'],_CHUNK['Bng']=S0_['C'],S0_['B'],S0_['Cng'],S0_['Bng']    # default for any other shape
     if torch.cuda.is_available():
