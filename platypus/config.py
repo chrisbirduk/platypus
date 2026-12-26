@@ -729,6 +729,7 @@ class Config:
     inf_epi_timing=0               # kra177: stage timings of the episodic memory build (readout)
     inf_vec_reads=0                # kra178: per-row reads of a batch's logits copied to the CPU once per batch (same tensor ops, bit-identical values)
     inf_epi_bs=32                  # kra179: rows per trunk pass in the episodic readers (greedy answers, pointer features, end pick, answer bits); right padding on a causal trunk, so a row's logits do not depend on it (local check: identical); fewer passes when larger
+    mix_qblk=0                     # kra179b BLOCKED QUERY PATH: with mix_query the delta blocks ran the full T x T fp32 solve (the start-up timing only timed the non-query path); 1 = also time the query path's blocked form (blocked WY solve + blocked causal read, same recurrence) and use it where faster and within 1e-3
     inf_epi_query_fast2=0          # kra179 FAST QUERY: the memory query's question pass, re-read pass, recall re-alignment states and BM25 rows on fast passes with one copy per batch (same values; step-2 precompute 58-73 s a visit)
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines

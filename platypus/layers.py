@@ -284,6 +284,25 @@ def _delta_chunked(k,v,beta,mb,la_,S0_,Cc,kw=None):
             r=torch.bmm(TL[c],rhs); outs.append(Vj-r)
             S=GL[c]*S+torch.bmm((WL[c]*r).transpose(1,2),KWL[c])          # writes decayed to the chunk end
     return torch.stack(outs,1).reshape(BH,Tp,dh)[:,:T]
+_QBLK={'by':{},'on':False}                                               # 26 Dec kra179b: blocked form of the QUERY path, per head dim: {'g': (b, prec), 'ng': (b, prec)}
+def _delta_q_blocked(k, kw, v, be, lg, q, b, prec):
+    """kra179b BLOCKED QUERY PATH: out_t = S_t q_t (includes the current write) without T x T tensors. The residuals r = v - a S k come from the
+    blocked WY solve (delta_blocked, exact), u = beta r, then a blocked causal read out_i = sum_{s<=t} (q_t . kw_s) exp(g_t - g_s) u_s, one row
+    block at a time (GEMMs in the solve's precision). Same recurrence as the full solve: k, kw, q normalised (BH,T,dh), be (BH,T), lg (BH,T) log
+    decays or None. CPU check: output and every gradient within 2e-7 (relative) of the full fp32 solve."""
+    BH,T,dh=k.shape; pv_=_BLK['prec']; _BLK['prec']=prec
+    try:
+        r=v-delta_blocked(k,v,be,lg,b=min(b,T),kw=kw if kw is not k else None)
+        u=be[...,None]*r; g=torch.cumsum(lg,-1) if lg is not None else None; outs=[]; ar=torch.arange(T,device=k.device)
+        for s0 in range(0,T,b):
+            s1=min(T,s0+b); P=_mm(q[:,s0:s1],kw[:,:s1].transpose(1,2))                                   # (b x s1)
+            msk=ar[s0:s1,None]>=ar[None,:s1]
+            if g is not None:
+                dd=g[:,s0:s1,None]-g[:,None,:s1]; P=P*torch.exp(torch.where(msk,dd,torch.full_like(dd,-float('inf'))))
+            else: P=P*msk
+            outs.append(_mm(P,u[:,:s1]))
+        return torch.cat(outs,1)
+    finally: _BLK['prec']=pv_
 _QCHUNK={'mb':1024}                                                      # 14 Dec kra127 GPU OOM: set from cfg.mix_query_chunk_mb by the model
 
 
@@ -419,6 +438,13 @@ def _delta_core(k, v, bt, la, mh, beta_p, B, T, kern='torch', q=None, s0=None, c
             return out.reshape(B,mh,T,dh).transpose(1,2).reshape(B,T,C)
         if mb: beta=bt.float().transpose(1,2).reshape(B*mh,1,T)           # column s scaled by beta_s
         else: beta=torch.sigmoid(beta_p.float())
+        Qs_=_QBLK['by'].get(dh) if (q is not None and s0 is None) else None
+        Qf_=(Qs_.get('g') if torch.is_grad_enabled() else Qs_.get('ng')) if Qs_ else None
+        if Qf_:                                                            # kra179b BLOCKED QUERY PATH (chosen by start-up timing on the query shape)
+            be_=(bt.float().transpose(1,2).reshape(B*mh,T) if mb else torch.sigmoid(beta_p.float()).reshape(1,1).expand(B*mh,T).contiguous())
+            la_=la.float().transpose(1,2).reshape(B*mh,T) if md else None
+            out=_delta_q_blocked(k,kw,v,be_,la_,F.normalize(sp(q),dim=-1),Qf_[0],Qf_[1])
+            return out.reshape(B,mh,T,dh).transpose(1,2).reshape(B,T,C)
         SEL_=(_CHUNK.get('by') or {}).get(dh) or _CHUNK                   # solve form chosen for this head dim (start-up timing)
         ng_=(not torch.is_grad_enabled()) and bool(SEL_.get('Bng') or SEL_.get('Cng',0))   # no-grad passes have their own choice
         Bm_=SEL_.get('Bng') if ng_ else SEL_.get('B')
@@ -467,6 +493,41 @@ def _kernel_check(dh, mh, T, bmax, dev, decay=True):
     rel=lambda a,b: float((a-b).norm()/(b.norm()+1e-12))
     return max(rel(a,b) for a,b in zip(res['fla'],res['torch']))
 
+def _time_qpath(mh, C, B, T, Bn, dev):
+    """kra179b: forward+backward (training batch B) and no-grad forward (batch Bn) of the query path: the full T x T solve as the trunk runs it
+    (row groups under mix_query_chunk_mb, checkpointed) vs the blocked query path (blocks 128 / 256, TF32 or fp32 GEMMs). A form is kept only if
+    its output is within 1e-3 (relative) of the full solve; returns {'g': (b, prec) or None, 'ng': ...}"""
+    dh=C//mh; g_=torch.Generator(device='cpu').manual_seed(1); mk=lambda *s_: torch.randn(*s_,generator=g_).to(dev)
+    cands=[None]+[(b,p) for b in (128,256) for p in ('tf32','fp32') if b<=T]; nm=lambda f: 'full' if f is None else f"blocked {f[0]} {f[1]}"
+    INP={}
+    def run(f, n, grad):
+        _QBLK['by']={} if f is None else {dh:{'g':f,'ng':f}}
+        if n not in INP: INP.clear(); INP[n]=(mk(n,T,C),mk(n,T,C),mk(n,T,C),mk(n,T,C),1.2*torch.sigmoid(mk(n,T,mh)-1.0),-F.softplus(mk(n,T,mh)*1.5-3))   # the SAME inputs for every form
+        kk,vv,qq,ww,bb,ll=INP[n]
+        xs=[z.clone().requires_grad_(grad) for z in (kk,vv,bb,ll,qq)]; o_=None
+        with torch.set_grad_enabled(grad):
+            for it in range(3):
+                if it==1: torch.cuda.synchronize(); t0=time.perf_counter()
+                if f is None and n>1 and n*mh*T*T*4>int(_QCHUNK['mb'])*2**20: o_=_delta_core_q_chunked(xs[0],xs[1],xs[2],xs[3],mh,None,n,T,'torch',xs[4])
+                else: o_=_delta_core(xs[0],xs[1],xs[2],xs[3],mh,None,n,T,'torch',xs[4])
+                if grad: (o_*ww).sum().backward()
+            torch.cuda.synchronize(); dt=(time.perf_counter()-t0)/2*1e3
+        return dt,o_.detach()
+    res={}
+    for grad,n,key in ((True,B,'g'),(False,Bn,'ng')):
+        tm={}; err={}; ref=None
+        for f in cands:
+            try:
+                dt,o_=run(f,n,grad); tm[f]=dt
+                if f is None: ref=o_
+                else: err[f]=float((o_-ref).norm()/(ref.norm()+1e-30)) if ref is not None else float('inf')
+                del o_; torch.cuda.empty_cache()
+            except Exception as ex: print(f"  [delta solve | query path] {nm(f)} failed at {mh}x{dh} ({repr(ex)[:100]})"); torch.cuda.empty_cache()
+        ok=[f for f in tm if f is None or err.get(f,1.0)<=1e-3]; best=min(ok,key=tm.get) if ok else None; res[key]=best
+        print(f"  [delta solve | query path] {'forward+backward' if grad else 'no-grad forward'} per block ({n}x{T}, {mh} heads x {dh}): "
+              +" | ".join(f"{nm(f)} {t:.0f} ms"+(f" (err {err[f]:.0e})" if f is not None and f in err else "") for f,t in tm.items())+f" -> {nm(best)}",flush=True)
+    _QBLK['by']={}
+    return res
 def setup_kernel(model, cfg):
     _PREC['p']=float(getattr(cfg,'mix_precond',0.0) or 0.0)                 # before the solve-form timing below (it times the real path)
     _PREC['C']=int(getattr(cfg,'mix_precond_chunk',0) or 0); _PREC['det']=bool(getattr(cfg,'mix_precond_detach',False))
@@ -526,6 +587,13 @@ def setup_kernel(model, cfg):
             except Exception as ex: _fail('layers:516'); print(f"  [delta solve] timing failed at {mh}x{dh} ({repr(ex)[:120]}): full solve"); torch.cuda.empty_cache()
             by_[dh]=sel
         _CHUNK['by']=by_
+        _QBLK['by']={}
+        if int(getattr(cfg,'mix_qblk',0)):                                 # kra179b: time the QUERY path (the trunk's real path when mix_query is on)
+            qshapes=sorted({(getattr(b_,'mh',1),b_.d_state) for b_ in model.blocks if not getattr(b_,'loc',False) and getattr(b_,'mq',False)})
+            for mh,C in qshapes:
+                dh=C//mh
+                try: _QBLK['by'][dh]=_time_qpath(mh,C,B,T,Bn_,dev)
+                except Exception as ex: _fail('layers:qblk'); print(f"  [delta solve | query path] timing failed at {mh}x{dh} ({repr(ex)[:120]}): full solve"); torch.cuda.empty_cache()
         S0_=_CHUNK['by'].get(model.blocks[0].d_state//getattr(model.blocks[0],'mh',1)) or next(iter(_CHUNK['by'].values()),{'C':0,'B':None,'Cng':0,'Bng':None})
         _CHUNK['C'],_CHUNK['B'],_CHUNK['Cng'],_CHUNK['Bng']=S0_['C'],S0_['B'],S0_['Cng'],S0_['Bng']    # default for any other shape
     if torch.cuda.is_available():
@@ -745,7 +813,7 @@ class DeltaBlock(nn.Module):
                     A_o[0]=A_o[0]+torch.einsum('bthi,bthj->hij',kn_o*be_o,kn_o); A_o[1]=A_o[1]+torch.einsum('bthi,bthj->hij',vv_o*be_o,kn_o)
             if _CHN['on'] and q is None: _CHN['k'][id(s)]=k
             cr_={'S':_CARRY['st'].get(id(s)),'P':_CARRY['st'].get((id(s),'P')),'nr':_CARRY['nr'],'rows':_CARRY.get('rows'),'grad':bool(_CARRY.get('grad')) and _RC_GRAD['on'],'fac':bool(_CARRY.get('fac'))} if (_CARRY['on'] and q is None and s0_ is None) else None
-            if q is not None and cr_ is None and s0_ is None and int(_QCHUNK['mb'])>0 and B>1 and B*mh*T*T*4>int(_QCHUNK['mb'])*2**20:
+            if q is not None and cr_ is None and s0_ is None and int(_QCHUNK['mb'])>0 and B>1 and B*mh*T*T*4>int(_QCHUNK['mb'])*2**20 and not _QBLK['by'].get(k.shape[-1]//mh):   # kra179b: the blocked query path needs no row groups
                 out=_delta_core_q_chunked(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q)   # 14 Dec: the query path has no
             else:                                                                                                       #   chunked solve - bound its T x T memory
                 out=_delta_core(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q, s0_, carry=cr_)   # CONTINUOUS CONTEXT
