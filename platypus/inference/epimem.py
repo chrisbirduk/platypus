@@ -2084,7 +2084,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
     _EPI['fast'] = bool(int(getattr(cfg, 'inf_epi_fast', 0))); TM9 = [('start', time.time())] if int(getattr(cfg, 'inf_epi_timing', 0)) else None   # kra177
     def mk9(k):
-        if TM9 is not None: TM9.append((k, time.time()))
+        if TM9 is not None:
+            if torch.cuda.is_available(): torch.cuda.synchronize()            # kra179: timing only - charge queued GPU work to the stage that queued it
+            TM9.append((k, time.time()))
     _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))); _EPI['mix'] = bool(int(getattr(cfg, 'inf_epi_ptr_mix', 0))); _EPI['tend'] = bool(int(getattr(cfg, 'inf_epi_trunk_end_pick', 0)))   # kra170 MIXTURE JOINT SCORING; kra173 TRUNK END PICK
     _EPI['bil0'] = not bool(int(getattr(cfg, 'inf_epi_ptr_bil', 1))); _EPI['subj_gate'] = bool(int(getattr(cfg, 'inf_epi_ptr_subj_gate', 0)))   # kra172           # kra171c ALIGNMENT-ONLY POINTER (GPU kra170: bilinear off 0.63 / 0.54 vs 0.59 / 0.50)
     try:
@@ -2430,6 +2432,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 with torch.no_grad(): Rtr9 = query([q for q, a in tr[:int(getattr(cfg, 'inf_epi_pointer_n', 800))]])
                 pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9, query=query); mk9('pointer fit')
             if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
+            mk9('memory kept for the next wake (lean)')
             if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
                 try:
                     hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
@@ -2444,11 +2447,13 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                                 except Exception as e9: print(f"  [REAL-TEXT, STAGE 3 | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
                     finally: hk8.remove(); _EPI['fzc'] = None
                 except Exception as e9: print(f"  [REAL-TEXT CLOZE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+            mk9('real-text cloze readouts (lean)')
             if int(getattr(cfg, 'inf_epi_selfteach', 0)) and _EPI.get('ptr') is not None:   # kra166 SELF-TEACHING AND GRADUATION
                 try: print(_selfteach(model, cfg, query, txts, Si, cap, win, EX9, list(RT9) + list(RT2), vis, S_=S_), flush=True)
                 except Exception as e9: print(f"  [SELF-TEACHING | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
             rs8 = _EPI.get('relstat') or [0, 0]; rr8 = f"; relation re-rank changed {rs8[0]} of {rs8[1]} recalls this sleep" + (f" (errors: {rs8[2:][:2]})" if len(rs8) > 2 else '') if float(getattr(cfg, 'inf_epi_recall_rel', 0.0)) > 0 else ''
             _EPI['relstat'] = [0, 0]
+            mk9('self-teaching (lean)')
             print(f"  [EPISODIC MEMORY | visit {vis + 1}] (lean sleep) {len(KK)} episodes ({mode} spans) from {len(txts)} stored sentences built for the next wake; readouts skipped{pt9}{rr8}{FA9}", flush=True)
             return
         smp = txts[-100:]
@@ -2493,6 +2498,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             for p_, g_ in zip(Wo.parameters(), gr): p_.grad = g_
             opt.step(); opt.zero_grad(); fl = float(loss)
         _EPI['delta'] = None
+        mk9('adapter fit')                                                     # kra179: finer stage timings for 'the rest'
         def greedy(rows, R, on, ret=False):
             """open recall: greedy bytes after the question; right if they START with the answer name, then a non-letter (no name list)"""
             ok = []
@@ -2552,6 +2558,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             R9 = RS[k]; rd9 = [r[0] is not None for r in R9]; off9 = greedy(v, R9, False); on9 = greedy(v, R9, True); cx9 = greedy_ctx(v, R9)
             v1.append(f"{k} (n {len(v)}): reads {f2(rd9)}, trunk {f2(off9)} -> adapter {f2(on9)}, context {f2(cx9)}")
         # kra159d V3 THREE-WAY (same episodes, same budget): name-string keys / contextual keys / contextual + entity probability
+        mk9('held-back answers (greedy, in context, random context)')
         def rhit(rows, R, var):                                              # kra161 EVALUATION ONLY: the chosen episode's stored sentence holds the answer
             return [(r[var] >= 0 and a[:-1].strip() in txts[Si[r[var]]]) for (q, a), r in zip(rows, R) if r[0] is not None]
         v3 = []
@@ -2586,6 +2593,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             two9 = "; ".join(f"{k9} {f2([x[1] for x in v])} (hop 1 {f2([x[0] for x in v])}, n {len(v)})" for k9, v in sorted(kinds.items()))
         te_ctx_r = [o for o, r in zip(te_ctx, Rte) if r[0] is not None]; te_rnd_r = [o for o, r in zip(te_rnd, Rte) if r[0] is not None]
         pa9 = ''
+        mk9('span-hit and chained two-hop readouts')
         if int(getattr(cfg, 'inf_epi_pointer', 0)):                            # kra163i POINTER ANSWER PATH (held back: facts only read)
             hk7 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
             try:
@@ -2624,11 +2632,13 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             except Exception as e9: pa9 = f"  [POINTER ANSWER PATH | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300]
             finally: hk7.remove()
         rd9 = ''
+        mk9('pointer answer path, real-text cloze, soft gate, self-teaching')
         if int(getattr(cfg, 'inf_epi_reading', 0)):                           # kra163g READING FROM CONTEXT readout
             hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
             try: rd9 = _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap, win, sets=sets, RS=RS, query=query)
             except Exception as e9: rd9 = f"failed: {type(e9).__name__}: {e9}"[:300]
             finally: hk8.remove()
+        mk9('reading from context')
         trs = list(range(min(200, len(tr)))); tr_off = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], False); tr_on = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], True)
         ms = {0: [0.0, 0.0], 1: [0.0, 0.0]}                                    # MISFIRES: stored sentences with the memory read at their rarest window
         for j0 in range(0, len(smp), 32):

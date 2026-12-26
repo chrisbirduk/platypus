@@ -26,7 +26,7 @@ def _label_regions():
 
 
 # ---------------- cg26q FUNCTION TIMES (PLATYPUS_FNTIME=1): wall-clock seconds per sleep and readout function, to find what to run less often ----------------
-_FT={'on':False,'t':{},'stk':[],'tot':{},'nm':[],'wc':{},'wr':[0,0,0.0],'wd':{}}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
+_FT={'on':False,'run':True,'t':{},'stk':[],'tot':{},'nm':[],'wc':{},'wr':[0,0,0.0],'wd':{}}   # 12 Dec kra112: nm = wrapped-name stack, wc = trunk calls (_ws_run) by caller
 _FT_MODULES=('inference.audit','inference.closed_form','inference.decay','inference.evaluate','inference.infer','inference.jepa','inference.ledger',
              'inference.mixing','inference.need','inference.readouts','inference.rem','inference.selftaught','inference.sentences','inference.sleep',
              'diagnostics','importance','meta','dream_bank','orth')
@@ -34,6 +34,7 @@ def _timed(fn,name):
     import functools, time
     @functools.wraps(fn)
     def g(*a,**k):
+        if not _FT['run']: return fn(*a,**k)                                  # kra179: profiler idle (no GPU sync) before PLATYPUS_FNTIME_FROM
         t0=time.perf_counter(); _FT['stk'].append(0.0); _FT['nm'].append(name)
         try: return fn(*a,**k)
         finally:
@@ -92,6 +93,17 @@ def _cprof(f):
         try: return f(*a,**k)
         finally: _CP['p'].disable()
     return w
+def _ft_arm(vi):
+    """kra179 (PLATYPUS_FNTIME_FROM=k, default 0 = every visit): the function times - and their GPU synchronise after every wrapped call and the
+    repeat-pass hash - only from visit index k on; before it the wrappers call straight through (the sleep's own timing lines still print)"""
+    import os
+    try: fr=int(os.environ.get('PLATYPUS_FNTIME_FROM','0') or 0)
+    except Exception: fr=0
+    _FT['run']=bool(vi>=fr)
+    try:
+        import platypus.inference.closed_form as cf9; cf9._WSREP['on']=bool(_FT['on'] and _FT['run'])
+    except Exception: pass
+    if _FT['on'] and fr>0 and vi==fr: print(f"  [FUNCTION TIMES] (PLATYPUS_FNTIME_FROM {fr}) profiler on from this visit; earlier visits ran without its GPU synchronises",flush=True)
 def _ft_report(tag,top=30):
     """print and reset the function times since the last report (exclusive = without the wrapped functions it calls)"""
     if not _FT['on'] or not _FT['t']: return
@@ -105,7 +117,7 @@ def _ft_report(tag,top=30):
         print(f"  [FUNCTION TIMES, TRUNK PASSES BY CALLER | {tag}] _ws_run s (calls, sequences per call): "
               +" | ".join(f"{k} {v[1]:.1f} ({v[0]}, {v[2]/max(1,v[0]):.1f})" for k,v in wc)
               +(f" || REPEAT PASSES (same input, slot, weights, memory state; kra115, upper bound for a cache): {_FT['wr'][1]} of {_FT['wr'][0]} calls, {_FT['wr'][2]:.1f} s" if _FT['wr'][0] else ''),flush=True)
-        wd=sorted(_FT['wd'].items(),key=lambda kv:-kv[1][1])[:10]
+        wd=sorted(_FT['wd'].items(),key=lambda kv:-kv[1][1])[:25]           # kra179: 25 call sites (was 10)
         if wd: print(f"  [FUNCTION TIMES, TRUNK PASSES BY CALL SITE | {tag}] _ws_run s (calls, sequences per call): "
                      +" | ".join(f"{k} {v[1]:.1f} ({v[0]}, {v[2]/max(1,v[0]):.1f})" for k,v in wd),flush=True)
         _FT['wc']={}; _FT['wr']=[0,0,0.0]; _FT['wd']={}

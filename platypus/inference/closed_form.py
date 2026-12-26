@@ -31,6 +31,11 @@ def _ws_eager(model):
     return back_
 def _ws_batch(model,txts_):
     L0_=int(cfg_seq_(model)); dev_=model.embed.weight.device; bs_=[t_[:L0_] for t_ in txts_]; L1_=max(8,max(len(b_) for b_ in bs_))
+    if _vec_on(model) and all(isinstance(b_,(bytes,bytearray)) for b_ in bs_):  # kra179: the same padded batch built on the CPU and copied ONCE
+        Xn_=np.full((len(bs_),L1_),32,dtype=np.int64); Mn_=np.zeros((len(bs_),L1_),dtype=np.float32)   #   (was one host-to-device copy per row:
+        for j_,b_ in enumerate(bs_):                                           #   ~27,000 calls a visit, ~50 rows each)
+            if len(b_): Xn_[j_,:len(b_)]=np.frombuffer(bytes(b_),dtype=np.uint8); Mn_[j_,:len(b_)]=1.0
+        return torch.from_numpy(Xn_).to(dev_),torch.from_numpy(Mn_).to(device=dev_,dtype=torch.get_default_dtype())
     X_=torch.full((len(bs_),L1_),32,dtype=torch.long,device=dev_); M_=torch.zeros(len(bs_),L1_,device=dev_)
     for j_,b_ in enumerate(bs_): X_[j_,:len(b_)]=torch.tensor(list(b_),device=dev_); M_[j_,:len(b_)]=1.0
     return X_,M_

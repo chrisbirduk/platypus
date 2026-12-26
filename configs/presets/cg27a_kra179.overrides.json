@@ -783,5 +783,5 @@
  "inf_vec_reads": 1,
  "_inf_gist_chain": "kra177 GPU visit 3 (sleep fit on): 'is a grandchild of' direct predictor top-10 0.15, median rank 222 vs CHAINED single-hop predictors top-10 0.34, median rank 53; 'is overseen by' direct 0.44 / 21 vs chained 0.45 / 27; offline with GPU-like similar codes chained 0.83 top-10 vs direct 0.63",
  "inf_gist_chain": 1,
- "_kra179": "kra179 (in progress) = kra178 + more bit-identical reads (inf_vec_reads, already on): store linking / compression bits (_cg_bits: one copy per batch instead of ~400k per-row copies a sleep; kra176b visit 2 spent 167 s there), latent-memory surprise and states, route J candidate scores; local check identical with the option off and on."
+ "_kra179": "kra179 = kra178 + speed, outputs unchanged: one-copy reads for compression bits, latent-memory surprise and states, candidate scores; trunk batches built on the CPU and copied once (was one copy per row); profiler (and its GPU sync after every wrapped call) from visit index 2 only (PLATYPUS_FNTIME_FROM 2 in the env); finer episodic-memory stage timings; 25 trunk call sites listed. Local checks bit-identical with inf_vec_reads 0 and 1."
 }
