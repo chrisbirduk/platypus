@@ -700,6 +700,11 @@ class Config:
     inf_gist=0                     # kra173 GIST JEPA (MODEL CHANGE): rank-k latent predictor per relation on the trunk's name codes, noisy input, InfoNCE; the loss reaches the trunk
     inf_gist_k=32                  # kra173: predictor rank (offline: rank 32 + noise 0.83 direct on new people)
     inf_gist_shared=0              # kra184 (MODEL CHANGE): > 0 = ONE shared basis of this rank for every relation, each relation a coefficient vector (offline: 4x faster MDL repayment)
+    inf_kp_readout=0               # kra184 READOUT (with inf_premises): known pairs teach wordings on real prose - distant-set facts as the memory stand-in, benchmark records scored against gold
+    inf_kp_kmin=5                  # kra184: known pairs a wording needs under one relation
+    inf_kp_pur=0.8                 # kra184: share of the wording's known pairs that must be that relation's
+    inf_kp_tb=0.5                  # kra184: byte-trigram Jaccard for merging an unlearned wording into a learned one
+    inf_kp_keys='0,12,6'           # kra184: wording keys tried - 0 = the whole span between the names, n = its last n bytes
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

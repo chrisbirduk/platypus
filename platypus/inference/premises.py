@@ -127,6 +127,61 @@ def _bench_records(cfg, seen):
     return out
 
 
+
+def _kp_readout(cfg, RD, RB, vis, key=None):
+    """26 Dec kra184 READOUT - KNOWN PAIRS TEACH WORDINGS, ON REAL PROSE (offline, MQuAKE wordings: 0.98-0.999 precision with the answer check; here the first
+    test on Wikipedia prose). MEMORY stand-in: the distant set's facts read so far (Wikidata labels of the distant records' name pairs - an oracle record, so
+    this measures the WORDING step, not the reader). A wording (the words between two names, sentence-close records) joins relation p when >= kmin of its
+    pairs are known under p and >= purity of its known pairs are p's. Then the BENCHMARK records (new text) in a learned wording propose (A, p, B); the ANSWER
+    CHECK keeps a proposal only if B is already a known answer of p. Scored against the benchmark's gold relations; MERGED: an unlearned benchmark wording
+    takes the nearest learned wording by byte trigrams (Jaccard >= inf_kp_tb). Nothing is written."""
+    if key is None:                                                            # the wording key: the whole span between the names, or only its LAST n BYTES (shorter keys
+        for kb_ in [int(x) for x in str(getattr(cfg, 'inf_kp_keys', '0,12')).split(',') if x.strip()]:   #   recur more often in prose; 0 = the whole span)
+            _kp_readout(cfg, RD, RB, vis, key=kb_)
+        return
+    kf = (lambda w_: w_) if key == 0 else (lambda w_: w_[-key:])
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8)); tb = float(getattr(cfg, 'inf_kp_tb', 0.5))
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    W = collections.defaultdict(collections.Counter); ANS = collections.defaultdict(set); nk = 0
+    for r in RD:
+        if r[5] > 8 or not r[6]: continue                                      # sentence-close records (1-8 words between) whose pair the distant set labels
+        ls = lab(r[1], r[2])
+        if not ls: continue
+        nk += 1
+        for p_ in ls: W[kf(r[3])][p_] += 1; ANS[p_].add(r[2])
+    L = {}
+    for w_, c_ in W.items():
+        p_, n_ = c_.most_common(1)[0]
+        if n_ >= km and n_ / sum(c_.values()) >= pu: L[w_] = p_
+    def tri(x): x = f" {x} "; return {x[i:i + 3] for i in range(len(x) - 2)}
+    LT = {w_: tri(w_) for w_ in L}; INV = collections.defaultdict(list)
+    for w_, ts_ in LT.items():
+        for g_ in ts_: INV[g_].append(w_)
+    def near(w_):
+        ts_ = tri(w_); cn_ = collections.Counter(x for g_ in ts_ for x in INV.get(g_, ()))
+        best_ = max(cn_, key=lambda x: len(ts_ & LT[x]) / max(1, len(ts_ | LT[x])), default=None) if cn_ else None
+        return best_ if best_ is not None and len(ts_ & LT[best_]) / max(1, len(ts_ | LT[best_])) >= tb else None
+    from platypus.inference.probes import _bench
+    ng = len({(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in _bench(cfg)['rel']})
+    ceil = {(min(r[11], r[12]), max(r[11], r[12])) for r in RB if r[9] and r[11] >= 0 and r[12] >= 0}
+    out = []
+    for mode in ('exact wording', 'merged by bytes'):
+        for chk in (False, True):
+            cand = {}
+            for r in RB:
+                if r[11] < 0 or r[12] < 0: continue
+                w_ = kf(r[3]); w_ = w_ if w_ in L else (near(w_) if mode != 'exact wording' else None)
+                if w_ is None: continue
+                p_ = L[w_]
+                if chk and r[2] not in ANS[p_]: continue
+                k_ = (r[11], p_, r[12]); cand[k_] = cand.get(k_, False) or (p_ in r[9])
+            ok_ = [v for v in cand.values()]; cov_ = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
+            out.append(f"{mode}{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(ok_) if ok_ else float('nan'):.2f}, gold relations covered {len(cov_)} of {ng} "
+                       f"({len(cov_) / max(1, ng):.3f}; {len(cov_) / max(1, len(ceil)):.2f} of the {len(ceil)} gold pairs named in one sentence)")
+    print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE | visit {vis + 1}] (kra184 readout; memory stand-in = the distant set's labelled facts read so far, {nk} records; wording key {'the whole span' if key == 0 else 'its last ' + str(key) + ' bytes'}) "
+          f"wordings learned {len(L)} (kmin {km}, purity {pu}) from {len(W)} labelled wordings || " + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
 def _fit(a, b, w, NN, NW, K, M, gn, gw, iters=15, al=0.1):
     """three-way block model by co-clustering (as tools/record_mdl.py), from the given classes"""
     one = np.ones(len(a)); r = np.random.RandomState(0)
@@ -467,6 +522,9 @@ def premises_readout(model, cfg, S_slot, vis):
             msg.append("INFERENCE A-C (distant labels; offline threshold: 0.13 at premises 0.38, 0.31 at 0.70): " + " | ".join(res))
         except Exception as e: _fail('inference.premises:infer'); msg.append(f"INFERENCE unavailable ({type(e).__name__}: {e})"[:160])
     print(f"  [PREMISES AT SCALE | visit {vis + 1}] " + " || ".join(msg) + f"  (trunk scoring {len(newd) + len(newb)} records {tsc:.0f} s; total {time.time() - t0:.0f} s)", flush=True)
+    if int(getattr(cfg, 'inf_kp_readout', 0)):
+        try: _kp_readout(cfg, RD, RB, vis)
+        except Exception as e: _fail('inference.premises:kp'); print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
         except Exception as e: _fail('inference.premises:typed'); print(f"  [TYPED INFERENCE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
