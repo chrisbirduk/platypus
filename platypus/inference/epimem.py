@@ -296,13 +296,21 @@ def _ptr_feats(model, items, cap):
             finally: _EPI['fzc'] = C9
         return [C9[(bytes(c), bytes(q))] for c, q in items]
     out = []
-    for j0 in range(0, len(items), 32):
-        it = items[j0:j0 + 32]; X, M = _ws_batch(model, [c + b' ' + q + b' ' for c, q in it])
+    for j0 in range(0, len(items), _ebs(model)):
+        it = items[j0:j0 + _ebs(model)]; X, M = _ws_batch(model, [c + b' ' + q + b' ' for c, q in it])
         with torch.no_grad(): _ws_run(model, X, 0)
         H = cap['h'].float()
         for i, (c, q) in enumerate(it):
             lq = min(len(c) + len(q), H.shape[1] - 1); out.append((H[i, lq].detach(), H[i, :min(len(c), H.shape[1])].detach()))
     return out
+
+
+def _ebs(model):
+    """kra179 (inf_epi_bs, default 32 = as before): rows per trunk pass in the episodic readers (greedy answers, pointer features, trunk end
+    pick, answer-bit scores, taught-row bits). Larger = fewer passes; each row's bytes and positions unchanged (right padding, causal trunk),
+    so outputs match up to the GPU's shape-dependent rounding"""
+    try: return max(1, int(getattr(model.cfg, 'inf_epi_bs', 32) or 32))
+    except Exception: return 32
 
 
 def _lex_index(txts, Si):
@@ -935,8 +943,8 @@ def _trunk_ends_ro(model, P, ti, Fz, gold, typ, win):
             a = c[s0:E[i]].strip()
             if a: pre = c + b' ' + q; rows.append((k, a, pre + a + b'.', len(pre)))
     full = {}; endm = {}
-    for j in range(0, len(rows), 32):
-        bt = rows[j:j + 32]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
+    for j in range(0, len(rows), _ebs(model)):
+        bt = rows[j:j + _ebs(model)]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
         with torch.no_grad(): lp = torch.log_softmax(_ws_run(model, X, 0).float(), -1)
         for r9, (k, a, t, p0) in enumerate(bt):
             n = len(a)
@@ -967,8 +975,8 @@ def _tend_pick(model, picks, win):
             a = c[s0:E[j]].strip()
             if a: pre = c + b' ' + q; rows.append((i, a, pre + a + b'.', len(pre)))
     best = {}
-    for j in range(0, len(rows), 32):
-        bt = rows[j:j + 32]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
+    for j in range(0, len(rows), _ebs(model)):
+        bt = rows[j:j + _ebs(model)]; X, _ = _ws_batch(model, [t for _, _, t, _ in bt])
         with torch.no_grad(): lp = torch.log_softmax(_ws_run(model, X, 0).float(), -1)
         from platypus.inference.closed_form import _vec_on as _vo9, _vals as _vl9
         okr9 = lambda p0, n: not (p0 < 1 or p0 + n >= X.shape[1] or p0 + n - 1 >= lp.shape[1])
@@ -1854,8 +1862,8 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
     for (row, h9, c, qa), o in zip(rh, dec_r): (hold if h9 else nohold).append(o)
     def feats(items):                                                          # trunk states of context + ' ' + question (no answer), frozen
         out = []
-        for j0 in range(0, len(items), 32):
-            it = items[j0:j0 + 32]; X, M = _ws_batch(model, [c + b' ' + q + b' ' for c, q in it])
+        for j0 in range(0, len(items), _ebs(model)):
+            it = items[j0:j0 + _ebs(model)]; X, M = _ws_batch(model, [c + b' ' + q + b' ' for c, q in it])
             with torch.no_grad(): _ws_run(model, X, 0)
             H = cap['h'].float()
             for i, (c, q) in enumerate(it):
@@ -2502,8 +2510,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         def greedy(rows, R, on, ret=False):
             """open recall: greedy bytes after the question; right if they START with the answer name, then a non-letter (no name list)"""
             ok = []
-            for j0 in range(0, len(rows), 32):
-                rr = rows[j0:j0 + 32]; RR = R[j0:j0 + 32]; cur = [q for q, a in rr]; done = [False] * len(rr)
+            for j0 in range(0, len(rows), _ebs(model)):
+                rr = rows[j0:j0 + _ebs(model)]; RR = R[j0:j0 + _ebs(model)]; cur = [q for q, a in rr]; done = [False] * len(rr)
                 for k in range(max(len(a) for q, a in rr) + 2):
                     X, M = _ws_batch(model, [c + b' ' for c in cur])
                     with torch.no_grad():
@@ -2641,11 +2649,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         mk9('reading from context')
         trs = list(range(min(200, len(tr)))); tr_off = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], False); tr_on = greedy([tr[i] for i in trs], [Rtr[i] for i in trs], True)
         ms = {0: [0.0, 0.0], 1: [0.0, 0.0]}                                    # MISFIRES: stored sentences with the memory read at their rarest window
-        for j0 in range(0, len(smp), 32):
-            ss = smp[j0:j0 + 32]; X, M = _ws_batch(model, ss); tg = X[:, 1:]; mk = (M[:, 1:] > 0).float()
+        for j0 in range(0, len(smp), _ebs(model)):
+            ss = smp[j0:j0 + _ebs(model)]; X, M = _ws_batch(model, ss); tg = X[:, 1:]; mk = (M[:, 1:] > 0).float()
             for on in (0, 1):
                 with torch.no_grad():
-                    _EPI['delta'] = delta(Rs[j0:j0 + 32], X.shape[1] - 1) if on else None; l9 = _ws_run(model, X, 0).float()
+                    _EPI['delta'] = delta(Rs[j0:j0 + _ebs(model)], X.shape[1] - 1) if on else None; l9 = _ws_run(model, X, 0).float()
                 ce = F.cross_entropy(l9.reshape(-1, l9.shape[-1]), tg[:, :l9.shape[1]].reshape(-1), reduction='none').reshape(tg[:, :l9.shape[1]].shape)
                 ms[on][0] += float((ce * mk[:, :l9.shape[1]]).sum()); ms[on][1] += float(mk[:, :l9.shape[1]].sum())
         _EPI['delta'] = None

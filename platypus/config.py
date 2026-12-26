@@ -728,6 +728,7 @@ class Config:
     inf_epi_fast=0                 # kra177: faster episodic memory build - batched span keys, length-sorted passes, no discarded segmentation (same results)
     inf_epi_timing=0               # kra177: stage timings of the episodic memory build (readout)
     inf_vec_reads=0                # kra178: per-row reads of a batch's logits copied to the CPU once per batch (same tensor ops, bit-identical values)
+    inf_epi_bs=32                  # kra179: rows per trunk pass in the episodic readers (greedy answers, pointer features, end pick, answer bits); right padding on a causal trunk, so a row's logits do not depend on it (local check: identical); fewer passes when larger
     inf_kmc_rulej_beam=0           # kra171 BRIDGE BEAM readout: route J's composite summed over the first hop's top-k bridges (vs one bridge / the latent guess)
     inf_kmc_rulej_beam_t=0.05       # kra171: the beam's softmax temperature over cosines
     inf_kmc_rulej_excite=0         # kra169 WORLD-MODEL READOUT: consequence model W(A, B, rule) -> C trained on chains as read vs with counterfactual edits (excitation), on held-out edits
