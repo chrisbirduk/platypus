@@ -816,7 +816,7 @@ class DeltaBlock(nn.Module):
                     A_o[0]=A_o[0]+torch.einsum('bthi,bthj->hij',kn_o*be_o,kn_o); A_o[1]=A_o[1]+torch.einsum('bthi,bthj->hij',vv_o*be_o,kn_o)
             if _CHN['on'] and q is None: _CHN['k'][id(s)]=k
             cr_={'S':_CARRY['st'].get(id(s)),'P':_CARRY['st'].get((id(s),'P')),'nr':_CARRY['nr'],'rows':_CARRY.get('rows'),'grad':bool(_CARRY.get('grad')) and _RC_GRAD['on'],'fac':bool(_CARRY.get('fac'))} if (_CARRY['on'] and q is None and s0_ is None) else None
-            if q is not None and cr_ is None and s0_ is None and int(_QCHUNK['mb'])>0 and B>1 and B*mh*T*T*4>int(_QCHUNK['mb'])*2**20 and not _QBLK['by'].get(k.shape[-1]//mh):   # kra179b: the blocked query path needs no row groups
+            if q is not None and cr_ is None and s0_ is None and int(_QCHUNK['mb'])>0 and B>1 and B*mh*T*T*4>int(_QCHUNK['mb'])*2**20 and not (torch.is_grad_enabled() and _QBLK['by'].get(k.shape[-1]//mh) and B*k.shape[-1]*T*4<=int(_QBLK.get('gmax',1536))*2**20):   # kra180: row groups kept for no-grad passes (kra179b GPU: 128-row passes ungrouped peaked 81 GB vs 48) and for large training batches; small training batches (48 rows) skip them (no recompute)
                 out=_delta_core_q_chunked(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q)   # 14 Dec: the query path has no
             else:                                                                                                       #   chunked solve - bound its T x T memory
                 out=_delta_core(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q, s0_, carry=cr_)   # CONTINUOUS CONTEXT
