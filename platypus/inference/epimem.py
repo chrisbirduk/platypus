@@ -1670,7 +1670,14 @@ def _ctx_states(model, txts, eps, cap):
     def fn(i, b, h, sp):
         for k, x, t in by.get(i, []):
             t2 = min(t, h.shape[0] - 1); out[k] = h[x:t2 + 1].mean(0).cpu() if t2 >= x else h[min(x, h.shape[0] - 1)].cpu()
-    _passes(model, txts, cap, fn)
+    if _EPI.get('fast2'):                                                       # kra179 (inf_epi_query_fast2): the same means, fast passes, one copy per batch
+        def fnb(ix, bb, H, SP, LE):
+            jobs = [(k, kk, x, min(t, LE[r] - 1)) for r, i in enumerate(ix) for kk, x, t in by.get(i, []) for k in (r,)]
+            if not jobs: return
+            M9 = torch.stack([H[r, x:t2 + 1].mean(0) if t2 >= x else H[r, min(x, LE[r] - 1)] for r, kk, x, t2 in jobs]).cpu()
+            for q9, (r, kk, x, t2) in enumerate(jobs): out[kk] = M9[q9]
+        _passes_fast(model, txts, cap, fnb)
+    else: _passes(model, txts, cap, fn)
     d = next(v for v in out if v is not None).shape[0]
     return torch.stack([v if v is not None else torch.zeros(d) for v in out]).float()
 
@@ -2090,7 +2097,7 @@ def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis, S_=None):
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
-    _EPI['fast'] = bool(int(getattr(cfg, 'inf_epi_fast', 0))); TM9 = [('start', time.time())] if int(getattr(cfg, 'inf_epi_timing', 0)) else None   # kra177
+    _EPI['fast'] = bool(int(getattr(cfg, 'inf_epi_fast', 0))); _EPI['fast2'] = bool(int(getattr(cfg, 'inf_epi_query_fast2', 0))); TM9 = [('start', time.time())] if int(getattr(cfg, 'inf_epi_timing', 0)) else None   # kra177
     def mk9(k):
         if TM9 is not None:
             if torch.cuda.is_available(): torch.cuda.synchronize()            # kra179: timing only - charge queued GPU work to the stage that queued it
@@ -2278,6 +2285,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if RK9 is not None: RA['rk'] = RK9; RA['MK'] = None  #   a cut recalibrated on look-alikes: familiar 0.00 -> 0.87, false as before)
             except Exception as e9: print(f"  [RE-ALIGNMENT | visit {vis + 1}] setup failed: {type(e9).__name__}: {e9}"[:300], flush=True); RA = None
         fastq9 = bool(int(getattr(cfg, 'inf_epi_query_fast', 0)))
+        fastq2 = bool(int(getattr(cfg, 'inf_epi_query_fast2', 0)))          # kra179
         def query(qs, calib=False):
             """per text: (read value or None, query position, surprise, span bytes). kra159b: candidates = the text's word / unit spans; FAMILIAR =
             its re-read matches a stored second key (support 1..inf_epi_cmax_q); the familiar span the trunk found MOST SURPRISING (mean bits of
@@ -2304,7 +2312,26 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     a9 = max(1, x); su = float(sp[a9 - 1:t].mean()) if t >= a9 else 0.0
                     po9 = ((cs[Le] - cs[t + 1]) / (Le - t - 1)).cpu() if Le > t + 1 else None   # kra165g: the question after the span (its relation)
                     cand.append((i, t, ((cs[t + 1] - cs[x]) / (t + 1 - x)).cpu(), bytes(b[x:t + 1]), su, po9))
-            _passes(model, qs, cap, fn)
+            if fastq2:                                                         # kra179 FAST QUERY (inf_epi_query_fast2): the same per-span values, batches by
+                cq9 = {}                                                       #   length (fast passes), ONE copy to the CPU per batch (was one per question:
+                def fnb(ix, bb, H, SP, LE):                                    #   ~33,000 a precompute), then filed back in question order
+                    rows9 = []; V9 = []
+                    for k, (i, b) in enumerate(zip(ix, bb)):
+                        Le = LE[k]
+                        if Le < 3: continue
+                        h = H[k, :Le]; sp = SP[k, :Le]; sx9 = list(_wspans(b + b'.', Le, mode, win))
+                        if not sx9: continue
+                        cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)]); z9 = torch.zeros((), device=h.device); zd9 = torch.zeros(h.shape[1], device=h.device)
+                        for x, t in sx9:
+                            a9 = max(1, x); rows9.append((i, x, t, bytes(b[x:t + 1]), t >= a9, Le > t + 1))
+                            V9.append(((cs[t + 1] - cs[x]) / (t + 1 - x), (cs[Le] - cs[t + 1]) / (Le - t - 1) if Le > t + 1 else zd9, sp[a9 - 1:t].mean() if t >= a9 else z9))
+                    if not rows9: return
+                    KP9 = torch.stack([v[0] for v in V9] + [v[1] for v in V9]).cpu(); U9 = torch.stack([v[2] for v in V9]).float().cpu().tolist(); n9 = len(V9)
+                    for k9, (i, x, t, wb, hu, hp) in enumerate(rows9):
+                        cq9.setdefault(i, []).append((i, t, KP9[k9], wb, U9[k9] if hu else 0.0, KP9[n9 + k9] if hp else None))
+                _passes_fast(model, qs, cap, fnb)
+                for i in range(len(qs)): cand.extend(cq9.get(i, ()))
+            else: _passes(model, qs, cap, fn)
             _qtick('1 question pass + spans')
             out = [(None, -1, float('nan'), b'', -1, -1, -1)] * len(qs)
             if not cand: return out
@@ -2334,7 +2361,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 tx9 = [bytes(qs[qi][cand[j][1] + 1 - len(cand[j][3]):]) for qi, j in sel9]   #   trunk is causal: a frame before the name - "according
                 ln9 = [len(cand[j][3]) for qi, j in sel9]; st9 = [None] * len(sel9)   #   to the notes, X ..." - changes the name's state; rd2: retrieval 0.37-0.40
                 def fn9(i, b, h, sp): L9 = min(ln9[i], h.shape[0]); st9[i] = h[:L9].mean(0).cpu() if L9 > 0 else None   #   vs 0.80 name first)
-                if tx9: _passes(model, tx9, cap, fn9)
+                def fnb9(ix, bb, H, SP, LE):                                   # kra179 (inf_epi_query_fast2): the same means, one copy per batch
+                    kk9 = [(k, i, min(ln9[i], LE[k])) for k, i in enumerate(ix)]; kk9 = [z for z in kk9 if z[2] > 0]
+                    if not kk9: return
+                    M9 = torch.stack([H[k, :min(L9, H.shape[1])].mean(0) for k, i, L9 in kk9]).cpu()
+                    for r9, (k, i, L9) in enumerate(kk9): st9[i] = M9[r9]
+                if tx9: (_passes_fast(model, tx9, cap, fnb9) if fastq2 else _passes(model, tx9, cap, fn9))
                 with torch.no_grad():
                     for (qi, j), v9 in zip(sel9, st9):
                         if v9 is not None: Kq[j] = F.normalize(Wk(fK(kmap(v9[None].float()))), dim=-1)[0]
@@ -2375,14 +2407,24 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                             if LX9 is not None:                                # kra165m HYBRID RECALL: + the episodes of the question's best stored
                                 mx9 = int(getattr(cfg, 'inf_epi_recall_lex_m', 8)); qx9 = [sel[c0 + k][0] for k in hv9]   #   sentences by BM25 over byte-reader
                                 tl9 = [_lex_top(LX9, qs[qi], mx9) for qi in qx9]   #   tokens; score + w x BM25 (scaled to the question's best = 1)
-                                ex9 = torch.tensor([[LX9['fe'].get(si, int(tn9[k, 0])) for si, _ in t9] + [int(tn9[k, 0])] * (mx9 - len(t9)) for k, t9 in enumerate(tl9)], dtype=torch.long, device=tn9.device)
-                                tn9 = torch.cat([tn9, ex9], 1)
-                                bm9 = torch.zeros(tn9.shape, device=tn9.device)
-                                for k, t9 in enumerate(tl9):
-                                    if not t9: continue
-                                    mxs = max(v for _, v in t9); d9 = {si: v / mxs for si, v in t9}
-                                    bm9[k] = torch.tensor([d9.get(Si[int(e)], 0.0) for e in tn9[k].tolist()], device=tn9.device)
-                                lx9 = bm9
+                                if fastq2:                                     # kra179 (inf_epi_query_fast2): the same tensors, built from ONE copy of the
+                                    t09 = tn9[:, 0].cpu().tolist()             #   candidate indices (was two device reads and one write per question)
+                                    ex9 = torch.tensor([[LX9['fe'].get(si, t09[k]) for si, _ in t9] + [t09[k]] * (mx9 - len(t9)) for k, t9 in enumerate(tl9)], dtype=torch.long, device=tn9.device)
+                                    tn9 = torch.cat([tn9, ex9], 1); tl9c = tn9.cpu().tolist(); bl9 = []
+                                    for k, t9 in enumerate(tl9):
+                                        if not t9: bl9.append([0.0] * tn9.shape[1]); continue
+                                        mxs = max(v for _, v in t9); d9 = {si: v / mxs for si, v in t9}
+                                        bl9.append([d9.get(Si[int(e)], 0.0) for e in tl9c[k]])
+                                    lx9 = torch.tensor(bl9, device=tn9.device, dtype=torch.get_default_dtype())
+                                else:
+                                    ex9 = torch.tensor([[LX9['fe'].get(si, int(tn9[k, 0])) for si, _ in t9] + [int(tn9[k, 0])] * (mx9 - len(t9)) for k, t9 in enumerate(tl9)], dtype=torch.long, device=tn9.device)
+                                    tn9 = torch.cat([tn9, ex9], 1)
+                                    bm9 = torch.zeros(tn9.shape, device=tn9.device)
+                                    for k, t9 in enumerate(tl9):
+                                        if not t9: continue
+                                        mxs = max(v for _, v in t9); d9 = {si: v / mxs for si, v in t9}
+                                        bm9[k] = torch.tensor([d9.get(Si[int(e)], 0.0) for e in tn9[k].tolist()], device=tn9.device)
+                                    lx9 = bm9
                             Pq9 = F.normalize(fV(kmap(torch.stack([P9[k] for k in hv9]).float())).to(qd9), dim=-1)
                             Vn9 = F.normalize(Vzq[tn9].float(), dim=-1); rel9 = (Vn9 * Pq9[:, None, :]).sum(-1)
                             kl9 = (KKq[tn9] * Kq[[js9[k] for k in hv9]].to(qd9)[:, None, :]).sum(-1) / tau
