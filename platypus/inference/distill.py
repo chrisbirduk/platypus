@@ -3278,7 +3278,7 @@ def _dw_rule_chain(model, cfg, S_slot, vis):
                         rj = RJ9.get((x[3], rw[x[2]])); ca = CA9.get((x[3], rw[x[2]]))
                         if rj and rj[1]: o_.append(('J', rj[0] == x[4]))
                         elif b is not None and gt((x, b, c_, conf, Bt)): o_.append(('S', c_ == x[4]))
-                        elif ca and ca[1] and ca[2] == vis: o_.append(('C', ca[0] == x[4]))
+                        elif ca and ca[1] and ca[2] >= vis - 1: o_.append(('C', ca[0] == x[4]))   # kra178 FIX: this or the LAST sleep's (kmem's chaining readout runs after this one; kra177 visit 3 used none)
                         else: o_.append(('-', None))
                     if not o_: return "0"
                     an = [v for k, v in o_ if k != '-']; jn = [v for k, v in o_ if k == 'J']; sn = [v for k, v in o_ if k == 'S']; cn = [v for k, v in o_ if k == 'C']

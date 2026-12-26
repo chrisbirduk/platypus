@@ -787,5 +787,7 @@
  "inf_gist_sleepfit": 2000,
  "inf_chain_answer_live_m": 0.1,
  "_kra178": "kra178 (in progress) = kra177 + SPEED, bit-identical: per-row reads of a batch's logits (greedy generation in realchain / epimem / distill, candidate log-prob scores, the trunk end pick) copied to the CPU once per batch instead of once per row (inf_vec_reads 1; local check: identical bytes, confidences and scores with the option off and on).",
- "inf_vec_reads": 1
+ "inf_vec_reads": 1,
+ "_inf_gist_chain": "kra177 GPU visit 3 (sleep fit on): 'is a grandchild of' direct predictor top-10 0.15, median rank 222 vs CHAINED single-hop predictors top-10 0.34, median rank 53; 'is overseen by' direct 0.44 / 21 vs chained 0.45 / 27; offline with GPU-like similar codes chained 0.83 top-10 vs direct 0.63",
+ "inf_gist_chain": 1
 }
