@@ -136,10 +136,15 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
     CHECK keeps a proposal only if B is already a known answer of p. Scored against the benchmark's gold relations; MERGED: an unlearned benchmark wording
     takes the nearest learned wording by byte trigrams (Jaccard >= inf_kp_tb). Nothing is written."""
     if key is None:                                                            # the wording key: the whole span between the names, or only its LAST n BYTES (shorter keys
-        for kb_ in [int(x) for x in str(getattr(cfg, 'inf_kp_keys', '0,12')).split(',') if x.strip()]:   #   recur more often in prose; 0 = the whole span)
-            _kp_readout(cfg, RD, RB, vis, key=kb_)
-        return
-    kf = (lambda w_: w_) if key == 0 else (lambda w_: w_[-key:])
+        for kb_ in [x.strip() for x in str(getattr(cfg, 'inf_kp_keys', '0,12')).split(',') if x.strip()]:   #   recur more often in prose; 0 = the whole span; 'tw' = the NAME
+            _kp_readout(cfg, RD, RB, vis, key=kb_ if kb_ == 'tw' else int(kb_))   #   TYPES of both names + the last word (26 Dec diagnosis: on prose the relation is carried
+        return                                                                 #   by the types and the word next to the name - ',' between two places, '(' person-date)
+    TYd = _PM.get('TY') or {}
+    if key == 'tw':                                                            # types: the distant set's automatic types for memory records, the benchmark's for new text
+        kd = lambda r: (TYd.get(r[1], 'X'), r[4], TYd.get(r[2], 'X')); kb = lambda r: (r[10][0], r[4], r[10][1])
+    else:
+        kd = kb = (lambda r: r[3]) if key == 0 else (lambda r: r[3][-key:])
+    kf = None
     t0 = time.time(); PRD = _PM.get('PRD') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8)); tb = float(getattr(cfg, 'inf_kp_tb', 0.5))
     def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
     W = collections.defaultdict(collections.Counter); ANS = collections.defaultdict(set); nk = 0
@@ -148,12 +153,12 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
         ls = lab(r[1], r[2])
         if not ls: continue
         nk += 1
-        for p_ in ls: W[kf(r[3])][p_] += 1; ANS[p_].add(r[2])
+        for p_ in ls: W[kd(r)][p_] += 1; ANS[p_].add(r[2])
     L = {}
     for w_, c_ in W.items():
         p_, n_ = c_.most_common(1)[0]
         if n_ >= km and n_ / sum(c_.values()) >= pu: L[w_] = p_
-    def tri(x): x = f" {x} "; return {x[i:i + 3] for i in range(len(x) - 2)}
+    def tri(x): x = f" {x} " if isinstance(x, str) else ' ' + ' '.join(x) + ' '; return {x[i:i + 3] for i in range(len(x) - 2)}
     LT = {w_: tri(w_) for w_ in L}; INV = collections.defaultdict(list)
     for w_, ts_ in LT.items():
         for g_ in ts_: INV[g_].append(w_)
@@ -170,7 +175,7 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
             cand = {}
             for r in RB:
                 if r[11] < 0 or r[12] < 0: continue
-                w_ = kf(r[3]); w_ = w_ if w_ in L else (near(w_) if mode != 'exact wording' else None)
+                w_ = kb(r); w_ = w_ if w_ in L else (near(w_) if (mode != 'exact wording' and key != 'tw') else None)
                 if w_ is None: continue
                 p_ = L[w_]
                 if chk and r[2] not in ANS[p_]: continue
@@ -178,7 +183,7 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
             ok_ = [v for v in cand.values()]; cov_ = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
             out.append(f"{mode}{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(ok_) if ok_ else float('nan'):.2f}, gold relations covered {len(cov_)} of {ng} "
                        f"({len(cov_) / max(1, ng):.3f}; {len(cov_) / max(1, len(ceil)):.2f} of the {len(ceil)} gold pairs named in one sentence)")
-    print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE | visit {vis + 1}] (kra184 readout; memory stand-in = the distant set's labelled facts read so far, {nk} records; wording key {'the whole span' if key == 0 else 'its last ' + str(key) + ' bytes'}) "
+    print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE | visit {vis + 1}] (kra184 readout; memory stand-in = the distant set's labelled facts read so far, {nk} records; wording key {'NAME TYPES + the last word' if key == 'tw' else ('the whole span' if key == 0 else 'its last ' + str(key) + ' bytes')}) "
           f"wordings learned {len(L)} (kmin {km}, purity {pu}) from {len(W)} labelled wordings || " + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 

@@ -704,7 +704,7 @@ class Config:
     inf_kp_kmin=5                  # kra184: known pairs a wording needs under one relation
     inf_kp_pur=0.8                 # kra184: share of the wording's known pairs that must be that relation's
     inf_kp_tb=0.5                  # kra184: byte-trigram Jaccard for merging an unlearned wording into a learned one
-    inf_kp_keys='0,12,6'           # kra184: wording keys tried - 0 = the whole span between the names, n = its last n bytes
+    inf_kp_keys='0,6,tw'           # kra184: wording keys tried - 0 = the whole span between the names, n = its last n bytes, tw = both name types + the last word
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step
