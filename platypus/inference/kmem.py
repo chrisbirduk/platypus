@@ -1888,7 +1888,8 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         if int(getattr(cfg, 'inf_belief_rec_read', 0)):     # 8 Dec kra89b: provenance = the text READ (the reader records no composites locally)
                             for (d_, s_, k_, a_, c_) in W['planted']:
                                 if k_ in ('grand', 'skip') and int(d_) in seen and (a_, ph[k_]) not in REC8: REC8[(a_, ph[k_])] = c_; nr8 += 1
-                        _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC8, nr8, S_slot=S_slot)
+                        FAM8 = ({e['A'] for e in fsJ} | {a_ for (a_, r_) in REC8}) if int(getattr(cfg, 'inf_belief_familiar', 0)) else None   # kra188: subjects with a record
+                        _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC8, nr8, S_slot=S_slot, FAM=FAM8)
                     except Exception as e8: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}] unavailable ({type(e8).__name__}: {str(e8)[:120]})", flush=True)
                 if HJ and int(getattr(cfg, 'inf_kmc_rulej_cmpobj', 0)):       # 23 Nov kra44 READOUT: the OTHER objective's route J on the same targets (InfoNCE vs
                     try:                                                       #   NON-CONTRASTIVE cosine; local lecun_steps A: non-contrastive objectives as good as InfoNCE)
@@ -2630,7 +2631,7 @@ def _belief_readout(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN,
               + (f" | FALSE MEMORY (its wrong answer on record) {np.mean(fm):.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
 
 
-def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC, nread=0, S_slot=None):
+def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, DP, tg, tuJ, REC, nread=0, S_slot=None, FAM=None):
     """8 Dec kra89 READOUT, THE SYSTEM ANSWER PATH (no wording carries belief; the status is where the answer came from and its latent energy):
     ON RECORD  only when the store's PROVENANCE INDEX has the key (A, r3) - the composite was READ; the answer is the recorded one;
     PROBABLY   else, when the lowest-energy answer lies in a BELIEF band of the latent operators: STORED (the composite relation's own operator,
@@ -2713,10 +2714,12 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
     GS = {}
     for g, rows in R.items():
         if not rows: print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g}: none", flush=True); continue
-        st = []
-        for x in rows:
+        st = []; st0 = []
+        for x in rows:                                                         # (st0: without the kra188 familiarity gate, for the comparison)
+            st0.append('R' if x['rec'] is not None else ('S' if th_b is not None and x['ed'] <= th_b else ('F' if th_f is not None and x['eb'] <= th_f else 'N')))
             if x['rec'] is not None: st.append(('R', x['rec']))
-            elif th_b is not None and x['ed'] <= th_b: st.append(('S', x['pick']))
+            elif FAM is not None and x['A'] not in FAM: st.append(('N', None))   # 27 Dec kra188 FAMILIARITY GATE: PROBABLY only about a subject the reader has recorded
+            elif th_b is not None and x['ed'] <= th_b: st.append(('S', x['pick']))   #   facts for (GPU kra186 visit 3: the belief operators answered every never-read family)
             elif th_f is not None and x['eb'] <= th_f: st.append(('F', x['pick']))
             else: st.append(('N', None))
         ok = [a is not None and (a == x['C'] if g in ('READ (planted composites)', 'HELD BACK, never written') else bool(tru(x['A'], x['r3'], a))) for (k, a), x in zip(st, rows)]
@@ -2728,7 +2731,8 @@ def _belief_answer(model, cfg, vis, W, ph, seen, rules, OP, app, Z, NI, DI, DN, 
         GS[g] = (rows, st, ok)
         print(f"  [SYSTEM ANSWER PATH | visit {vis + 1}]   {g} n {len(rows)}: ON RECORD {fr('R')} | PROBABLY {fr('SF')} [stored {fr('S')}, on the fly {fr('F')}] | "
               f"NO ANSWER {fr('N')}" + (f" | PROVENANCE ERROR (unread key on record) {pe:.2f}" if pe is not None else '')
-              + (f" | FALSE MEMORY {fm:.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else ''), flush=True)
+              + (f" | FALSE MEMORY {fm:.2f}" if g in ('WRITTEN, WRONG', 'RETRACTED') else '')
+              + (f" || without the familiarity gate (kra188): PROBABLY {np.mean([k in 'SF' for k in st0]):.2f}" if FAM is not None else ''), flush=True)
     if int(getattr(cfg, 'inf_belief_gate', 0)):
         try:
             NR = []                                                            # kra113: NULL chains - subjects the system holds nothing about (no record,
