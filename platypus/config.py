@@ -710,6 +710,9 @@ class Config:
     inf_st_tau=0.95                # kra185: classifier write threshold
     inf_st_rounds=3                # kra185: benchmark documents arrive in this many chunks (sleeps)
     inf_st_cap=200000              # kra185: at most this many labelled memory records
+    inf_tv_readout=0               # kra185 READOUT (with inf_premises): two-view relation encoder - label-free InfoNCE on name pairs met in 2+ wordings, kNN vote against raw byte trigrams at matched coverage
+    inf_tv_dim=32768               # kra185: hashed byte-trigram features
+    inf_tv_steps=400               # kra185: InfoNCE steps (batch 256, CPU)
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

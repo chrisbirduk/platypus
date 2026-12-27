@@ -279,6 +279,92 @@ def _st_readout(cfg, RD, RB, vis, TYL=None):
           f"tau {tau}, {NR} rounds; SPOT CHECK on {len(HELD)} held-out labelled records {np.mean(hc) if hc else float('nan'):.2f}) || " + " || ".join(res) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 
+def _tv_readout(cfg, RD, RB, vis):
+    """27 Dec kra185 READOUT - TWO-VIEW RELATION ENCODER ON REAL PROSE (offline, structured worlds: two views alone 0.92-1.00 against 0.58-0.67 without; robust
+    to 30% wrong pairs; at 30-60% 'same pair, other relation' noise 0.75-1.00 against 0.67-0.75 for shared pairs given the same restated facts). Label-free
+    training: the distant set's name pairs met in two or more different wordings (sentence-close records) give two views of one relation; a byte-trigram bag
+    encoder (hashed, inf_tv_dim) is trained with symmetric InfoNCE to pull the two views together. Then every benchmark record takes the k nearest MEMORY
+    wordings (distant records: labelled pairs carry their labels, unlabelled pairs vote NONE) in the learned space, against the same vote in raw trigram
+    space. Matched coverage: precision of the N most confident proposals of each, with and without the answer check. Nothing is written."""
+    import torch, torch.nn.functional as F, zlib
+    from scipy.sparse import csr_matrix
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; D = int(getattr(cfg, 'inf_tv_dim', 1 << 15)); st = int(getattr(cfg, 'inf_tv_steps', 400)); kn = 5
+    rs = np.random.RandomState(int(getattr(cfg, 'seed', 0)) + 57 + vis); g = torch.Generator().manual_seed(int(getattr(cfg, 'seed', 0)) + 57 + vis)
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    def hf(mid, lw):
+        x = f" {mid} "; return sorted({zlib.crc32(x[i:i + 3].encode()) % D for i in range(len(x) - 2)} | {zlib.crc32(('\x01' + lw).encode()) % D})
+    R0 = [r for r in RD if r[5] <= 8]
+    byp = collections.defaultdict(set)
+    for r in R0: byp[(r[1], r[2])].add((r[3], r[4]))
+    V = [sorted(ws) for ws in byp.values() if len(ws) >= 2]                    # repeated pairs: two or more different wordings
+    VP = []
+    for ws in V:
+        i, j = rs.choice(len(ws), 2, replace=False); VP.append((ws[i], ws[j]))
+        if len(VP) >= 100000: break
+    if len(VP) < 64:
+        print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE | visit {vis + 1}] too few repeated pairs ({len(VP)})", flush=True); return
+    emb = torch.nn.EmbeddingBag(D, 64, mode='mean'); torch.nn.init.normal_(emb.weight, std=0.1); opt = torch.optim.Adam(emb.parameters(), 3e-3)
+    def enc(items):
+        fs = [hf(m, l) for m, l in items]; off = torch.tensor([0] + [len(f) for f in fs[:-1]]).cumsum(0); ix = torch.tensor([x for f in fs for x in f])
+        return F.normalize(emb(ix, off), dim=-1)
+    ls_ = []
+    for s in range(st):
+        bi = torch.randint(len(VP), (256,), generator=g).tolist(); z1 = enc([VP[i][0] for i in bi]); z2 = enc([VP[i][1] for i in bi])
+        lg = z1 @ z2.t() / 0.1; ar = torch.arange(len(bi)); loss = 0.5 * (F.cross_entropy(lg, ar) + F.cross_entropy(lg.t(), ar))
+        opt.zero_grad(); loss.backward(); opt.step(); ls_.append(float(loss.detach()))
+    MEM = []
+    for r in R0:
+        y = lab(r[1], r[2]) if r[6] else set()
+        if y or not r[6]: MEM.append((r[3], r[4], frozenset(y), r[2]))
+    MEM = sorted(set(MEM), key=lambda m: (m[0], m[1], sorted(m[2]), m[3]))
+    if len(MEM) > 100000: MEM = [MEM[i] for i in sorted(rs.choice(len(MEM), 100000, replace=False))]
+    ANS = collections.defaultdict(set)
+    for m in MEM:
+        for p_ in m[2]: ANS[p_].add(m[3])
+    RBk = [r for r in RB if r[11] >= 0 and r[12] >= 0]
+    from platypus.inference.probes import _bench
+    ng = len({(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in _bench(cfg)['rel']})
+    def raw(items):
+        rows, cols = [], []
+        for i, (m, l) in enumerate(items):
+            f = hf(m, l); rows += [i] * len(f); cols += f
+        X = csr_matrix((np.ones(len(rows), np.float32), (rows, cols)), shape=(len(items), D)); n = np.sqrt(np.asarray(X.multiply(X).sum(1)).ravel()) + 1e-6
+        return csr_matrix(X.multiply(1 / n[:, None]))
+    with torch.no_grad():
+        EM = torch.cat([enc([(m[0], m[1]) for m in MEM[i:i + 4096]]) for i in range(0, len(MEM), 4096)]); EB = enc([(r[3], r[4]) for r in RBk])
+    XM = raw([(m[0], m[1]) for m in MEM]); XB = raw([(r[3], r[4]) for r in RBk])
+    def vote(space):
+        props = []                                                             # (confidence, record, relation)
+        for i0 in range(0, len(RBk), 256):
+            if space == 'learned': S_ = (EB[i0:i0 + 256] @ EM.t()).numpy()
+            else: S_ = (XB[i0:i0 + 256] @ XM.T).toarray()
+            nn_ = np.argpartition(-S_, kn, axis=1)[:, :kn]
+            for a_, row in enumerate(nn_):
+                c_ = collections.Counter()
+                for j in row:
+                    for p_ in (MEM[j][2] or ('\x00none',)): c_[p_] += float(S_[a_, j])
+                p_, v_ = c_.most_common(1)[0]
+                if p_ != '\x00none': props.append((v_ / max(1e-6, sum(c_.values())) * float(S_[a_, row].mean()), i0 + a_, p_))
+        return sorted(props, reverse=True)
+    out = []; PV = {sp: vote(sp) for sp in ('raw trigrams', 'learned')}
+    for chk in (False, True):
+        for N_ in (50, 200, 1000):
+            seg = []
+            for sp, pr in PV.items():
+                cand = {}
+                for cf, i, p_ in pr:
+                    r = RBk[i]
+                    if chk and r[2] not in ANS[p_]: continue
+                    k_ = (r[11], p_, r[12]); cand[k_] = cand.get(k_, False) or (p_ in r[9])
+                    if len(cand) >= N_: break
+                cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
+                seg.append(f"{sp} {np.mean(list(cand.values())) if cand else float('nan'):.2f} ({len(cov)} gold)")
+            out.append(f"top {N_}{' ANSWER CHECK' if chk else ''}: " + ' vs '.join(seg))
+    print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE | visit {vis + 1}] (kra185 readout; label-free views = {len(V)} name pairs in 2+ wordings, {len(VP)} view pairs; InfoNCE {st} steps "
+          f"loss {np.mean(ls_[:20]):.2f} -> {np.mean(ls_[-20:]):.2f}; memory {len(MEM)} wordings (labelled + NONE), k {kn}; {len(RBk)} benchmark records, {ng} gold relations) || precision of the N most confident: "
+          + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
 _XS_PRON = ('he', 'she', 'it', 'they', 'his', 'her', 'its', 'their')
 
 
@@ -726,6 +812,9 @@ def premises_readout(model, cfg, S_slot, vis):
     if int(getattr(cfg, 'inf_st_readout', 0)):
         try: _st_readout(cfg, RD, RB, vis, TYL=TYL9 if TYL9 is not None else {n: int(c) for n, c in zip(NAMES, gn)})
         except Exception as e: _fail('inference.premises:st'); print(f"  [SELF-TRAINED EXTRACTOR, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_tv_readout', 0)):
+        try: _tv_readout(cfg, RD, RB, vis)
+        except Exception as e: _fail('inference.premises:tv'); print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
         except Exception as e: _fail('inference.premises:typed'); print(f"  [TYPED INFERENCE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
