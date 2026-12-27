@@ -510,6 +510,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 from platypus.inference.carry import carry_loss,carry_disarm
                 if locals().get('_cs_'): loss=loss+_iar('carry',float(cfg.inf_carry)*carry_loss(model,cfg,x))
                 carry_disarm()
+            _tvc_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)                       # 27 Dec kra190 TRUNK VARIANCE/COVARIANCE (word-free anti-collapse on the
+            if _tvc_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:   #   real rows' byte spans; inference.trunk_vc)
+                from platypus.inference.trunk_vc import span_vc
+                _vc_=span_vc(h_[:x.shape[0]],cfg,step)
+                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_*_vc_)
             _dw_=float(getattr(cfg,'inf_distill_wake',0.0))>0 and _rw_>0         # 10 Nov INTERLEAVED DISTILLATION: its rows run AFTER this step's backward (below)
             klm=0.0
             fk_=bool(cfg.fast_kl and getattr(model,'_hstk',None) is not None and cfg.shunt_kl_mode=='fixed')
@@ -730,9 +735,22 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         else:
             if _kfm_: kf_main_on(model,cfg,x.shape[0])                         # Fisher factors of the first domain too (observation only)
             _carry_on(cfg,x.shape[0])                                          # CONTINUOUS CONTEXT on the first domain too
+            _tvc1_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)>0 and float(model.__dict__.get('_real_w',1.0))>0; _tvh_={}
+            if _tvc1_:                                                         # kra190: the trunk states of this forward, for the trunk variance/covariance term
+                _f0_=model.features                                            #   (first domain of a pass, before old memories exist)
+                def _fcap_(*a_,**k_):
+                    o_=_f0_(*a_,**k_); _tvh_.setdefault('h',o_); return o_
+                model.__dict__['features']=_fcap_
             try: loss=_iar('next byte',F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1)))
-            finally: _carry_off(cfg)
+            finally:
+                _carry_off(cfg)
+                if _tvc1_: model.__dict__.pop('features',None)
             _KF['on']=False
+            if _tvc1_ and torch.is_tensor(_tvh_.get('h')) and _tvh_['h'].requires_grad and _tvh_['h'].dim()==3:
+                from platypus.inference.trunk_vc import span_vc
+                _vc_=span_vc(_tvh_['h'][:x.shape[0]],cfg,step)
+                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',float(cfg.inf_trunk_vc)*_vc_)
+            _tvh_=None
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)
             loss=loss+_iar('reconstruction',cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id)))
             if step==_L-1 and model.__dict__.get('_rc_stat'):
@@ -1169,6 +1187,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         with torch.no_grad():
             for (o_,nm),b0 in zip(_imp_bufs(model),imp_base):
                 cur=getattr(o_,nm); setattr(o_,nm,torch.cat([b0,torch.zeros(cur.numel()-b0.numel(),device=cur.device)]))
+    if float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)>0:
+        from platypus.inference.trunk_vc import tvc_report
+        tvc_report(int(getattr(model,'_visit',0) or 0)+1)
     return opt
 
 @torch.no_grad()

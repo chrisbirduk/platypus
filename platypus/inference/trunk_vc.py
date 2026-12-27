@@ -1,0 +1,45 @@
+"""27 Dec kra190 TRUNK VARIANCE/COVARIANCE (inf_trunk_vc): a word-free anti-collapse term on the trunk's real-text states.
+
+Local CPU test (27 Dec, byte GRU, domains A then B, 3 seeds): the variance/covariance part of JEPA is the part that reshapes the
+manifold (anisotropy 0.98 -> 0.90-0.93 with random byte spans, CKA of A's representations across B 0.81 -> 0.90 on 3/3 seeds,
+prequential bits -0.25% on 3/3) at baseline forgetting; the prediction part alone added bits on 3/3 seeds. No sentence pairs, no
+names, no trunk copy: the batch's own byte spans are mean-pooled and the variance hinge + decorrelation (VICReg, Bardes et al. 2022)
+is applied to them (bounded, scale-free form: see _vicreg). The readout reports the term, the effective rank and the anisotropy of the pooled spans per visit."""
+import torch
+import torch.nn.functional as F
+
+_TVC = {}
+
+
+def _vicreg(z):
+    """BOUNDED, scale-free variance/covariance (kra190): spans layer-normed over features; variance hinge on the per-feature std
+    across spans (0 spread, collapse -> 1); decorrelation as the MEAN squared off-diagonal CORRELATION (isotropic -> ~1/N, one
+    direction -> 1). Each part lies in [0, 1], whatever the trunk's width or scale (the raw VICReg form read 2673 at visit 1 of a tiny run)."""
+    z = F.layer_norm(z, z.shape[-1:]); zc = z - z.mean(0); std = torch.sqrt(zc.var(0) + 1e-4); v = F.relu(1 - std).mean()
+    zn = zc / std; D = z.shape[1]; c = (zn.T @ zn) / (len(z) - 1); off = c - torch.diag(torch.diag(c))
+    return v + (off ** 2).sum() / (D * (D - 1))
+
+
+def span_vc(h, cfg, step):
+    """h: (B, T, D) real-text trunk states with grad. Two random offsets; each cuts the rows into non-overlapping spans of
+    inf_trunk_vc_span bytes, mean-pools each span (B * spans samples), and applies the variance/covariance term."""
+    L = int(getattr(cfg, 'inf_trunk_vc_span', 32)); B, T, D = h.shape; n = (T - L) // L
+    if n < 1 or B * n < 16: return None
+    out = 0.0
+    for _ in range(2):
+        o = int(torch.randint(0, T - n * L + 1, (1,)))
+        z = h[:, o:o + n * L].float().reshape(B, n, L, D).mean(2).reshape(B * n, D)
+        out = out + _vicreg(z)
+    if step % 50 == 0:                                                   # readout: geometry of the pooled spans (no grad)
+        with torch.no_grad():
+            zc = z.detach() - z.detach().mean(0); s = torch.linalg.svdvals(zc); p = s ** 2 / (s ** 2).sum().clamp_min(1e-12)
+            er = float(torch.exp(-(p * (p + 1e-12).log()).sum())); zn = F.normalize(z.detach(), dim=-1); an = float(zn.mean(0).norm())
+            a = _TVC.setdefault('acc', [0.0, 0.0, 0.0, 0]); a[0] += float(out.detach()); a[1] += er; a[2] += an; a[3] += 1
+    return out
+
+
+def tvc_report(vis):
+    a = _TVC.pop('acc', None)
+    if not a or not a[3]: return
+    print(f"  [TRUNK VARIANCE/COVARIANCE | visit {vis}] (kra190, word-free: random {a[3]} sampled steps) term {a[0] / a[3]:.3f} | pooled byte spans: "
+          f"effective rank {a[1] / a[3]:.1f}, anisotropy (norm of the mean direction, 1 = one direction) {a[2] / a[3]:.3f}", flush=True)
