@@ -46,5 +46,25 @@ class TrunkVC(unittest.TestCase):
         self.assertIn("span_vc(h_[:x.shape[0]],cfg,step)", src); self.assertIn('tvc_report(', src)
 
 
+@unittest.skipUnless(HAVE, 'needs torch')
+class FisherChunk(unittest.TestCase):
+    def _stats(self, chunk, md):
+        from platypus import protection as P
+        torch.manual_seed(1); m = torch.nn.Linear(48, 40); x = torch.randn(6, 30, 48, requires_grad=True).to(torch.bfloat16).float().requires_grad_(True)
+        acc, dacc = {}, {}
+        P._KF.update({'on': True, 'acc': acc, 'dacc': dacc, 'nreal': 4, 'maxdim': md, 'no_a': False, 'dream': True, 'chunk': chunk, 'share': None, 'real_off': False, 'sketch': 0})
+        try:
+            out = m(x); P._kf_hook(m, (x,), out); out.pow(2).sum().backward()
+        finally: P._KF['on'] = False; P._KF['dream'] = False; P._KF['chunk'] = 0
+        e = acc[id(m)]; d = dacc[id(m)]
+        return [e['A'], e['sA'], e['G'], d['A']], (e['nA'], e['nG'], d['n'])
+
+    def test_same_statistics(self):
+        for md in (64, 16):                                                   # full covariance and diagonal (wide input)
+            a, na = self._stats(0, md); b, nb = self._stats(7, md)
+            self.assertEqual(na, nb)
+            for u, v in zip(a, b): self.assertTrue(torch.allclose(u, v, rtol=1e-5, atol=1e-4), (md, float((u - v).abs().max())))
+
+
 if __name__ == '__main__':
     unittest.main()

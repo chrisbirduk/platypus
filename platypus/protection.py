@@ -90,15 +90,23 @@ def _kf_hook(mod,inp,out):
         if shc_ is not None:
             e0_=shc_.get((id(inp[0]),tag_))
             if e0_ is not None and e0_[0]() is inp[0]: return e0_[1]
-        a0_=rows_.detach().reshape(-1,inp[0].shape[-1]).float(); c0_=(a0_.t()@a0_) if a0_.shape[1]<=md_ else (a0_*a0_).sum(0)
+        r0_=rows_.detach().reshape(-1,inp[0].shape[-1]); ck_=int(_KF.get('chunk',0) or 0)
+        if ck_>0 and r0_.shape[0]>ck_:                                    # 27 Dec kra190 (kf_chunk): the fp32 copy made a chunk of rows at a time, so
+            c0_=None                                                       #   the hook never holds a whole fp32 copy of a wide input (GPU kra188 visit 5
+            for i0_ in range(0,r0_.shape[0],ck_):                          #   OOM: a 1.59 GiB square of the 13056-wide input); same sums, other order
+                a0_=r0_[i0_:i0_+ck_].float(); t0_=(a0_.t()@a0_) if a0_.shape[1]<=md_ else a0_.pow(2).sum(0)
+                c0_=t0_ if c0_ is None else c0_.add_(t0_)
+        else:
+            a0_=r0_.float(); c0_=(a0_.t()@a0_) if a0_.shape[1]<=md_ else (a0_*a0_).sum(0)
         if shc_ is not None: shc_[(id(inp[0]),tag_)]=(_weakref.ref(inp[0]),c0_)
         return c0_
     if _KF.get('dream') and nr_ and inp[0].shape[0]>nr_:                   # LIVE OLD-DOMAIN KEYS: input factor of the dream rows (current network)
-        ad_=inp[0][nr_:].detach().reshape(-1,inp[0].shape[-1]).float()
+        nd_=(inp[0].shape[0]-nr_)*(inp[0].numel()//(inp[0].shape[0]*inp[0].shape[-1]))   # kra190: the row count only (was a whole fp32 copy of the dream rows)
         sd_=_cov(inp[0][nr_:],'d')
-        D_=_KF['dacc'].setdefault(k_,{'A':None,'n':0}); D_['A']=sd_ if D_['A'] is None else D_['A']+sd_; D_['n']+=ad_.shape[0]
+        D_=_KF['dacc'].setdefault(k_,{'A':None,'n':0}); D_['A']=sd_ if D_['A'] is None else D_['A']+sd_; D_['n']+=nd_
     if _KF.get('real_off'): return
-    a_=(inp[0][:nr_] if nr_ else inp[0]).detach().reshape(-1,inp[0].shape[-1]).float()
+    ck_=int(_KF.get('chunk',0) or 0); rr_=(inp[0][:nr_] if nr_ else inp[0]).detach().reshape(-1,inp[0].shape[-1])
+    a_=rr_.float() if (ck_<=0 or getattr(mod,'_kf_last',False)) else rr_    # kra190 (kf_chunk): no whole fp32 copy unless kept (lasta); bf16 -> fp32 is exact
     e_=A_.setdefault(k_,{'A':None,'nA':0,'G':None,'nG':0,'sA':None})
     if not _KF.get('no_a'):                                               # v9.8 (g3): stored input factors unused at kf_dream 1 -> not collected
         s_=_cov(inp[0][:nr_] if nr_ else inp[0],'r')
@@ -109,16 +117,23 @@ def _kf_hook(mod,inp,out):
         if Om_ is None:
             g_=torch.Generator(device='cpu'); g_.manual_seed(7919+a_.shape[1])
             Om_=OM_[ky_]=torch.randn(a_.shape[1],r_,generator=g_).to(torch.bfloat16).float().to(a_.device)   # bf16-exact: same Omega in both precisions
-        ns_=int(_KF.get('sk_tok',4096)); as_=a_[::-(-a_.shape[0]//ns_)] if a_.shape[0]>ns_ else a_
+        ns_=int(_KF.get('sk_tok',4096)); as_=a_[::-(-a_.shape[0]//ns_)] if a_.shape[0]>ns_ else a_; as_=as_.float()
         if as_.is_cuda: ab_=as_.to(torch.bfloat16); y_=(ab_.t()@(ab_@Om_.to(torch.bfloat16))).float()
         else: y_=as_.t()@(as_@Om_)
         e_['Y']=y_ if e_.get('Y') is None else e_['Y']+y_; e_['nY']=e_.get('nY',0)+as_.shape[0]; e_['Om']=Om_
     if getattr(mod,'_kf_last',False): _KF.setdefault('lasta',{})[k_]=a_
-    cs_=a_.sum(0); e_['sA']=cs_ if e_.get('sA') is None else e_['sA']+cs_
+    if a_.dtype==torch.float32 or ck_<=0: cs_=a_.float().sum(0)
+    else: cs_=sum(a_[i0_:i0_+ck_].float().sum(0) for i0_ in range(0,a_.shape[0],ck_))   # kra190: chunked (same sum, other order)
+    e_['sA']=cs_ if e_.get('sA') is None else e_['sA']+cs_
     def gh_(g):
         with torch.autocast(device_type=g.device.type, enabled=False):                 # fp32 statistics (never bf16)
-            g_=(g[:nr_] if nr_ else g).detach().reshape(-1,g.shape[-1]).float(); t_=(g_.t()@g_) if g_.shape[1]<=md_ else (g_*g_).sum(0)
-            e_['G']=t_ if e_['G'] is None else e_['G']+t_; e_['nG']+=g_.shape[0]
+            gr_=(g[:nr_] if nr_ else g).detach().reshape(-1,g.shape[-1])
+            if ck_>0 and gr_.shape[0]>ck_:                                 # kra190 (kf_chunk): chunked fp32 statistics of the output gradient
+                t_=None
+                for i0_ in range(0,gr_.shape[0],ck_):
+                    g_=gr_[i0_:i0_+ck_].float(); u_=(g_.t()@g_) if g_.shape[1]<=md_ else g_.pow(2).sum(0); t_=u_ if t_ is None else t_.add_(u_)
+            else: g_=gr_.float(); t_=(g_.t()@g_) if g_.shape[1]<=md_ else (g_*g_).sum(0)
+            e_['G']=t_ if e_['G'] is None else e_['G']+t_; e_['nG']+=gr_.shape[0]
     out.register_hook(gh_)
 def _kf_mods(model):
     return [m for b in model.blocks for m in b.modules() if isinstance(m,nn.Linear) and m.weight.requires_grad]
@@ -127,7 +142,7 @@ def kf_register(model):
         if not getattr(m_,'_kf_h',False): m_.register_forward_hook(_f32(_kf_hook)); m_._kf_h=True
 def kf_main_on(model,cfg,nreal):
     kf_register(model); _KF['acc']=model.__dict__.setdefault('_kf_cur',{}); _KF['maxdim']=int(cfg.kf_maxdim); _KF['nreal']=int(nreal); _KF['on']=True
-    _KF['no_a']=bool(float(getattr(cfg,'kf_dream',0.0))>=1.0 and getattr(cfg,'kf_drop_a',True))
+    _KF['no_a']=bool(float(getattr(cfg,'kf_dream',0.0))>=1.0 and getattr(cfg,'kf_drop_a',True)); _KF['chunk']=int(getattr(cfg,'kf_chunk',0) or 0)
     _KF['share']={} if cfg.kf_share_a else None
     _KF['sketch']=0; _KF['sk_tok']=int(cfg.kf_sketch_tok)
 def kf_collect(model,cfg,x,d):

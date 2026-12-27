@@ -1038,6 +1038,8 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                           getattr(model,'_og_out',None),
                           (None))   # threshold x meta write strength, applied to the UPDATE
         _tmark(model,cfg,step,'optimiser+gates')
+        if int(getattr(cfg,'wake_mem_every',0) or 0):
+            from platypus.audit import wm_mark; wm_mark('after optimiser step')
         if cfg.shunt and cfg.shunt_mode=='all' and (n_old>0):     # FAST STORE: all new learning tracked in the shunt
             Sd=model.__dict__.setdefault('_shunt',{})
             if model.__dict__.get('_vstart') is None: model.__dict__['_vstart']={id(p_):(p_,old_.clone()) for p_,old_,_,_ in snaps}
@@ -1141,6 +1143,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if int(getattr(cfg,'audit_interf',0)):
         from platypus.audit import ia_report
         ia_report(f'domain {dom_id}, this visit')
+    if int(getattr(cfg,'wake_mem_every',0) or 0):                                  # 27 Dec kra190 WAKE MEMORY PROFILE (readout)
+        from platypus.audit import wm_report, _wm_fold
+        _wm_fold(); wm_report(f"visit {int(getattr(model,'_visit',0) or 0)+1}, {_lab(cfg,dom_id)}")
     if cfg.timing and model.__dict__.get('_tm',{}).get('n'):
         T_=model._tm; n_=T_['n']; ph=['prep','forward+backward','optimiser+gates','rest']; tot=sum(T_['acc'].get(k,0.0) for k in ph)/n_
         wall=time.perf_counter()-_t_dom
