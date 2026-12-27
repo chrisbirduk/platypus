@@ -706,6 +706,10 @@ class Config:
     inf_kp_tb=0.5                  # kra184: byte-trigram Jaccard for merging an unlearned wording into a learned one
     inf_kp_keys='0,6,tw,cw'        # kra184: wording keys tried - 0 = the whole span between the names, n = its last n bytes, tw = both name types + the last word; kra185: cw = LEARNED name classes + the last word
     inf_xs_readout=0               # kra185 READOUT (with inf_premises): cross-sentence reading - article subject / pronoun / adjacent-sentence records, raw and with known-pair keys
+    inf_st_readout=0               # kra185 READOUT (with inf_premises): self-trained extractor on real prose - naive Bayes over bytes + learned classes, trains only on rule-confirmed facts (guarded) against self-feeding
+    inf_st_tau=0.95                # kra185: classifier write threshold
+    inf_st_rounds=3                # kra185: benchmark documents arrive in this many chunks (sleeps)
+    inf_st_cap=200000              # kra185: at most this many labelled memory records
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

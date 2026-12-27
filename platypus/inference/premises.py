@@ -191,6 +191,94 @@ def _kp_readout(cfg, RD, RB, vis, key=None, TYL=None):
 
 
 
+def _st_readout(cfg, RD, RB, vis, TYL=None):
+    """27 Dec kra185 READOUT - SELF-TRAINED EXTRACTOR ON REAL PROSE (offline, MQuAKE wordings over 10 sleeps: recall 0.36 against 0.29 for rules alone, learned
+    precision 0.94-0.99 when the classifier trains only on rule-confirmed facts, 0.89 drifting when it feeds on its own writes; spot check 0.97). Here: a
+    naive Bayes relation classifier over byte trigrams of the words between the names, the last word and both names' LEARNED classes (label-free), with a NONE
+    class from distant records whose pair has no label. MEMORY stand-in: the distant set's labelled sentence-close records (10% of pairs held out: spot
+    check). The benchmark documents arrive in inf_st_rounds chunks (sleeps). Each round: RULES (known pairs teach wordings, exact span and learned classes +
+    last word, kmin / purity, answer check) write; the classifier writes a fact when p >= inf_st_tau and the answer check passes. Arms: GUARDED (retrains only
+    on rule-confirmed facts) and SELF-FEEDING (also on its own writes). Scored against gold. Nothing is written to memory."""
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8))
+    tau = float(getattr(cfg, 'inf_st_tau', 0.95)); NR = max(1, int(getattr(cfg, 'inf_st_rounds', 3))); cap = int(getattr(cfg, 'inf_st_cap', 200000)); TYL = TYL or {}
+    import zlib, math
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    def feats(mid, lw, A, B):
+        x = f" {mid} "; return [x[i:i + 3] for i in range(len(x) - 2)] + [f"\x01{lw}", f"\x02{TYL.get(A, -1)}", f"\x03{TYL.get(B, -1)}", f"\x04{TYL.get(A, -1)}|{TYL.get(B, -1)}"]
+    held = lambda A, B: zlib.crc32(f"{min(A, B)}\x00{max(A, B)}".encode()) % 10 == 0
+    MEM, HELD, NONE = [], [], []; rsm = np.random.RandomState(int(getattr(cfg, 'seed', 0)) + 31 + vis)
+    for r in RD:
+        if r[5] > 8: continue
+        ls = lab(r[1], r[2]) if r[6] else set()
+        if ls: (HELD if held(r[1], r[2]) else MEM).append((r, ls))
+        elif not r[6]: NONE.append(r)
+    if len(MEM) > cap: MEM = [MEM[i] for i in rsm.choice(len(MEM), cap, replace=False)]
+    if len(NONE) > len(MEM): NONE = [NONE[i] for i in rsm.choice(len(NONE), len(MEM), replace=False)]   # NONE no larger than the labelled memory
+    ANS0 = collections.defaultdict(set)
+    for r, ls in MEM:
+        for p_ in ls: ANS0[p_].add(r[2])
+    from platypus.inference.probes import _bench
+    ng = len({(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in _bench(cfg)['rel']})
+    RBk = [r for r in RB if r[11] >= 0 and r[12] >= 0]
+    ceil = {(min(r[11], r[12]), max(r[11], r[12])) for r in RBk if r[9]}
+    docs = sorted({r[0] for r in RBk}, key=lambda d: zlib.crc32(d.encode())); dch = {d: i * NR // max(1, len(docs)) for i, d in enumerate(docs)}
+    class NB:                                                                  # multinomial naive Bayes, numpy scoring
+        def __init__(s): s.c = collections.defaultdict(collections.Counter); s.n = collections.Counter()
+        def add(s, f, y): s.c[y].update(f); s.n[y] += 1
+        def done(s):
+            s.Y = sorted(s.n); V = {f for y in s.Y for f in s.c[y]}; s.ix = {f: i for i, f in enumerate(V)}; M_ = np.full((len(s.Y), len(V) + 1), 0.1)
+            for j, y in enumerate(s.Y):
+                for f, k in s.c[y].items(): M_[j, s.ix[f]] += k
+            s.L = np.log(M_ / M_.sum(1, keepdims=True)); s.pr = np.log(np.array([s.n[y] for y in s.Y], float) / sum(s.n.values())); return s
+        def post(s, f):
+            ii = [s.ix.get(x, len(s.ix)) for x in f]; lp = s.pr + s.L[:, ii].sum(1); lp -= lp.max(); p = np.exp(lp); p /= p.sum(); j = int(p.argmax()); return s.Y[j], float(p[j])
+    base = NB()
+    for r, ls in MEM:
+        f = feats(r[3], r[4], r[1], r[2])
+        for p_ in ls: base.add(f, p_)
+    for r in NONE: base.add(feats(r[3], r[4], r[1], r[2]), '\x00none')
+    nb0 = NB(); nb0.c = collections.defaultdict(collections.Counter, {y: collections.Counter(c) for y, c in base.c.items()}); nb0.n = collections.Counter(base.n); nb0.done()
+    hc = [nb0.post(feats(r[3], r[4], r[1], r[2]))[0] in ls for r, ls in HELD]
+    WK = {}                                                                    # rules: wordings learned from the memory (exact span and learned classes + last word)
+    for kf_ in ((lambda r: ('s', r[3])), (lambda r: ('c', TYL.get(r[1], -1), r[4], TYL.get(r[2], -1)))):
+        W = collections.defaultdict(collections.Counter)
+        for r, ls in MEM:
+            for p_ in ls: W[kf_(r)][p_] += 1
+        for w_, c_ in W.items():
+            p_, n_ = c_.most_common(1)[0]
+            if n_ >= km and n_ / sum(c_.values()) >= pu: WK[w_] = p_
+    keys = lambda r: (('s', r[3]), ('c', TYL.get(r[1], -1), r[4], TYL.get(r[2], -1)))
+    res = []
+    for arm in ('rules only', 'GUARDED (trains on rule-confirmed facts)', 'SELF-FEEDING (trains on its own writes too)'):
+        nb = base if arm.startswith('rules') else NB(); written = {}; ANS = collections.defaultdict(set, {p_: set(v) for p_, v in ANS0.items()}); rows = []; trained = set()
+        if not arm.startswith('rules'): nb.c = collections.defaultdict(collections.Counter, {y: collections.Counter(c) for y, c in base.c.items()}); nb.n = collections.Counter(base.n)
+        for rd in range(NR):
+            seen_ = [r for r in RBk if dch[r[0]] <= rd]
+            for r in seen_:                                                    # RULES
+                p_ = next((WK[k_] for k_ in keys(r) if k_ in WK), None)
+                if p_ is not None and r[2] in ANS[p_]: written.setdefault((r[11], p_, r[12]), ('rule', p_ in r[9]))
+            if not arm.startswith('rules'):
+                nb.done()
+                for r in seen_:                                                # LEARNED
+                    y, pv = nb.post(feats(r[3], r[4], r[1], r[2]))
+                    if y != '\x00none' and pv >= tau and r[2] in ANS[y]: written.setdefault((r[11], y, r[12]), ('learned', y in r[9]))
+                byp = collections.defaultdict(list)                            # retrain for the next sleep: guarded = rule facts only
+                for (a_, p_, b_), (src, _) in written.items():
+                    if src == 'rule' or arm.startswith('SELF'): byp[(a_, b_)].append(p_)
+                for i_, r in enumerate(seen_):
+                    for p_ in byp.get((r[11], r[12]), ()):
+                        if (id(r), p_) not in trained: trained.add((id(r), p_)); nb.add(feats(r[3], r[4], r[1], r[2]), p_)
+            for (a_, p_, b_), (src, ok) in written.items():
+                if src == 'rule': ANS[p_].add(b_)
+            ok_ = [v[1] for v in written.values()]; L_ = [v[1] for v in written.values() if v[0] == 'learned']
+            cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in written.items() if v[1]}
+            rows.append(f"r{rd + 1} {len(written)} written prec {np.mean(ok_) if ok_ else float('nan'):.2f}" + (f" (learned {len(L_)} prec {np.mean(L_) if L_ else float('nan'):.2f})" if not arm.startswith('rules') else '')
+                        + f" gold {len(cov)} ({len(cov) / max(1, ng):.3f}; {len(cov) / max(1, len(ceil)):.2f} of in-sentence)")
+        res.append(f"{arm}: " + ' | '.join(rows))
+    print(f"  [SELF-TRAINED EXTRACTOR, REAL PROSE | visit {vis + 1}] (kra185 readout; memory stand-in {len(MEM)} labelled records + {len(NONE)} NONE; {len(WK)} rule wordings; "
+          f"tau {tau}, {NR} rounds; SPOT CHECK on {len(HELD)} held-out labelled records {np.mean(hc) if hc else float('nan'):.2f}) || " + " || ".join(res) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
 _XS_PRON = ('he', 'she', 'it', 'they', 'his', 'her', 'its', 'their')
 
 
@@ -635,6 +723,9 @@ def premises_readout(model, cfg, S_slot, vis):
     if int(getattr(cfg, 'inf_kp_readout', 0)):
         try: _kp_readout(cfg, RD, RB, vis, TYL=TYL9)
         except Exception as e: _fail('inference.premises:kp'); print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_st_readout', 0)):
+        try: _st_readout(cfg, RD, RB, vis, TYL=TYL9 if TYL9 is not None else {n: int(c) for n, c in zip(NAMES, gn)})
+        except Exception as e: _fail('inference.premises:st'); print(f"  [SELF-TRAINED EXTRACTOR, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
         except Exception as e: _fail('inference.premises:typed'); print(f"  [TYPED INFERENCE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
