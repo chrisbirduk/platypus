@@ -303,10 +303,13 @@ def _tv_readout(cfg, RD, RB, vis):
         if len(VP) >= 100000: break
     if len(VP) < 64:
         print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE | visit {vis + 1}] too few repeated pairs ({len(VP)})", flush=True); return
-    emb = torch.nn.EmbeddingBag(D, 64, mode='mean'); torch.nn.init.normal_(emb.weight, std=0.1); opt = torch.optim.Adam(emb.parameters(), 3e-3)
+    base = torch.nn.EmbeddingBag(D, 128, mode='mean'); torch.nn.init.normal_(base.weight, generator=g); base.weight.requires_grad_(False)   # FROZEN random projection of the
+    emb = torch.nn.EmbeddingBag(D, 128, mode='mean'); torch.nn.init.zeros_(emb.weight); opt = torch.optim.Adam(emb.parameters(), 3e-3)          #   trigram bag (keeps raw byte
+    # similarity) + a LEARNED offset from zero: byte trigrams the views never taught stay at the raw projection (local, no leakage: a random-init encoder put
+    # untaught trigrams of new text at random and fell below raw trigrams, 0.08 against 0.70)
     def enc(items):
         fs = [hf(m, l) for m, l in items]; off = torch.tensor([0] + [len(f) for f in fs[:-1]]).cumsum(0); ix = torch.tensor([x for f in fs for x in f])
-        return F.normalize(emb(ix, off), dim=-1)
+        return F.normalize(base(ix, off) + emb(ix, off), dim=-1)
     ls_ = []
     for s in range(st):
         bi = torch.randint(len(VP), (256,), generator=g).tolist(); z1 = enc([VP[i][0] for i in bi]); z2 = enc([VP[i][1] for i in bi])
