@@ -4374,6 +4374,14 @@ def distill_wake_loss(model, cfg):
                                 print(f"  [STEP 2 PRECOMPUTE] done: {_E9['rpre_stat'][1]} of {len(qq9)} recalled, {len(pe9)} errors, {_t9.time() - t9:.0f}s", flush=True)
                                 _E9['ra_hold'] = False
                                 if _E9.get('qt'): print("  [STEP 2 PRECOMPUTE | TIME BY STAGE] (kra165r inf_epi_qtime) " + ' | '.join(f"{k} {v:.1f}s" for k, v in sorted(_E9['qt'].items())), flush=True)
+                                if int(getattr(cfg, 'inf_epi_recall_free', 0)):  # 27 Dec kra190 MEMORY: every pool question is recalled above, so the memory itself
+                                    _g9 = torch.cuda.memory_allocated() if torch.cuda.is_available() else 0   #   (the sleep's whole recall scope: keys, spans,
+                                    _E9['recall'] = lambda qs_: [None] * len(qs_)  #   states, held by the recall and two-step closures) is let go for
+                                    _E9.pop('hop2', None); _E9.pop('hop2_vis', None)   #   the rest of the wake; a question not precomputed abstains
+                                    import gc as _gc9; _gc9.collect()             #   (GPU kra189 on an 80 GB card: OOM at the first visit-3 wake steps,
+                                    if torch.cuda.is_available(): torch.cuda.empty_cache()   #   77 GB allocated)
+                                    print(f"  [STEP 2 PRECOMPUTE | MEMORY FREED] (kra190 inf_epi_recall_free) the recall memory let go after the precompute: "
+                                          f"GPU allocated {_g9 / 2**30:.1f} -> {(torch.cuda.memory_allocated() if torch.cuda.is_available() else 0) / 2**30:.1f} GB", flush=True)
                             if q9 not in rc9:
                                 try: rc9[q9] = _E9['recall']([q9])[0]
                                 except Exception as e9: rc9[q9] = None; _E9.setdefault('rerr', []).append(f"{type(e9).__name__}: {e9}"[:120])

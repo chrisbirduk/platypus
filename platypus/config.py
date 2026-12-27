@@ -726,8 +726,10 @@ class Config:
     inf_kmc_rulej_adopt_keep=-1.0  # kra189: >= 0 - an ADOPTED rule is kept while the same program stays right on at least this share (hysteresis; adoption still needs inf_kmc_rulej_adopt_min)
     inf_trunk_vc=0.0               # 27 Dec kra190 MODEL CHANGE: weight of the word-free TRUNK VARIANCE/COVARIANCE term on real-text byte spans (inference.trunk_vc; 0 = off)
     inf_trunk_vc_span=32           # kra190: bytes per pooled span
+    inf_trunk_vc_after=-1.0        # kra190: >= 0 - the trunk variance/covariance weight from visit 2 on (critical period); -1 = inf_trunk_vc throughout
     wake_mem_every=0               # kra190 WAKE MEMORY PROFILE (readout): every N-th wake step, GPU memory allocated after each loss term, before / after the backward and after the distillation step (0 = off)
     kf_chunk=0                     # kra190 MEMORY: > 0 - the Fisher hook squares its fp32 input copy this many rows at a time (same statistics, other summation order; 0 = whole copy as before)
+    inf_epi_recall_free=0          # kra190 MEMORY: 1 = after the wake-start precompute (every pool question recalled once), the episodic memory's GPU scope is let go for the rest of the wake (cache-only recall; the two-step closure dropped)
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

@@ -197,6 +197,12 @@ def _cdet_report(model,cfg):
           f"loss jump {sw[1]/LOG2:+.3f} bits (z {z[1]:.1f}, {sh[1]:.1%}) || {len(H_)} switches so far, flagged with no false alarm in the visit "
           f"(no step at or above): representation {int((H_[:,2]==0).sum())}, loss {int((H_[:,3]==0).sum())} | median z: representation {np.median(H_[:,0]):.1f}, loss {np.median(H_[:,1]):.1f}")
 
+def _tvc_w(model,cfg):
+    """27 Dec kra190: the trunk variance/covariance weight this visit - inf_trunk_vc in visit 1, then inf_trunk_vc_after if >= 0 (a CRITICAL
+    PERIOD: local visits test, A B A B, seeds 2-3 - the manifold reshapes once, then holds at a small weight)"""
+    w_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0); a_=float(getattr(cfg,'inf_trunk_vc_after',-1.0))
+    return a_ if (a_>=0 and int(getattr(model,'_visit',0) or 0)>=1) else w_
+
 def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     _t_dom=time.perf_counter(); model.__dict__['_tm']={'last':None,'acc':{},'n':0,'dc0':model.__dict__.get('_dcount',0)}; model.__dict__['_tm_dream']=0.0
     # OLD DOMAINS = every domain seen so far except the current one, ordered from least to most recently visited (single pass:
@@ -514,7 +520,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if _tvc_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:   #   real rows' byte spans; inference.trunk_vc)
                 from platypus.inference.trunk_vc import span_vc
                 _vc_=span_vc(h_[:x.shape[0]],cfg,step)
-                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_*_vc_)
+                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
             _dw_=float(getattr(cfg,'inf_distill_wake',0.0))>0 and _rw_>0         # 10 Nov INTERLEAVED DISTILLATION: its rows run AFTER this step's backward (below)
             klm=0.0
             fk_=bool(cfg.fast_kl and getattr(model,'_hstk',None) is not None and cfg.shunt_kl_mode=='fixed')
@@ -749,7 +755,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if _tvc1_ and torch.is_tensor(_tvh_.get('h')) and _tvh_['h'].requires_grad and _tvh_['h'].dim()==3:
                 from platypus.inference.trunk_vc import span_vc
                 _vc_=span_vc(_tvh_['h'][:x.shape[0]],cfg,step)
-                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',float(cfg.inf_trunk_vc)*_vc_)
+                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
             _tvh_=None
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)
             loss=loss+_iar('reconstruction',cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id)))
@@ -1194,7 +1200,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 cur=getattr(o_,nm); setattr(o_,nm,torch.cat([b0,torch.zeros(cur.numel()-b0.numel(),device=cur.device)]))
     if float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)>0:
         from platypus.inference.trunk_vc import tvc_report
-        tvc_report(int(getattr(model,'_visit',0) or 0)+1)
+        tvc_report(int(getattr(model,'_visit',0) or 0)+1,_tvc_w(model,cfg))
     return opt
 
 @torch.no_grad()
