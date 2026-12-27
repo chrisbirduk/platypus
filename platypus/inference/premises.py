@@ -128,7 +128,7 @@ def _bench_records(cfg, seen):
 
 
 
-def _kp_readout(cfg, RD, RB, vis, key=None):
+def _kp_readout(cfg, RD, RB, vis, key=None, TYL=None):
     """26 Dec kra184 READOUT - KNOWN PAIRS TEACH WORDINGS, ON REAL PROSE (offline, MQuAKE wordings: 0.98-0.999 precision with the answer check; here the first
     test on Wikipedia prose). MEMORY stand-in: the distant set's facts read so far (Wikidata labels of the distant records' name pairs - an oracle record, so
     this measures the WORDING step, not the reader). A wording (the words between two names, sentence-close records) joins relation p when >= kmin of its
@@ -137,11 +137,14 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
     takes the nearest learned wording by byte trigrams (Jaccard >= inf_kp_tb). Nothing is written."""
     if key is None:                                                            # the wording key: the whole span between the names, or only its LAST n BYTES (shorter keys
         for kb_ in [x.strip() for x in str(getattr(cfg, 'inf_kp_keys', '0,12')).split(',') if x.strip()]:   #   recur more often in prose; 0 = the whole span; 'tw' = the NAME
-            _kp_readout(cfg, RD, RB, vis, key=kb_ if kb_ == 'tw' else int(kb_))   #   TYPES of both names + the last word (26 Dec diagnosis: on prose the relation is carried
+            if kb_ == 'cw' and not TYL: continue
+            _kp_readout(cfg, RD, RB, vis, key=kb_ if kb_ in ('tw', 'cw') else int(kb_), TYL=TYL)   #   TYPES of both names + the last word (26 Dec diagnosis: on prose the relation is carried
         return                                                                 #   by the types and the word next to the name - ',' between two places, '(' person-date)
     TYd = _PM.get('TY') or {}
     if key == 'tw':                                                            # types: the distant set's automatic types for memory records, the benchmark's for new text
         kd = lambda r: (TYd.get(r[1], 'X'), r[4], TYd.get(r[2], 'X')); kb = lambda r: (r[10][0], r[4], r[10][1])
+    elif key == 'cw':                                                          # 27 Dec kra185: LEARNED name classes (the premises block model, label-free) for both sides
+        kd = lambda r: (TYL.get(r[1], -1), r[4], TYL.get(r[2], -1)); kb = lambda r: (TYL.get(r[1], -1), r[4], TYL.get(r[2], -1))
     else:
         kd = kb = (lambda r: r[3]) if key == 0 else (lambda r: r[3][-key:])
     kf = None
@@ -158,7 +161,7 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
     for w_, c_ in W.items():
         p_, n_ = c_.most_common(1)[0]
         if n_ >= km and n_ / sum(c_.values()) >= pu: L[w_] = p_
-    def tri(x): x = f" {x} " if isinstance(x, str) else ' ' + ' '.join(x) + ' '; return {x[i:i + 3] for i in range(len(x) - 2)}
+    def tri(x): x = f" {x} " if isinstance(x, str) else ' ' + ' '.join(map(str, x)) + ' '; return {x[i:i + 3] for i in range(len(x) - 2)}
     LT = {w_: tri(w_) for w_ in L}; INV = collections.defaultdict(list)
     for w_, ts_ in LT.items():
         for g_ in ts_: INV[g_].append(w_)
@@ -175,7 +178,7 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
             cand = {}
             for r in RB:
                 if r[11] < 0 or r[12] < 0: continue
-                w_ = kb(r); w_ = w_ if w_ in L else (near(w_) if (mode != 'exact wording' and key != 'tw') else None)
+                w_ = kb(r); w_ = w_ if w_ in L else (near(w_) if (mode != 'exact wording' and key not in ('tw', 'cw')) else None)
                 if w_ is None: continue
                 p_ = L[w_]
                 if chk and r[2] not in ANS[p_]: continue
@@ -183,7 +186,7 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
             ok_ = [v for v in cand.values()]; cov_ = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
             out.append(f"{mode}{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(ok_) if ok_ else float('nan'):.2f}, gold relations covered {len(cov_)} of {ng} "
                        f"({len(cov_) / max(1, ng):.3f}; {len(cov_) / max(1, len(ceil)):.2f} of the {len(ceil)} gold pairs named in one sentence)")
-    print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE | visit {vis + 1}] (kra184 readout; memory stand-in = the distant set's labelled facts read so far, {nk} records; wording key {'NAME TYPES + the last word' if key == 'tw' else ('the whole span' if key == 0 else 'its last ' + str(key) + ' bytes')}) "
+    print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE | visit {vis + 1}] (kra184 readout; memory stand-in = the distant set's labelled facts read so far, {nk} records; wording key {'NAME TYPES + the last word' if key == 'tw' else 'LEARNED NAME CLASSES + the last word' if key == 'cw' else ('the whole span' if key == 0 else 'its last ' + str(key) + ' bytes')}) "
           f"wordings learned {len(L)} (kmin {km}, purity {pu}) from {len(W)} labelled wordings || " + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 
@@ -239,7 +242,7 @@ def _bench_xs_records(cfg, seen):
     return out
 
 
-def _xs_readout(cfg, RD, seen, vis):
+def _xs_readout(cfg, RD, seen, vis, TYL=None):
     """27 Dec kra185 READOUT - CROSS-SENTENCE READING (71% of the benchmark gold pairs are never named in one sentence; local, gold mentions: the article subject
     x every other entity is gold 0.39 of the time - twice the rate of same-sentence records - and reaches 26% of that gold; adjacent sentences 31% at 0.19).
     RAW: each kind's candidates against gold. KNOWN PAIRS: the distant set's own wide records ('<pron>' = article subject x an entity of a pronoun-led sentence,
@@ -261,25 +264,27 @@ def _xs_readout(cfg, RD, seen, vis):
         if kind is None: continue
         ls = lab(r[1], r[2])
         if not ls: continue
-        nk += 1; k_ = (TYd.get(r[1], 'X'), kind, r[4], TYd.get(r[2], 'X'))
-        for p_ in ls: W[k_][p_] += 1; ANS[p_].add(r[2])
+        nk += 1
+        for tl_ in ((0, 1) if TYL else (0,)):                                   # kra185: keys on annotated types (0) and on LEARNED name classes (1)
+            k_ = (tl_, TYL.get(r[1], -1), kind, r[4], TYL.get(r[2], -1)) if tl_ else (0, TYd.get(r[1], 'X'), kind, r[4], TYd.get(r[2], 'X'))
+            for p_ in ls: W[k_][p_] += 1; ANS[p_].add(r[2])
     L = {}
     for k_, c_ in W.items():
         p_, n_ = c_.most_common(1)[0]
         if n_ >= km and n_ / sum(c_.values()) >= pu: L[k_] = p_
-    for chk in (False, True):
+    for tl_, chk in [(t_, c_) for t_ in ((0, 1) if TYL else (0,)) for c_ in (False, True)]:
         cand = {}
         for r in XB:
             kind = 'pron' if r[1] == 'pron' else ('next' if r[1] == 'next' else None)
             if kind is None: continue
             cue = '<s>' if (kind == 'next' and r[6] == '<start>') else ('<pron>' if (kind == 'pron' and r[6] in _XS_PRON) else r[6])   # the distant records' markers
-            k_ = (r[7], kind, cue, r[8])
+            k_ = (1, TYL.get(r[2], -1), kind, cue, TYL.get(r[3], -1)) if tl_ else (0, r[7], kind, cue, r[8])
             if k_ not in L or (chk and r[3] not in ANS[L[k_]]): continue
             kk = (r[4], L[k_], r[5]); cand[kk] = cand.get(kk, False) or (L[k_] in r[9])
         cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
-        msg.append(f"KNOWN-PAIR KEYS{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(list(cand.values())) if cand else float('nan'):.2f}, "
+        msg.append(f"KNOWN-PAIR KEYS on {'LEARNED NAME CLASSES' if tl_ else 'annotated types'}{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(list(cand.values())) if cand else float('nan'):.2f}, "
                    f"cross-sentence gold covered {len(cov - ins)} of {len(xg)}")
-    print(f"  [CROSS-SENTENCE READING | visit {vis + 1}] (kra185 readout; gold mentions; memory stand-in = {nk} labelled wide records of the distant set, keys learned {len(L)} "
+    print(f"  [CROSS-SENTENCE READING | visit {vis + 1}] (kra185 readout; gold mentions; memory stand-in = {nk} labelled wide records of the distant set, keys learned {sum(1 for k_ in L if k_[0] == 0)} on types and {sum(1 for k_ in L if k_[0] == 1)} on learned classes "
           f"(kmin {km}, purity {pu})) || " + " | ".join(msg) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 
@@ -623,11 +628,12 @@ def premises_readout(model, cfg, S_slot, vis):
             msg.append("INFERENCE A-C (distant labels; offline threshold: 0.13 at premises 0.38, 0.31 at 0.70): " + " | ".join(res))
         except Exception as e: _fail('inference.premises:infer'); msg.append(f"INFERENCE unavailable ({type(e).__name__}: {e})"[:160])
     print(f"  [PREMISES AT SCALE | visit {vis + 1}] " + " || ".join(msg) + f"  (trunk scoring {len(newd) + len(newb)} records {tsc:.0f} s; total {time.time() - t0:.0f} s)", flush=True)
+    TYL9 = {n: int(c) for n, c in zip(NAMES, gn)} if (int(getattr(cfg, 'inf_xs_readout', 0)) or int(getattr(cfg, 'inf_kp_readout', 0))) else None   # kra185 learned classes
     if int(getattr(cfg, 'inf_xs_readout', 0)):
-        try: _xs_readout(cfg, RD, seen, vis)
+        try: _xs_readout(cfg, RD, seen, vis, TYL=TYL9)
         except Exception as e: _fail('inference.premises:xs'); print(f"  [CROSS-SENTENCE READING] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_kp_readout', 0)):
-        try: _kp_readout(cfg, RD, RB, vis)
+        try: _kp_readout(cfg, RD, RB, vis, TYL=TYL9)
         except Exception as e: _fail('inference.premises:kp'); print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
