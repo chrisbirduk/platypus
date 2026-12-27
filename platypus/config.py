@@ -722,6 +722,8 @@ class Config:
     inf_rollout_ctx_every=1        # kra187 SPEED: the generalisation diagnostic (kra157, readout only; 569 s a full sleep on GPU kra182) runs at every Nth full sleep
     inf_epi_cloze_lean_every=1     # kra187 SPEED: the real-text cloze readouts in LEAN sleeps run every Nth lean sleep (0 = never; full sleeps still run them; 81 s a lean sleep)
     inf_belief_familiar=0          # kra188: the system answer path says PROBABLY only about a subject the reader has recorded facts for (GPU kra186 visit 3: never-read families PROBABLY 0.53)
+    inf_epi_hop2_free=0            # kra189: free the memory two-step tier's closure when a new episodic memory is built; the tier then answers in the same sleep only
+    inf_kmc_rulej_adopt_keep=-1.0  # kra189: >= 0 - an ADOPTED rule is kept while the same program stays right on at least this share (hysteresis; adoption still needs inf_kmc_rulej_adopt_min)
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

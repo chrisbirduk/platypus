@@ -2102,6 +2102,7 @@ def _selfteach(model, cfg, query, txts, Si, cap, win, EX9, RTs, vis, S_=None):
 def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
     """build the episodic memory from stored sentences, fit the adapter on taught facts, report held-back recall through the trunk"""
     t0 = time.time(); dev = next(model.parameters()).device; hks = []
+    if int(getattr(cfg, 'inf_epi_hop2_free', 0)): _EPI.pop('hop2', None); _EPI.pop('hop2_vis', None)   # 27 Dec kra189 MEMORY: the two-step tier's closure held the LAST
     _EPI['fast'] = bool(int(getattr(cfg, 'inf_epi_fast', 0))); _EPI['fast2'] = bool(int(getattr(cfg, 'inf_epi_query_fast2', 0))); TM9 = [('start', time.time())] if int(getattr(cfg, 'inf_epi_timing', 0)) else None   # kra177
     def mk9(k):
         if TM9 is not None:

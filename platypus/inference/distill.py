@@ -3171,7 +3171,7 @@ def _dw_combined_fresh(model, cfg, vis):
     gt = lambda o: o[1] is not None and o[3] >= TH9.get(o[0][2], th)
     RJ = model.__dict__.get('_rj_ans') or {}; CF = model.__dict__.get('_chain_fn')
     from platypus.inference.epimem import _EPI as _EM9
-    HOP = _EM9.get('hop2') if int(_EM9.get('hop2_vis', -9)) >= vis - 3 else None
+    HOP = _EM9.get('hop2') if int(_EM9.get('hop2_vis', -9)) >= vis - (0 if int(getattr(cfg, 'inf_epi_hop2_free', 0)) else 3) else None   # kra189: same sleep only when freed
     nk = lambda r_: ' '.join(str(r_).split()); pl = lambda x: LR.get(rw[x[2]]) or LR.get(nk(rw[x[2]]))
     def tiers(L):
         T = []

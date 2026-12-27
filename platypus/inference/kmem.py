@@ -1980,7 +1980,10 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     for r_ in best[1]: v = Z[DI][(F.normalize(app(OP[r_], v), dim=-1) @ Z[DI].t()).argmax(-1)]
                                     rt9 = [DN[int(i)] == C for i, (l, C) in zip((F.normalize(v, dim=-1) @ Z[DI].t()).argmax(-1).tolist(), tg3)]
                             if ad9:                                            #   ADOPT a 2-relation program as the rule for r3 if it is right on 0.8+ of the recorded
-                                ok9 = len(best[1]) == 2 and best[0] >= float(getattr(cfg, 'inf_kmc_rulej_adopt_min', 0.8)) and best[0] >= 3 * max(bn, 0.05) and best[0] >= b19 + 0.2   #   examples, 3x the shuffled
+                                amin9 = float(getattr(cfg, 'inf_kmc_rulej_adopt_min', 0.8)); akeep9 = float(getattr(cfg, 'inf_kmc_rulej_adopt_keep', -1.0))
+                                if akeep9 >= 0 and r3 in RJ9 and tuple(RJ9[r3][:2]) == tuple(best[1]): amin9 = min(amin9, akeep9)   # 27 Dec kra189 HYSTERESIS: an adopted rule is KEPT
+                                ok9 = len(best[1]) == 2 and best[0] >= amin9 and best[0] >= 3 * max(bn, 0.05) and best[0] >= b19 + 0.2   #   while the same program stays right on keep+ of the examples
+                                #   (GPU kra182/kra188 visit 3: the true rules fell to 0.72-0.79 on more examples (null 0.06-0.10), were dropped, and visit 4's combined answer fell to 0.40 answered)
                                 if ok9: RJ9[r3] = (best[1][0], best[1][1], float(best[0]), vis); nad9.append(r3)   #   null and 0.2 above every single relation (a paraphrase
                                 elif r3 in RJ9: RJ9.pop(r3)                    #   is not a rule); dropped when it no longer holds. Used from the next sleep on
                             if ad9 >= 2 and r3 not in rules and r3 not in nad9: continue   #   (route J writes, composing writes, step-by-step answers)
