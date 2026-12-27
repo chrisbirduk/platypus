@@ -713,6 +713,10 @@ class Config:
     inf_tv_readout=0               # kra185 READOUT (with inf_premises): two-view relation encoder - label-free InfoNCE on name pairs met in 2+ wordings, kNN vote against raw byte trigrams at matched coverage
     inf_tv_dim=32768               # kra185: hashed byte-trigram features
     inf_tv_steps=400               # kra185: InfoNCE steps (batch 256, CPU)
+    inf_tv_gate=0                  # kra186 READOUT (with inf_tv_readout): an extra arm - the learned (JEPA) choice kept only when it is among the raw byte-trigram vote's top 3 relations (offline: precision 0.875 -> 0.95 at 73% kept)
+    inf_xc_readout=0               # kra186 READOUT (with inf_premises): cross-sentence pairs - context level (are they related) x structure level (which relation), trained on the distant set
+    inf_xc_cap=300000              # kra186: at most this many labelled cross-sentence training pairs (and as many NONE) from the distant set
+    inf_xc_docs=100000             # kra186: distant documents read for the cross-sentence training counts
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

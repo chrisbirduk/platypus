@@ -43,8 +43,12 @@ def _load_distant(cfg):
         print(f"  [PREMISES AT SCALE] distant set not found at {p}: benchmark documents only (the notebook downloads it)", flush=True); return
     t0 = time.time(); D = json.load(gzip.open(p, 'rt') if p.endswith('.gz') else open(p)); R = []; TY = collections.defaultdict(collections.Counter); LAB = set(); PRD = {}
     cx9 = {} if int(getattr(cfg, 'inf_premises_seed_ctx', 0)) else None        # 20 Nov kra14: 3 words of context each side, keyed by the record (seeded reader)
+    XC = _xc_new(cfg) if int(getattr(cfg, 'inf_xc_readout', 0)) else None       # 27 Dec kra186: cross-sentence training counts (readout only)
     for di in range(len(D)):
         d = D[di]; D[di] = None
+        if XC is not None and di < int(getattr(cfg, 'inf_xc_docs', 100000)):
+            try: _xc_add(XC, d)
+            except Exception: _fail('inference.premises:xc_add'); XC = None
         cn = [collections.Counter(m['name'] for m in vs).most_common(1)[0][0] for vs in d['vertexSet']]
         lab = {(l['h'], l['t']) for l in d['labels']} | {(l['t'], l['h']) for l in d['labels']}
         for l in d['labels']: LAB.add(frozenset((cn[l['h']], cn[l['t']]))); PRD.setdefault((cn[l['h']], cn[l['t']]), set()).add(l['r'])   # PRD: ordered relations (evaluation only)
@@ -83,7 +87,7 @@ def _load_distant(cfg):
                         if eb == sub9 or cn[eb] == cn[sub9] or b0 > 15: continue
                         mw = ['<pron>'] + [w.lower() for w in S9[si][1:b0]]
                         R.append((di, cn[sub9], cn[eb], ' '.join(mw), mw[-1], 13 + len(mw), (sub9, eb) in lab, f"{cn[sub9]} <pron> {cn[eb]}"))
-    _PM.update(R=R, TY={n: c.most_common(1)[0][0] for n, c in TY.items()}, LAB=LAB, ND=di + 1, PRD=PRD, CTX=cx9 or {})
+    _PM.update(R=R, TY={n: c.most_common(1)[0][0] for n, c in TY.items()}, LAB=LAB, ND=di + 1, PRD=PRD, CTX=cx9 or {}, XC=XC)
     print(f"  [PREMISES AT SCALE] distant set read: {_PM['ND']} documents, {len(R)} records ({time.time() - t0:.0f} s)", flush=True)
 
 
@@ -336,6 +340,7 @@ def _tv_readout(cfg, RD, RB, vis):
     with torch.no_grad():
         EM = torch.cat([enc([(m[0], m[1]) for m in MEM[i:i + 4096]]) for i in range(0, len(MEM), 4096)]); EB = enc([(r[3], r[4]) for r in RBk])
     XM = raw([(m[0], m[1]) for m in MEM]); XB = raw([(r[3], r[4]) for r in RBk])
+    TOP3 = {}                                                                  # kra186: per record, the raw vote's 3 best relations (NONE included)
     def vote(space):
         props = []                                                             # (confidence, record, relation)
         for i0 in range(0, len(RBk), 256):
@@ -347,9 +352,12 @@ def _tv_readout(cfg, RD, RB, vis):
                 for j in row:
                     for p_ in (MEM[j][2] or ('\x00none',)): c_[p_] += float(S_[a_, j])
                 p_, v_ = c_.most_common(1)[0]
+                if space == 'raw trigrams': TOP3[i0 + a_] = {x for x, _ in c_.most_common(3)}
                 if p_ != '\x00none': props.append((v_ / max(1e-6, sum(c_.values())) * float(S_[a_, row].mean()), i0 + a_, p_))
         return sorted(props, reverse=True)
     out = []; PV = {sp: vote(sp) for sp in ('raw trigrams', 'learned')}
+    if int(getattr(cfg, 'inf_tv_gate', 0)):                                    # kra186 GATE, NOT VOTE (offline, 6 seeds: JEPA alone 0.875, raw top-3 gate 0.95 at 73% kept)
+        PV['learned, raw top-3 gate'] = [x for x in PV['learned'] if x[2] in TOP3.get(x[1], ())]
     for chk in (False, True):
         for N_ in (50, 200, 1000):
             seg = []
@@ -366,6 +374,142 @@ def _tv_readout(cfg, RD, RB, vis):
     print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE | visit {vis + 1}] (kra185 readout; label-free views = {len(V)} name pairs in 2+ wordings, {len(VP)} view pairs; InfoNCE {st} steps "
           f"loss {np.mean(ls_[:20]):.2f} -> {np.mean(ls_[-20:]):.2f}; memory {len(MEM)} wordings (labelled + NONE), k {kn}; {len(RBk)} benchmark records, {ng} gold relations) || precision of the N most confident: "
           + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
+_XC_TYPES = ('PER', 'ORG', 'LOC', 'TIME', 'NUM', 'MISC')
+
+
+def _xc_new(cfg):
+    """27 Dec kra186: training counts for the cross-sentence readout, filled while the distant set is read (one pass, readout only)."""
+    import random
+    return dict(N=collections.Counter(), H=collections.Counter(), R=collections.defaultdict(collections.Counter), cls=collections.Counter(),
+                fc=collections.defaultdict(collections.Counter), nlab=0, nnone=0, ndoc=0, cap=int(getattr(cfg, 'inf_xc_cap', 300000)),
+                rs=random.Random(int(getattr(cfg, 'seed', 0)) + 186))
+
+
+def _xc_pairs(ents, labf):
+    """Entity pairs never named in one sentence; a = the earlier entity. ents: (id, sentence set, type, own words, first (sentence, position), mentions).
+    Yields (context key, a, b, gap, a is the article subject, b is, directed relations)."""
+    if len(ents) < 2: return
+    focus = min(ents, key=lambda e: e[4])[0]
+    for a in ents:
+        for b in ents:
+            if a[0] == b[0] or (a[1] & b[1]) or a[4] > b[4]: continue
+            gap = min(abs(i - j) for i in a[1] for j in b[1]); fa, fb = a[0] == focus, b[0] == focus
+            yield (a[2], b[2], fa, fb, min(gap, 4), min(a[5], 3) + min(b[5], 3) >= 4), a, b, gap, fa, fb, labf(a[0], b[0])
+
+
+def _xc_feats(a, b, gap, fa, fb):
+    return [f'T{a[2]}>{b[2]}', f'S{fa}{fb}', f'G{min(gap, 4)}'] + ['a:' + w for w in a[3]] + ['b:' + w for w in b[3]]
+
+
+def _xc_add(XC, d):
+    """One distant (DocRED-format) document: context counts for every cross-sentence pair; structure counts (naive Bayes) for labelled pairs and a
+    25% sample of unlabelled ones (NONE), up to the cap each."""
+    lab = collections.defaultdict(set)
+    for l in d['labels']: lab[(l['h'], l['t'])].add(l['r'])
+    ents = []
+    for ei, ms in enumerate(d['vertexSet']):
+        if not ms: continue
+        ty = collections.Counter(m.get('type', 'MISC') for m in ms).most_common(1)[0][0]; W = set()
+        for m in ms:
+            tk = d['sents'][m['sent_id']]; a0, a1 = m['pos']
+            for t_ in tk[max(0, a0 - 4):a0] + tk[a1:a1 + 4]: W.update(re.findall(r"[a-z]+", t_.lower()))
+        ents.append((ei, {m['sent_id'] for m in ms}, ty if ty in _XC_TYPES else 'MISC', W, min((m['sent_id'], m['pos'][0]) for m in ms), len(ms)))
+    labf = lambda x, y: set(lab.get((x, y), ())) | {r + '^-1' for r in lab.get((y, x), ())}
+    for ctx, a, b, gap, fa, fb, L in _xc_pairs(ents, labf):
+        XC['N'][ctx] += 1
+        if L:
+            XC['H'][ctx] += 1
+            for y in L: XC['R'][ctx][y] += 1
+            if XC['nlab'] < XC['cap']:
+                f_ = _xc_feats(a, b, gap, fa, fb); XC['nlab'] += 1
+                for y in L: XC['cls'][y] += 1; XC['fc'][y].update(f_)
+        elif XC['nnone'] < XC['cap'] and XC['rs'].random() < 0.25:
+            XC['cls']['NONE'] += 1; XC['fc']['NONE'].update(_xc_feats(a, b, gap, fa, fb)); XC['nnone'] += 1
+    XC['ndoc'] += 1
+
+
+def _xc_bench_docs(cfg, seen):
+    """The benchmark documents read, as (entities, directed gold relations) in the form _xc_pairs takes (gold mentions mapped to gold entities)."""
+    from platypus.inference.probes import _bench
+    from platypus.inference.compress import _BENCH_MENT
+    import zlib, base64
+    G = _bench(cfg); MT = json.loads(zlib.decompress(base64.b85decode(_BENCH_MENT)).decode('utf-8')); tp = G.get('ent_type', {})
+    RT = collections.defaultdict(set); inv = collections.defaultdict(set); adj = collections.defaultdict(set)
+    for h, t, fl, ps in G['rel']: RT[(int(h), int(t))] |= set(ps); adj[int(h)].add(int(t)); adj[int(t)].add(int(h))
+    for e, n in G['ent_name'].items(): inv[n].add(int(e))
+    labf = lambda x, y: set(RT.get((x, y), ())) | {r + '^-1' for r in RT.get((y, x), ())}
+    out = []
+    for d in seen:
+        for di, t in enumerate(G['docs'].get(str(d), [])):
+            ms = sorted(MT.get(str(d), [])[di] if di < len(MT.get(str(d), [])) else []); tx = collections.defaultdict(list)
+            for ma, mb, mv in ms: tx[mv].append(t[ma:mb])
+            cand = {v: set().union(*[inv.get(x, set()) for x in set(xs)]) for v, xs in tx.items()}; allc = set().union(*cand.values()) if cand else set()
+            gid = {v: max(sorted(cs), key=lambda g: len(adj[g] & (allc - {g}))) for v, cs in cand.items() if cs}
+            sents = [(m.start(), m.end()) for m in _SENT.finditer(t)]
+            def sid(pos):
+                for k, (a, b) in enumerate(sents):
+                    if a <= pos < b: return k
+                return -1
+            E = {}
+            for ma, mb, mv in ms:
+                if mv not in gid: continue
+                g = gid[mv]; k = sid(ma); W = set(re.findall(r"[a-z]+", t[max(0, ma - 40):ma].lower())[-4:]) | set(re.findall(r"[a-z]+", t[mb:mb + 40].lower())[:4])
+                if g not in E: E[g] = [g, set(), tp.get(str(g), 'MISC') if tp.get(str(g), 'MISC') in _XC_TYPES else 'MISC', set(), (k, ma), 0]
+                E[g][1].add(k); E[g][3] |= W; E[g][4] = min(E[g][4], (k, ma)); E[g][5] += 1
+            out.append(([tuple(e) for e in E.values()], labf))
+    return out
+
+
+def _xc_readout(cfg, seen, vis):
+    """27 Dec kra186 READOUT - CROSS-SENTENCE PAIRS ON REAL PROSE, CONTEXT x STRUCTURE (local, embedded benchmark, labels from 131 documents: context alone says
+    WHETHER two entities in different sentences are related at precision 0.43-0.48, not WHICH relation, 0.12-0.13; adding a structure guess from the types and
+    each entity's own wording gave 0.06-0.15 - data-starved). Here both levels are trained on the DISTANT set (Wikidata labels, noisy): context = P(related)
+    of the pair's group (types, article subject, sentence distance, mention counts); structure = naive Bayes over relations + NONE from the types and the
+    words within 4 of each entity's mentions. Scored on the benchmark documents read: precision of the relation written and gold cross-sentence pairs found.
+    Nothing is written."""
+    t0 = time.time(); XC = _PM.get('XC')
+    if not XC or not XC['nlab']:
+        print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE | visit {vis + 1}] no distant training counts (distant set missing or inf_xc_readout off at load)", flush=True); return
+    Y = list(XC['cls']); ny = sum(XC['cls'].values()); C = len(Y)
+    if 'NONE' not in XC['cls']: print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE | visit {vis + 1}] no NONE pairs sampled", flush=True); return
+    tot = np.array([sum(XC['fc'][y].values()) for y in Y], float); Vn = len(set().union(*[XC['fc'][y].keys() for y in Y]))
+    prior = np.log(np.array([XC['cls'][y] for y in Y], float) / ny)
+    rows = []
+    for ents, labf in _xc_bench_docs(cfg, seen):
+        for ctx, a, b, gap, fa, fb, L in _xc_pairs(ents, labf):
+            n_ = XC['N'].get(ctx, 0)
+            if n_ < 5: continue
+            top_c = XC['R'][ctx].most_common(1)[0][0] if XC['R'].get(ctx) else None
+            rows.append((XC['H'][ctx] / n_, top_c, _xc_feats(a, b, gap, fa, fb), L))
+    if not rows: print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE | visit {vis + 1}] no scorable benchmark pairs", flush=True); return
+    FV = {}
+    for r in rows:
+        for f in r[2]: FV.setdefault(f, len(FV))
+    LL = np.zeros((len(FV), C))
+    for f, i in FV.items(): LL[i] = np.log((np.array([XC['fc'][y].get(f, 0) for y in Y], float) + 0.5) / (tot + 0.5 * Vn))
+    iN = Y.index('NONE'); T = []
+    for pc, top_c, fs, L in rows:
+        lp = prior + LL[[FV[f] for f in fs]].sum(0); lp -= lp.max(); p = np.exp(lp); p /= p.sum()
+        o = [j for j in np.argsort(-p) if j != iN][0]
+        T.append((pc, float(p[o]), float(p[iN]), bool(L), Y[o] in L, bool(top_c) and top_c in L))
+    T = np.array(T, float); gold = max(1.0, T[:, 3].sum()); res = []
+    for qc in (0.5, 0.3, 0.2):
+        m = T[:, 0] >= qc
+        seg = [f"context only (its group's commonest relation) {int(m.sum())} written, right {T[m, 5].mean() if m.any() else float('nan'):.2f}, found {int(T[m, 5].sum())} ({T[m, 5].sum() / gold:.1%})"]
+        for qt in (0.0, 0.5, 0.7):
+            mm = m & (T[:, 1] >= qt) & (T[:, 2] < 0.5)
+            if mm.any(): seg.append(f"+ structure (conf >= {qt}) {int(mm.sum())}, right {T[mm, 4].mean():.2f}, found {int(T[mm, 4].sum())} ({T[mm, 4].sum() / gold:.1%})")
+        res.append(f"CONTEXT >= {qc}: " + '; '.join(seg))
+    seg = []
+    for qt in (0.5, 0.7, 0.9):
+        mm = (T[:, 1] >= qt) & (T[:, 2] < 0.5)
+        if mm.any(): seg.append(f"conf >= {qt} {int(mm.sum())}, right {T[mm, 4].mean():.2f}, found {int(T[mm, 4].sum())} ({T[mm, 4].sum() / gold:.1%})")
+    res.append("STRUCTURE ONLY: " + '; '.join(seg))
+    print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE, REAL PROSE | visit {vis + 1}] (kra186 readout; trained on {XC['ndoc']} distant documents: {len(XC['N'])} context groups, "
+          f"{XC['nlab']} labelled pairs + {XC['nnone']} NONE, {C - 1} relations; local with 131 labelled documents: context 0.43-0.48 related, relation 0.12-0.13, "
+          f"+ structure 0.06-0.15) || benchmark cross-sentence pairs scored {len(T)}, gold-related {int(T[:, 3].sum())} || " + " || ".join(res) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 
 _XS_PRON = ('he', 'she', 'it', 'they', 'his', 'her', 'its', 'their')
@@ -818,6 +962,9 @@ def premises_readout(model, cfg, S_slot, vis):
     if int(getattr(cfg, 'inf_tv_readout', 0)):
         try: _tv_readout(cfg, RD, RB, vis)
         except Exception as e: _fail('inference.premises:tv'); print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_xc_readout', 0)):
+        try: _xc_readout(cfg, seen, vis)
+        except Exception as e: _fail('inference.premises:xc'); print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
         except Exception as e: _fail('inference.premises:typed'); print(f"  [TYPED INFERENCE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
