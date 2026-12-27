@@ -1938,6 +1938,10 @@ def _reading_readout(model, cfg, fs, hf, tr, te, Rte, txts, Si, greedy, f2, cap,
                 if e2['ans'] != e1['A']: ch.append((e1, e2))
         rs9 = np.random.RandomState(int(cfg.seed) + 9898); ch = [ch[i] for i in rs9.permutation(len(ch))[:300]] if ch else []
         def hop(qs):                                                           # recall + point -> answer bytes (None where the memory abstains)
+            hk_h = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))   # 27 Dec kra186 FIX: the passes read cap['h'];
+            try: return _hop(qs)                                               #   called later (the combined answer), the readout's hook was gone -> stale
+            finally: hk_h.remove()                                             #   states (GPU kra182 visit 3: IndexError, index 4 out of bounds for size 4)
+        def _hop(qs):
             with torch.no_grad(): R = query(qs)
             items, idx = [], []
             for i, (q, r) in enumerate(zip(qs, R)):
