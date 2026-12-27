@@ -717,6 +717,7 @@ class Config:
     inf_xc_readout=0               # kra186 READOUT (with inf_premises): cross-sentence pairs - context level (are they related) x structure level (which relation), trained on the distant set
     inf_xc_cap=300000              # kra186: at most this many labelled cross-sentence training pairs (and as many NONE) from the distant set
     inf_xc_docs=100000             # kra186: distant documents read for the cross-sentence training counts
+    inf_tp_readout=0               # kra187 READOUT (with inf_premises): linear probes on the trunk's passage codes - pronoun class (subject -> possessive), name gender, entity type against byte trigrams
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake
     inf_gist_rows=16               # kra173: recorded facts per wake step

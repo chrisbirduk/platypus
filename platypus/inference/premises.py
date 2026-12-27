@@ -965,6 +965,11 @@ def premises_readout(model, cfg, S_slot, vis):
     if int(getattr(cfg, 'inf_xc_readout', 0)):
         try: _xc_readout(cfg, seen, vis)
         except Exception as e: _fail('inference.premises:xc'); print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_tp_readout', 0)):                                 # kra187: what the trunk's states carry (pronoun class, gender, entity type)
+        try:
+            from platypus.inference.tprobe import tp_readout
+            tp_readout(model, cfg, vis)
+        except Exception as e: _fail('inference.premises:tp'); print(f"  [WHAT THE TRUNK CARRIES] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
         except Exception as e: _fail('inference.premises:typed'); print(f"  [TYPED INFERENCE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
