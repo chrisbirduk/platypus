@@ -187,6 +187,102 @@ def _kp_readout(cfg, RD, RB, vis, key=None):
           f"wordings learned {len(L)} (kmin {km}, purity {pu}) from {len(W)} labelled wordings || " + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 
+
+_XS_PRON = ('he', 'she', 'it', 'they', 'his', 'her', 'its', 'their')
+
+
+def _bench_xs_records(cfg, seen):
+    """27 Dec kra185: CROSS-SENTENCE records of the benchmark documents read (gold mentions): 'subj' = the article subject (its first mentioned entity) x an
+    entity in a later sentence; 'pron' = the same when that sentence begins with a pronoun; 'next' = an entity near the end of a sentence x one near the start of
+    the next. Each: (doc, kind, A name, B name, gid A, gid B, the word before B, type A, type B, gold relations of (A, B) with direction)"""
+    from platypus.inference.probes import _bench
+    from platypus.inference.compress import _BENCH_MENT
+    import zlib, base64
+    G = _bench(cfg); MT = json.loads(zlib.decompress(base64.b85decode(_BENCH_MENT)).decode('utf-8')); tp = G.get('ent_type', {})
+    RT = collections.defaultdict(set); inv = collections.defaultdict(set); adj = collections.defaultdict(set)
+    for h, t, fl, ps in G['rel']:
+        RT[(int(h), int(t))] |= set(ps); RT[(int(t), int(h))] |= {p + '^-1' for p in ps}; adj[int(h)].add(int(t)); adj[int(t)].add(int(h))
+    for e, n in G['ent_name'].items(): inv[n].add(int(e))
+    out = []
+    for d in seen:
+        for di, t in enumerate(G['docs'].get(str(d), [])):
+            ms = sorted(MT.get(str(d), [])[di] if di < len(MT.get(str(d), [])) else []); tx = collections.defaultdict(list)
+            for ma, mb, mv in ms: tx[mv].append(t[ma:mb])
+            cn = {v: collections.Counter(xs).most_common(1)[0][0] for v, xs in tx.items()}
+            cand = {v: set().union(*[inv.get(x, set()) for x in set(xs)]) for v, xs in tx.items()}; allc = set().union(*cand.values()) if cand else set()
+            gid = {v: max(sorted(cs), key=lambda g: len(adj[g] & (allc - {g}))) for v, cs in cand.items() if cs}
+            sents = [(m.start(), m.end()) for m in _SENT.finditer(t)]
+            def sid(pos):
+                for k, (a, b) in enumerate(sents):
+                    if a <= pos < b: return k
+                return -1
+            M = [(sid(a), a, b, v) for a, b, v in ms if v in gid]
+            if not M: continue
+            subv = M[0][3]; s0 = M[0][0]
+            def prev_word(a, s_):
+                w_ = re.findall(r"\w+|[^\w\s]", t[sents[s_][0]:a]); return w_[-1].lower() if w_ else '<start>'
+            def rec(kind, va, vb, a_b, s_b):
+                ga, gb = gid[va], gid[vb]
+                if ga == gb: return
+                out.append((f'b{d}.{di}', kind, cn[va], cn[vb], ga, gb, prev_word(a_b, s_b), tp.get(str(ga), 'X'), tp.get(str(gb), 'X'), RT.get((ga, gb), set())))
+            by = collections.defaultdict(list)
+            for s_, a, b, v in M: by[s_].append((a, b, v))
+            for s_, L in sorted(by.items()):
+                if s_ <= s0: continue
+                fw = re.findall(r"\w+", t[sents[s_][0]:sents[s_][1]])[:1]
+                kind = 'pron' if fw and fw[0].lower() in _XS_PRON else 'subj'
+                for a, b, v in L[:4]:
+                    if v != subv: rec(kind, subv, v, a, s_)
+                if s_ + 1 in by:
+                    for a, b, v in L[-3:]:
+                        for a2, b2, v2 in by[s_ + 1][:3]: rec('next', v, v2, a2, s_ + 1)
+    return out
+
+
+def _xs_readout(cfg, RD, seen, vis):
+    """27 Dec kra185 READOUT - CROSS-SENTENCE READING (71% of the benchmark gold pairs are never named in one sentence; local, gold mentions: the article subject
+    x every other entity is gold 0.39 of the time - twice the rate of same-sentence records - and reaches 26% of that gold; adjacent sentences 31% at 0.19).
+    RAW: each kind's candidates against gold. KNOWN PAIRS: the distant set's own wide records ('<pron>' = article subject x an entity of a pronoun-led sentence,
+    '<s>' = adjacent sentences; Wikidata labels as the memory stand-in) teach keys (type A, kind, the word before B, type B) with >= kmin known pairs and
+    purity; the benchmark's cross-sentence records in a learned key are proposed, with and without the answer check. Nothing is written."""
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; TYd = _PM.get('TY') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8))
+    from platypus.inference.probes import _bench
+    G = _bench(cfg); gold = {(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in G['rel']}
+    XB = _bench_xs_records(cfg, seen); ins = {(min(r[11], r[12]), max(r[11], r[12])) for r in _bench_records(cfg, seen) if r[11] >= 0 and r[12] >= 0}
+    xg = gold - ins; msg = []
+    for kind in ('subj', 'pron', 'next'):
+        P_ = {(min(r[4], r[5]), max(r[4], r[5])) for r in XB if r[1] == kind}
+        msg.append(f"RAW '{kind}': {len(P_)} pairs, gold {len(P_ & gold) / max(1, len(P_)):.2f}, cross-sentence gold reached {len((P_ & gold) - ins)} of {len(xg)}")
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    W = collections.defaultdict(collections.Counter); ANS = collections.defaultdict(set); nk = 0
+    for r in RD:
+        if r[5] < 13 or not r[6]: continue                                     # the wide records (length field 13+) whose pair the distant set labels
+        kind = 'pron' if '<pron>' in r[7] else ('next' if '<s>' in r[7] else None)
+        if kind is None: continue
+        ls = lab(r[1], r[2])
+        if not ls: continue
+        nk += 1; k_ = (TYd.get(r[1], 'X'), kind, r[4], TYd.get(r[2], 'X'))
+        for p_ in ls: W[k_][p_] += 1; ANS[p_].add(r[2])
+    L = {}
+    for k_, c_ in W.items():
+        p_, n_ = c_.most_common(1)[0]
+        if n_ >= km and n_ / sum(c_.values()) >= pu: L[k_] = p_
+    for chk in (False, True):
+        cand = {}
+        for r in XB:
+            kind = 'pron' if r[1] == 'pron' else ('next' if r[1] == 'next' else None)
+            if kind is None: continue
+            cue = '<s>' if (kind == 'next' and r[6] == '<start>') else ('<pron>' if (kind == 'pron' and r[6] in _XS_PRON) else r[6])   # the distant records' markers
+            k_ = (r[7], kind, cue, r[8])
+            if k_ not in L or (chk and r[3] not in ANS[L[k_]]): continue
+            kk = (r[4], L[k_], r[5]); cand[kk] = cand.get(kk, False) or (L[k_] in r[9])
+        cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
+        msg.append(f"KNOWN-PAIR KEYS{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(list(cand.values())) if cand else float('nan'):.2f}, "
+                   f"cross-sentence gold covered {len(cov - ins)} of {len(xg)}")
+    print(f"  [CROSS-SENTENCE READING | visit {vis + 1}] (kra185 readout; gold mentions; memory stand-in = {nk} labelled wide records of the distant set, keys learned {len(L)} "
+          f"(kmin {km}, purity {pu})) || " + " | ".join(msg) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
 def _fit(a, b, w, NN, NW, K, M, gn, gw, iters=15, al=0.1):
     """three-way block model by co-clustering (as tools/record_mdl.py), from the given classes"""
     one = np.ones(len(a)); r = np.random.RandomState(0)
@@ -527,6 +623,9 @@ def premises_readout(model, cfg, S_slot, vis):
             msg.append("INFERENCE A-C (distant labels; offline threshold: 0.13 at premises 0.38, 0.31 at 0.70): " + " | ".join(res))
         except Exception as e: _fail('inference.premises:infer'); msg.append(f"INFERENCE unavailable ({type(e).__name__}: {e})"[:160])
     print(f"  [PREMISES AT SCALE | visit {vis + 1}] " + " || ".join(msg) + f"  (trunk scoring {len(newd) + len(newb)} records {tsc:.0f} s; total {time.time() - t0:.0f} s)", flush=True)
+    if int(getattr(cfg, 'inf_xs_readout', 0)):
+        try: _xs_readout(cfg, RD, seen, vis)
+        except Exception as e: _fail('inference.premises:xs'); print(f"  [CROSS-SENTENCE READING] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_kp_readout', 0)):
         try: _kp_readout(cfg, RD, RB, vis)
         except Exception as e: _fail('inference.premises:kp'); print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
