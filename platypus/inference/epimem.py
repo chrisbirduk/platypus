@@ -2488,7 +2488,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 pt9 = '; ' + _ptr_fit(model, cfg, tr, Rtr9, txts, Si, cap, vis, excl=EX9, query=query); mk9('pointer fit')
             if pers9: _wq_store(model, cfg, query, cap, te, nrq, la, txts, Si, win, RA)
             mk9('memory kept for the next wake (lean)')
-            if RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0)):
+            ce9 = int(getattr(cfg, 'inf_epi_cloze_lean_every', 1)); cl9 = int(_EPI.get('cloze_lean_n', 0)); _EPI['cloze_lean_n'] = cl9 + 1   # kra187 SPEED (readout only)
+            if (RT9 or int(getattr(cfg, 'inf_epi_rt_cloze', 0))) and ce9 > 0 and cl9 % ce9 == 0:
                 try:
                     hk8 = model.blocks[-1].register_forward_hook(lambda m_, i_, o_: cap.__setitem__('h', o_.detach()))
                     _EPI['fzc'] = {} if int(getattr(cfg, 'inf_epi_ptr_fzcache', 0)) else None   # kra170 FEATURE CACHE for this sleep's readouts

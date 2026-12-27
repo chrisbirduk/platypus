@@ -695,9 +695,21 @@ def premises_readout(model, cfg, S_slot, vis):
     newb = [i for i, r in enumerate(RB) if (r[0], r[1], r[2], r[7]) not in SB]
     was = model.training; model.eval(); t1 = time.time()
     try:
-        if newd:
+        nsr9 = int(getattr(cfg, 'inf_premises_score_readout', 0))
+        if newd and nsr9 > 0 and str(getattr(cfg, 'inf_rti_policy', 'surprise')) == 'random' and len(newd) > nsr9:
+            # 27 Dec kra187 SPEED (GPU kra182 visit 2: 403k trunk passes, 181 s): under the random policy the real-text writes rank the scored pool by
+            #   scd['random'] only, so every new record joins the pool as before (same selection, same rs draws -> identical writes) but only a sample
+            #   of nsr9 is scored by the trunk, for the surprise readout (its own generator); unscored records carry the sample median
+            rr9 = np.random.RandomState(int(cfg.seed) + 4242 + vis); pick9 = sorted(rr9.choice(len(newd), nsr9, replace=False).tolist())
+            sc9 = [newd[k] for k in pick9]; SS9 = _PM.setdefault('sd_scored', set())
+            for i, v in zip(sc9, _cg_bits(model, wsl, [(RD[i][7].encode('utf-8', 'replace'), 1, len(RD[i][7].encode('utf-8', 'replace'))) for i in sc9], bs=256)):
+                SD[i] = float(v) / max(1, len(RD[i][7].encode('utf-8', 'replace')) - 1); SS9.add(i)
+            med9 = float(np.median([SD[i] for i in sc9])) if sc9 else 0.0
+            for i in newd:
+                if i not in SD: SD[i] = med9
+        elif newd:
             for i, v in zip(newd, _cg_bits(model, wsl, [(RD[i][7].encode('utf-8', 'replace'), 1, len(RD[i][7].encode('utf-8', 'replace'))) for i in newd], bs=256)):
-                SD[i] = float(v) / max(1, len(RD[i][7].encode('utf-8', 'replace')) - 1)
+                SD[i] = float(v) / max(1, len(RD[i][7].encode('utf-8', 'replace')) - 1); _PM.setdefault('sd_scored', set()).add(i)
         bysl = collections.defaultdict(list)
         for i in newb: bysl[int(S_slot(RB[i][8]))].append(i)
         for sl, ix in bysl.items():
@@ -720,6 +732,13 @@ def premises_readout(model, cfg, S_slot, vis):
     ixd = np.array(sorted(i for i in SD if i < nD), int); sd = np.array([SD[i] for i in ixd]); scd = None
     if len(ixd) >= 100:
         scd, txt = pol(ixd, y[ixd], sd)
+        SS9 = _PM.get('sd_scored', set())
+        if len(SS9) < len(ixd):                                                # kra187: surprise measured on the scored sample only (readout; own generator)
+            ixs = np.array(sorted(i for i in SS9 if i < nD), int); rq9 = np.random.RandomState(int(cfg.seed) + 4343 + vis)
+            if len(ixs) >= 100:
+                ss9 = np.array([SD[i] for i in ixs]); yy9 = y[ixs]; o9 = np.argsort(-ss9 + 1e-9 * rq9.rand(len(ss9)))
+                txt = (f"(pool of {len(ixd)}; SURPRISE on its scored sample of {len(ixs)}: top 5%/10%/25% {yy9[o9[:max(1, len(o9) // 20)]].mean():.2f}/{yy9[o9[:max(1, len(o9) // 10)]].mean():.2f}/"
+                       f"{yy9[o9[:max(1, len(o9) // 4)]].mean():.2f} AUC {_cg_auc(ss9[yy9], ss9[~yy9]):.3f}; the pool's surprise columns below are not meaningful) " + txt)
         msg.append(f"PREMISES, distant records scored {len(ixd)} (labelled {y[ixd].mean():.3f}) - related share kept at top 5%/10%/25%: {txt}")
     ixb = np.arange(nD, nD + len(RB)); sbv = np.array([SB.get((r[0], r[1], r[2], r[7]), np.nan) for r in RB])
     if len(RB) >= 100 and np.isfinite(sbv).all():

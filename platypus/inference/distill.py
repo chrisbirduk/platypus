@@ -2133,7 +2133,8 @@ def _dw_rollout(model, cfg, S_, S_slot, ents, held, D, vis):
             ok = [h[0][0] == ix[e['ans']] for e in rows for h in [hop(ix[e['A']], e['r'], 1)] if h]
             return f"{np.mean(ok):.2f} (n {len(ok)})" if ok else "n/a"
         one_hop = f"ONE HOP right: taught {acc1(fs[:400])} | held back {acc1([e for e in hf if e['A'] in ix and e['ans'] in ix and e['r'] in rx][:400])}"
-        if int(getattr(cfg, 'inf_rollout_ctx', 0)):                                 # kra157 (its own failure does not stop the rollout readout)
+        rc9 = int(model.__dict__.get('_rctx_n', 0)); model.__dict__['_rctx_n'] = rc9 + 1   # kra187: every Nth full sleep (readout only)
+        if int(getattr(cfg, 'inf_rollout_ctx', 0)) and rc9 % max(1, int(getattr(cfg, 'inf_rollout_ctx_every', 1))) == 0:   # kra157 (its own failure does not stop the rollout readout)
             try: _dw_rollout_ctx(model, cfg, S_, fs, hf, names, ix, rels, rx, E, objs, n_st, n_max, stop, vis)
             except Exception as e7: _fail('inference.distill:rollout_ctx'); print(f"  [GENERALISATION DIAGNOSTIC] unavailable ({type(e7).__name__}: {e7})"[:240], flush=True)
         subj = {}                                                             # kra155: names recorded as subjects of each relation (as the candidates are its recorded answers)
