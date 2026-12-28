@@ -126,3 +126,13 @@ class RTIBelief(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out): P._rti_belief(SimpleNamespace(seed=0, inf_rti_belief_prec=0.05, inf_rti_belief_n=50, inf_mdl_keep=1), 0, U, NI, G, set(), RD, HD, W)
         self.assertIn('BELIEFS KEPT BY BITS', out.getvalue()); self.assertIn('FADED BY BITS', out.getvalue())
+
+
+class SpanCriticalPeriod(unittest.TestCase):
+    """kra195: the span JEPA weight is inf_trunk_span in visit 1, then inf_trunk_span_after"""
+    def test_weight_by_visit(self):
+        from types import SimpleNamespace
+        from platypus.train import _tsj_w
+        c = SimpleNamespace(inf_trunk_span=0.3, inf_trunk_span_after=0.1)
+        self.assertAlmostEqual(_tsj_w(SimpleNamespace(_visit=0), c), 0.3); self.assertAlmostEqual(_tsj_w(SimpleNamespace(_visit=2), c), 0.1)
+        self.assertAlmostEqual(_tsj_w(SimpleNamespace(_visit=3), SimpleNamespace(inf_trunk_span=0.3, inf_trunk_span_after=-1.0)), 0.3)

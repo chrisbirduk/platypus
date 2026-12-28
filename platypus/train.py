@@ -203,6 +203,12 @@ def _tvc_w(model,cfg):
     w_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0); a_=float(getattr(cfg,'inf_trunk_vc_after',-1.0))
     return a_ if (a_>=0 and int(getattr(model,'_visit',0) or 0)>=1) else w_
 
+def _tsj_w(model,cfg):
+    """28 Dec kra195: the Stage 1 span JEPA weight this visit - inf_trunk_span in visit 1, then inf_trunk_span_after if >= 0 (a critical period,
+    as for the anti-collapse term: GPU kra193 at 0.3 throughout - span margin 0.35, Gutenberg forgetting +0.238 against +0.177 without it)"""
+    w_=float(getattr(cfg,'inf_trunk_span',0.0) or 0.0); a_=float(getattr(cfg,'inf_trunk_span_after',-1.0))
+    return a_ if (a_>=0 and int(getattr(model,'_visit',0) or 0)>=1) else w_
+
 def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     _t_dom=time.perf_counter(); model.__dict__['_tm']={'last':None,'acc':{},'n':0,'dc0':model.__dict__.get('_dcount',0)}; model.__dict__['_tm_dream']=0.0
     # OLD DOMAINS = every domain seen so far except the current one, ordered from least to most recently visited (single pass:
@@ -525,7 +531,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if _tsj_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
                 from platypus.inference.trunk_vc import span_jepa
                 _sj_=span_jepa(model,x,h_[:x.shape[0]],cfg,step)
-                if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_*_sj_)
+                if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
             _dw_=float(getattr(cfg,'inf_distill_wake',0.0))>0 and _rw_>0         # 10 Nov INTERLEAVED DISTILLATION: its rows run AFTER this step's backward (below)
             klm=0.0
             fk_=bool(cfg.fast_kl and getattr(model,'_hstk',None) is not None and cfg.shunt_kl_mode=='fixed')
@@ -764,7 +770,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 if float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)>0:              # kra192 STAGE 1 on the first domain too
                     from platypus.inference.trunk_vc import span_jepa
                     _sj_=span_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
-                    if _sj_ is not None: loss=loss+_iar('trunk span JEPA',float(cfg.inf_trunk_span)*_sj_)
+                    if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
             _tvh_=None
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)
             loss=loss+_iar('reconstruction',cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id)))
@@ -1212,7 +1218,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         tvc_report(int(getattr(model,'_visit',0) or 0)+1,_tvc_w(model,cfg))
     if float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)>0:
         from platypus.inference.trunk_vc import span_report
-        span_report(int(getattr(model,'_visit',0) or 0)+1,float(cfg.inf_trunk_span))
+        span_report(int(getattr(model,'_visit',0) or 0)+1,_tsj_w(model,cfg))
     return opt
 
 @torch.no_grad()
