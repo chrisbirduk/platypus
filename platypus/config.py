@@ -1405,6 +1405,7 @@ class Config:
     inf_rti_belief_prec=0.5         #     the cut: precision against the reader's own relational records of held-out documents
     inf_rti_belief_n=400            #     subjects per group
     inf_rti_belief_nullq=0.0        #   kra194: > 0 = the cut is this quantile of the null subjects' best energies (label-free), replacing the own-record cut
+    inf_rti_belief_cand=0           #   28 Dec kra196 READOUT: the belief path asked among co-occurring unrecorded names, on record if read elsewhere, else ranked by resource allocation
     inf_mdl_ledger=0                #   28 Dec kra194 READOUT (with inf_preq): the prequential code rate visit by visit, the old domains' held-out rate, and the links kept as beliefs
     inf_distill_refuse=0.0          #   12 Nov REFUSAL ROWS: share f in (0, 1) of each slot's question pool made of questions about FRESH names never read
                                     #     (taught wordings) answered with the refusal word 'unknown' (after R-Tuning); 0 = off

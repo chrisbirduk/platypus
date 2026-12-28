@@ -1542,6 +1542,54 @@ def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
           f"{np.mean(lab_c) if lab_c else float('nan'):.2f}); precision >= {FP:.2f} up to energy {th if th is None else round(th, 3)} (covers {cov / max(1, len(cal)):.2f}; "
           f"by the labels in the band {np.mean([c[2] for c in inb]) if inb else float('nan'):.2f}){crv}{ndesc} | random name pair labelled {base:.3f} ({time.time() - t0:.0f} s)", flush=True)
     for g, L in G_.items(): print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}]   " + line(g, L), flush=True)
+    if int(getattr(cfg, 'inf_rti_belief_cand', 0)):                            # 28 Dec kra196 READOUT: the question as the local tests (embedded Re-DocRED, 3 splits)
+        try: _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS)       #   say it should be asked
+        except Exception as e9:
+            _fail('inference.premises:rti_belief_cand'); print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+
+
+def _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS):
+    """28 Dec kra196 READOUT. Local tests (embedded Re-DocRED, three held-out splits): asked among ALL names the code's energy did not rank
+    correctness (GPU kra193: most confident 10% right 0.00); asked among the names the subject appeared with in documents READ but never
+    recorded as a pair, the top answer is right 0.25-0.38 and resource allocation ranks it (AUC 0.67-0.76; most confident tenth 0.47-0.69).
+    Confirmation by reading elsewhere was the strongest signal (right 0.59, 5x base). Here, for each subject: candidates = the names it
+    co-occurs with in held-out documents (read; their pairs left the graph); ON RECORD when the store has a relational record of the pair
+    in another document (confirmed by reading); else PROBABLY for the candidate with the highest resource allocation (shared partners
+    weighted 1 / their degree) when that is in the top quarter of all subjects' best scores (label-free), else NO ANSWER. Labels score only."""
+    t0 = time.time(); INV = {i: n for n, i in NI.items()}
+    coN = collections.defaultdict(set); dn = collections.defaultdict(set)
+    for i in np.where(HD)[0]: dn[RD[i][0]].update((RD[i][1], RD[i][2]))
+    for ns in dn.values():
+        ns = [n for n in ns if n in NI]
+        if len(ns) > 60: ns = sorted(ns)[:60]
+        for n in ns: coN[n].update(x for x in ns if x != n)
+    REC = set()
+    for i in np.where(~HD)[0]:
+        r = RD[i]
+        if r[1] != r[2] and 1 <= r[5] <= 8 and not _rret_listlike(r): REC.add(frozenset((r[1], r[2])))
+    deg = np.asarray(G.sum(1)).ravel(); iw = (1.0 / np.maximum(deg, 1)).astype(np.float32)
+    def best(A):
+        a = NI[A]; part = set(G[a].indices.tolist()); cs = [c for c in coN.get(A, ()) if NI[c] not in part]
+        if not cs: return None
+        rec = [c for c in cs if frozenset((A, c)) in REC]
+        if rec: return ('R', rec[0], 9.0)
+        ix = np.array([NI[c] for c in cs]); ra = np.asarray(G[ix].multiply(G[a].toarray()).multiply(iw[None, :]).sum(1)).ravel()
+        j = int(np.argmax(ra)); return ('S', cs[j], float(ra[j]))
+    subs = sorted(coN); rs.shuffle(subs); pool = [best(A) for A in subs[:2000]]
+    sv = [x[2] for x in pool if x is not None and x[0] == 'S' and x[2] > 0]; th = float(np.quantile(sv, 0.75)) if len(sv) >= 10 else None
+    wr = [(k, w) for k, w in W.items() if w.get('vis') == vis and k[0] in NI][:NS]
+    GR = {'subjects of WRITTEN inferences, right': [k[0] for k, w in wr if w.get('truth')], 'subjects of WRITTEN inferences, WRONG': [k[0] for k, w in wr if not w.get('truth')],
+          'random subjects with candidates': subs[:NS]}
+    print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}] (kra196 readout) answers among the names a subject appeared with in documents read but never recorded "
+          f"as a pair ({len(coN)} subjects) | ON RECORD = a relational record of the pair in another document ({len(REC)} pairs on record) | else PROBABLY = the top "
+          f"resource allocation, at or above the top quarter of all subjects' best ({th if th is None else round(th, 4)}), else NO ANSWER ({time.time() - t0:.0f} s)", flush=True)
+    for g, L in GR.items():
+        R = [(A, best(A)) for A in L]; R = [(A, b) for A, b in R if b is not None]
+        if not R: print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}]   {g}: none with candidates", flush=True); continue
+        on = [(A, b) for A, b in R if b[0] == 'R']; pr = [(A, b) for A, b in R if b[0] == 'S' and th is not None and b[2] >= th]
+        ok = lambda L_: f"{np.mean([frozenset((A, b[1])) in LAB for A, b in L_]):.2f}" if L_ else 'nan'
+        print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}]   {g} n {len(R)}: ON RECORD {len(on) / len(R):.2f} (right {ok(on)}) | PROBABLY {len(pr) / len(R):.2f} "
+              f"(right {ok(pr)}) | NO ANSWER {1 - (len(on) + len(pr)) / len(R):.2f} || top answer right by the labels, no cut {ok(R)}", flush=True)
 
 
 def _rret_key_held(cfg, A_, C_, tag):

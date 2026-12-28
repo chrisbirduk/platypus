@@ -136,3 +136,22 @@ class SpanCriticalPeriod(unittest.TestCase):
         c = SimpleNamespace(inf_trunk_span=0.3, inf_trunk_span_after=0.1)
         self.assertAlmostEqual(_tsj_w(SimpleNamespace(_visit=0), c), 0.3); self.assertAlmostEqual(_tsj_w(SimpleNamespace(_visit=2), c), 0.1)
         self.assertAlmostEqual(_tsj_w(SimpleNamespace(_visit=3), SimpleNamespace(inf_trunk_span=0.3, inf_trunk_span_after=-1.0)), 0.3)
+
+
+class RTIBeliefCand(unittest.TestCase):
+    """kra196: the candidate belief path runs, answers on record when read elsewhere, else by resource allocation"""
+    def test_runs(self):
+        import numpy as np, io, contextlib
+        from scipy.sparse import csr_matrix
+        from types import SimpleNamespace
+        from platypus.inference import premises as P
+        rs = np.random.RandomState(2); N = 80; names = [f'N{i}' for i in range(N)]; NI = {n: i for i, n in enumerate(names)}
+        U = rs.randn(N, 8).astype(np.float32); U /= np.linalg.norm(U, axis=1, keepdims=True)
+        G = csr_matrix((np.ones(300, np.float32), (rs.randint(0, N, 300), rs.randint(0, N, 300))), shape=(N, N)); G = (G + G.T).tocsr()
+        RD = [(d, names[rs.randint(N)], names[rs.randint(N)], 'is in', 0, 2, 0, 'x') for d in range(120)]; HD = np.array([d % 3 == 0 for d in range(120)])
+        LAB = {frozenset((names[i], names[i + 1])) for i in range(0, N - 1, 2)}
+        W = {(names[i], names[i + 3]): dict(vis=0, truth=bool(i % 2)) for i in range(30)}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            P._rti_belief(SimpleNamespace(seed=0, inf_rti_belief_prec=0.5, inf_rti_belief_n=50, inf_rti_belief_nullq=0.05, inf_rti_belief_cand=1), 0, U, NI, G, LAB, RD, HD, W)
+        self.assertIn('BELIEF PATH, CANDIDATES', out.getvalue()); self.assertNotIn('unavailable', out.getvalue())
