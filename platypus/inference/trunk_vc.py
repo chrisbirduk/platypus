@@ -41,5 +41,5 @@ def span_vc(h, cfg, step):
 def tvc_report(vis, w=None):
     a = _TVC.pop('acc', None)
     if not a or not a[3]: return
-    print(f"  [TRUNK VARIANCE/COVARIANCE | visit {vis}] (kra190, word-free: {a[3]} sampled steps" + (f", weight {w:g}" if w is not None else '') + ") term {a[0] / a[3]:.3f} | pooled byte spans: "
+    print(f"  [TRUNK VARIANCE/COVARIANCE | visit {vis}] (kra190, word-free: {a[3]} sampled steps" + (f", weight {w:g}" if w is not None else '') + f") term {a[0] / a[3]:.3f} | pooled byte spans: "
           f"effective rank {a[1] / a[3]:.1f}, anisotropy (norm of the mean direction, 1 = one direction) {a[2] / a[3]:.3f}", flush=True)

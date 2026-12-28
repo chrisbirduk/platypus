@@ -37,7 +37,7 @@ class TrunkVC(unittest.TestCase):
         self.assertAlmostEqual(v1, v2, places=3)                            # the same spans at 1000x the scale: the same term
         buf = io.StringIO()
         with redirect_stdout(buf): T.tvc_report(3)
-        self.assertIn('TRUNK VARIANCE/COVARIANCE | visit 3', buf.getvalue()); self.assertIn('effective rank', buf.getvalue())
+        self.assertIn('TRUNK VARIANCE/COVARIANCE | visit 3', buf.getvalue()); self.assertIn('effective rank', buf.getvalue()); self.assertNotIn('{', buf.getvalue())
 
     def test_off_by_default_and_hooked(self):
         from platypus.config import Config
