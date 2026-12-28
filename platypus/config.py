@@ -728,6 +728,7 @@ class Config:
     inf_trunk_vc_span=32           # kra190: bytes per pooled span
     inf_trunk_vc_after=-1.0        # kra190: >= 0 - the trunk variance/covariance weight from visit 2 on (critical period); -1 = inf_trunk_vc throughout
     wake_mem_every=0               # kra190 WAKE MEMORY PROFILE (readout): every N-th wake step, GPU memory allocated after each loss term, before / after the backward and after the distillation step (0 = off)
+    inf_kmc_rulej_null_shuffles=1  # kra191: > 1 - the rule-adoption null averages this many shuffles; below 20 examples a rule must beat the worst shuffle by 0.2 (not 3x one shuffle); a relation once found stays searched (planted examples as a fallback)
     kf_chunk=0                     # kra190 MEMORY: > 0 - the Fisher hook squares its fp32 input copy this many rows at a time (same statistics, other summation order; 0 = whole copy as before)
     inf_epi_recall_free=0          # kra190 MEMORY: 1 = after the wake-start precompute (every pool question recalled once), the episodic memory's GPU scope is let go for the rest of the wake (cache-only recall; the two-step closure dropped)
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)

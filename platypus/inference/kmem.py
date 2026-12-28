@@ -1956,11 +1956,13 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                         else: cand9 = list(rules.items()) + [(r3_, ('none', 'none')) for r3_ in (ph['grand'], ph['skip']) if ad9 and r3_ not in rules]   #   (no oracle list)
                         for r3, (r1g, r2g) in cand9:
                             ex = [(a, b) for a, b in rel9.get(r3, []) if a in NI and b in DP][:60]
-                            if len(ex) < 5 and int(getattr(cfg, 'inf_kmc_rulej_search', 0)) >= 2:   # 23 Nov kra45: the composites PLANTED in the domains read (kra44 local:
+                            FD9 = model.__dict__.setdefault('_rj_found', set()); nsh9 = int(getattr(cfg, 'inf_kmc_rulej_null_shuffles', 1) or 1)
+                            if len(ex) < 5 and (int(getattr(cfg, 'inf_kmc_rulej_search', 0)) >= 2 or (nsh9 > 1 and r3 in FD9)):   # 23 Nov kra45: the composites PLANTED in the domains read (kra44 local:
                                 kq = [k for k, v in ph.items() if v == r3]                         #   the reader records none under the rule's relation)
                                 ex = [(a_, b_) for (d_, s_, k_, a_, b_) in W['planted'] if k_ in kq and int(d_) in seen and a_ in NI and b_ in DP][:60]
                             if len(ex) < 5: continue
                             hs = torch.tensor([NI[a] for a, b in ex], device=Z.device); ans = [b for a, b in ex]; sh = list(np.random.RandomState(3).permutation(ans))
+                            shs9 = [sh] + [list(np.random.RandomState(3 + 17 * k_).permutation(ans)) for k_ in range(1, nsh9)]; bnk9 = [0.0] * nsh9   # 28 Dec kra191: nsh9 shuffles
                             best = None; bn = 0.0; n9 = 0; b19 = 0.0
                             with torch.no_grad():
                                 for ra in RL9:
@@ -1971,6 +1973,7 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                         else: ii = (F.normalize(app(OP[vv], v1), dim=-1) @ Z[DI].t()).argmax(-1)
                                         o9 = [DN[int(i)] for i in ii.tolist()]; n9 += 1
                                         acc = np.mean([o == a for o, a in zip(o9, ans)]); bn = max(bn, np.mean([o == a for o, a in zip(o9, sh)]))
+                                        if nsh9 > 1: bnk9 = [max(bk_, np.mean([o == a for o, a in zip(o9, sk_)])) for bk_, sk_ in zip(bnk9, shs9)]
                                         if best is None or acc > best[0]: best = (acc, prog)
                                         if len(prog) == 1: b19 = max(b19, acc)
                             tg3 = [(l, C) for (d, l, r3_, C) in tg if r3_ == r3 and l in NI]; rt9 = []
@@ -1982,7 +1985,11 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                             if ad9:                                            #   ADOPT a 2-relation program as the rule for r3 if it is right on 0.8+ of the recorded
                                 amin9 = float(getattr(cfg, 'inf_kmc_rulej_adopt_min', 0.8)); akeep9 = float(getattr(cfg, 'inf_kmc_rulej_adopt_keep', -1.0))
                                 if akeep9 >= 0 and r3 in RJ9 and tuple(RJ9[r3][:2]) == tuple(best[1]): amin9 = min(amin9, akeep9)   # 27 Dec kra189 HYSTERESIS: an adopted rule is KEPT
-                                ok9 = len(best[1]) == 2 and best[0] >= amin9 and best[0] >= 3 * max(bn, 0.05) and best[0] >= b19 + 0.2   #   while the same program stays right on keep+ of the examples
+                                if nsh9 > 1:                                   # 28 Dec kra191 SMALL-SAMPLE NULL: the null is the best of ALL searched programs on shuffled answers, so with
+                                    bn = float(np.mean(bnk9)); nul9 = max(bnk9) + 0.2 if len(ex) < 20 else 3 * max(bn, 0.05)   #   few examples it is inflated (GPU kra190 visit 2: 'grandchild'
+                                else: nul9 = 3 * max(bn, 0.05)                 #   right on 9 of 9, one shuffle's null 0.56 -> refused; the combined answer fell to 0.30 at visit 3).
+                                ok9 = len(best[1]) == 2 and best[0] >= amin9 and best[0] >= nul9 and best[0] >= b19 + 0.2   #   Now: the mean of nsh9 shuffles, and below 20 examples
+                                if len(best[1]) == 2 and best[0] >= amin9 and best[0] >= b19 + 0.2: FD9.add(r3)   #   beat the WORST shuffle by 0.2; a relation once found stays searched
                                 #   (GPU kra182/kra188 visit 3: the true rules fell to 0.72-0.79 on more examples (null 0.06-0.10), were dropped, and visit 4's combined answer fell to 0.40 answered)
                                 if ok9: RJ9[r3] = (best[1][0], best[1][1], float(best[0]), vis); nad9.append(r3)   #   null and 0.2 above every single relation (a paraphrase
                                 elif r3 in RJ9: RJ9.pop(r3)                    #   is not a rule); dropped when it no longer holds. Used from the next sleep on
