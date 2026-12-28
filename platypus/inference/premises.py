@@ -1517,6 +1517,12 @@ def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
         for st_, nm_ in (('confirmed', 'BELIEFS KEPT BY BITS'), ('faded', 'BELIEFS FADED BY BITS OR AGE')):   #   shortens the text read since its write)
             L_ = [(k, w) for k, w in W.items() if w.get('state') == st_ and k[0] in NI and k[1] in NI][:NS]
             G_[f"{nm_}, stored trace right by the labels {np.mean([bool(w.get('truth')) for k, w in L_]) if L_ else float('nan'):.2f} ({len(L_)})"] = [(A, C) for (A, C), w in L_]
+    NQ = float(getattr(cfg, 'inf_rti_belief_nullq', 0) or 0); ndesc = ''
+    if NQ > 0:                                                                 # kra194 NULL CUT (GPU kra193 visit 2: the own-record cut found no band - top answers
+        nl_ = nul_s[:NS]; ans_many(nl_); ne_ = [ans(A)[1] for A in nl_]       #   on own record 0.01 - yet the labels put written subjects' top answers at 0.13
+        if len(ne_) >= 10:                                                     #   against 0.01 for null subjects): the cut is the NQ quantile of the null subjects'
+            thn = float(np.quantile(ne_, NQ)); ndesc = f" | NULL CUT (kra194): the {NQ:.0%} quantile of {len(ne_)} null subjects' energies {thn:.3f}, used as the cut"
+            th = thn                                                           #   best energies (label-free: they have nothing unread behind them)
     def line(g, L):
         if not L: return f"{g}: none"
         rows = []; ans_many([A for A, C in L])
@@ -1534,7 +1540,7 @@ def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
           f"compressed fact table (codes of {len(NI)} names), never a partner the store recorded with A | LABEL-FREE CUT on own records ({len(HR)} relational records "
           f"of the held-out documents): calibration subjects {len(cal)}, top answer on own record {np.mean(ok_c) if ok_c else float('nan'):.2f} (by the labels "
           f"{np.mean(lab_c) if lab_c else float('nan'):.2f}); precision >= {FP:.2f} up to energy {th if th is None else round(th, 3)} (covers {cov / max(1, len(cal)):.2f}; "
-          f"by the labels in the band {np.mean([c[2] for c in inb]) if inb else float('nan'):.2f}){crv} | random name pair labelled {base:.3f} ({time.time() - t0:.0f} s)", flush=True)
+          f"by the labels in the band {np.mean([c[2] for c in inb]) if inb else float('nan'):.2f}){crv}{ndesc} | random name pair labelled {base:.3f} ({time.time() - t0:.0f} s)", flush=True)
     for g, L in G_.items(): print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}]   " + line(g, L), flush=True)
 
 
