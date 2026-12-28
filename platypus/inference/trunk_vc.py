@@ -65,12 +65,20 @@ def span_jepa(model, x, h, cfg, step):
         _SPJ['opt'] = torch.optim.Adam(P.parameters(), float(getattr(cfg, 'inf_trunk_span_lr', 3e-4)))
     elif P[0].weight.grad is not None:                                 # the previous call's backward has run: step the head
         _SPJ['opt'].step(); _SPJ['opt'].zero_grad(set_to_none=True)
-    s0 = int(torch.randint(4, T - L - gap, (1,))); mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95))
+    g_ = _SPJ.get('gen')                                               # 28 Dec review: its own generator, so the span draws do not shift the
+    if g_ is None:                                                     #   global random stream (batches, dreams) against a run without Stage 1
+        g_ = torch.Generator(); g_.manual_seed(int(getattr(cfg, 'seed', 0)) + 9192); _SPJ['gen'] = g_
+    s0 = int(torch.randint(4, T - L - gap, (1,), generator=g_)); mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95))
     xm = x[:nr].clone(); xm[:, s0:s0 + L] = mask_b
     from platypus.protection import _KF
     kf0 = _KF.get('on', False); _KF['on'] = False                     # the masked pass adds no protection statistics
+    sv_ = {k: getattr(model, k).clone() for k in ('emb_usage', 'emb_drive', 'emb_drive_ema', 'emb_drive_slow', 'emb_drive_peak') if torch.is_tensor(getattr(model, k, None))}
+    ngc_ = model.__dict__.pop('_ng_cur', None)                         # 28 Dec review: nor usage, drive or n-gram counts (the masked bytes are not text)
     try: hm = model.features(xm, nstat=nr)
-    finally: _KF['on'] = kf0
+    finally:
+        _KF['on'] = kf0
+        for k, v in sv_.items(): getattr(model, k).copy_(v)
+        if ngc_ is not None: model.__dict__['_ng_cur'] = ngc_
     q = hm[:, s0 + L + gap - 1].float()
     with torch.no_grad(): tz = F.layer_norm(h[:nr, s0:s0 + L].float().mean(1), (D,))
     pz = P(q); loss = F.smooth_l1_loss(pz, tz)
