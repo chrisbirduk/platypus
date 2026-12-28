@@ -1513,6 +1513,10 @@ def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
     hs = set(hsub); nul_s = [n for n in sorted(NI) if n not in hs and G[NI[n]].nnz >= 2]; rs.shuffle(nul_s)
     G_ = {'WRITTEN, right': [(A, C) for (A, C), w in wr if w.get('truth')], 'WRITTEN, WRONG': [(A, C) for (A, C), w in wr if not w.get('truth')],
           'NULL subjects (nothing unread behind them)': [(A, None) for A in nul_s[:NS]]}
+    if int(getattr(cfg, 'inf_mdl_keep', 0)):                                   # kra194: beliefs by their compression state (kra92 keep rule: kept when the link
+        for st_, nm_ in (('confirmed', 'BELIEFS KEPT BY BITS'), ('faded', 'BELIEFS FADED BY BITS OR AGE')):   #   shortens the text read since its write)
+            L_ = [(k, w) for k, w in W.items() if w.get('state') == st_ and k[0] in NI and k[1] in NI][:NS]
+            G_[f"{nm_}, stored trace right by the labels {np.mean([bool(w.get('truth')) for k, w in L_]) if L_ else float('nan'):.2f} ({len(L_)})"] = [(A, C) for (A, C), w in L_]
     def line(g, L):
         if not L: return f"{g}: none"
         rows = []; ans_many([A for A, C in L])

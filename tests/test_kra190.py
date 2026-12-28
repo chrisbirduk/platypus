@@ -112,3 +112,17 @@ class RTIBelief(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out): P._rti_belief(cfg, 0, U, NI, G, LAB, RD, HD, W)
         txt = out.getvalue(); self.assertIn('REAL-TEXT BELIEF PATH', txt); self.assertIn('WRITTEN, right', txt); self.assertIn('NULL subjects', txt)
+
+    def test_belief_states_split(self):
+        import numpy as np, io, contextlib
+        from scipy.sparse import csr_matrix
+        from types import SimpleNamespace
+        from platypus.inference import premises as P
+        rs = np.random.RandomState(1); N = 50; names = [f'N{i}' for i in range(N)]; NI = {n: i for i, n in enumerate(names)}
+        U = rs.randn(N, 8).astype(np.float32); U /= np.linalg.norm(U, axis=1, keepdims=True)
+        G = csr_matrix((np.ones(100, np.float32), (rs.randint(0, N, 100), rs.randint(0, N, 100))), shape=(N, N)); G = G + G.T
+        RD = [(d, names[rs.randint(N)], names[rs.randint(N)], 'is in', 0, 2, 0, 'x') for d in range(60)]; HD = np.array([d % 2 == 0 for d in range(60)])
+        W = {(names[i], names[i + 2]): dict(vis=0, truth=bool(i % 2), state=('confirmed' if i < 10 else 'faded')) for i in range(20)}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): P._rti_belief(SimpleNamespace(seed=0, inf_rti_belief_prec=0.05, inf_rti_belief_n=50, inf_mdl_keep=1), 0, U, NI, G, set(), RD, HD, W)
+        self.assertIn('BELIEFS KEPT BY BITS', out.getvalue()); self.assertIn('FADED BY BITS', out.getvalue())

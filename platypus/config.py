@@ -1403,6 +1403,7 @@ class Config:
     inf_rti_belief=0                #   28 Dec kra193 READOUT: real-text inferences answered from the compressed fact table (latent traces) behind a label-free cut calibrated on own records
     inf_rti_belief_prec=0.5         #     the cut: precision against the reader's own relational records of held-out documents
     inf_rti_belief_n=400            #     subjects per group
+    inf_mdl_ledger=0                #   28 Dec kra194 READOUT (with inf_preq): the prequential code rate visit by visit, the old domains' held-out rate, and the links kept as beliefs
     inf_distill_refuse=0.0          #   12 Nov REFUSAL ROWS: share f in (0, 1) of each slot's question pool made of questions about FRESH names never read
                                     #     (taught wordings) answered with the refusal word 'unknown' (after R-Tuning); 0 = off
     inf_distill_bench_recall=1      #   12 Nov READOUT (with inf_bench): REAL-TEXT RECALL from the weights of benchmark relations in documents read
