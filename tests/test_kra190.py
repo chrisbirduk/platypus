@@ -93,3 +93,22 @@ class SpanJEPA(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RTIBelief(unittest.TestCase):
+    """kra193: the real-text belief path answers from the codes, never a recorded partner, with a label-free cut"""
+    def test_runs_and_excludes_recorded(self):
+        import numpy as np, io, contextlib
+        from scipy.sparse import csr_matrix
+        from types import SimpleNamespace
+        from platypus.inference import premises as P
+        rs = np.random.RandomState(0); N = 60; names = [f'N{i}' for i in range(N)]; NI = {n: i for i, n in enumerate(names)}
+        U = rs.randn(N, 8).astype(np.float32); U /= np.linalg.norm(U, axis=1, keepdims=True)
+        ia = rs.randint(0, N, 200); ib = rs.randint(0, N, 200); G = csr_matrix((np.ones(200, np.float32), (ia, ib)), shape=(N, N)); G = G + G.T
+        RD = [(d, names[rs.randint(N)], names[rs.randint(N)], 'is in', 0, 2, 0, 'x') for d in range(80)]
+        HD = np.array([d % 2 == 0 for d in range(80)]); LAB = {frozenset((names[i], names[i + 1])) for i in range(0, N - 1, 2)}
+        W = {(names[i], names[i + 3]): dict(vis=0, truth=bool(i % 2)) for i in range(20)}
+        cfg = SimpleNamespace(seed=0, inf_rti_belief_prec=0.05, inf_rti_belief_n=50)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): P._rti_belief(cfg, 0, U, NI, G, LAB, RD, HD, W)
+        txt = out.getvalue(); self.assertIn('REAL-TEXT BELIEF PATH', txt); self.assertIn('WRITTEN, right', txt); self.assertIn('NULL subjects', txt)

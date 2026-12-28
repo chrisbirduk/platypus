@@ -1468,6 +1468,70 @@ def _rcode_step(model, cfg, S_slot, seen, RD, vis):
           f"{len(co)} documents, and every record pairing two names of one of them) -> CODES {k} dims ({t1:.0f} s) | candidates never stated together {len(ks)} "
           f"(labelled {yy.mean():.3f}) || " + " || ".join([line(np.ones(len(sub), bool), 'ALL'), line(cn_ > 0, 'WITH A BRIDGE'), line(cn_ == 0, 'NO BRIDGE')])
           + selmsg + f" || WROTE the top {len(wr)} by {sel_}{(' among |log degree ratio| > %g' % float(getattr(cfg, 'inf_rcode_asym', 0.0))) if float(getattr(cfg, 'inf_rcode_asym', 0.0)) > 0 else ''}: right {np.mean(wr) if wr else float('nan'):.3f} ({len(W)} in all) ({time.time() - t0:.0f} s)", flush=True)
+    if int(getattr(cfg, 'inf_rti_belief', 0)):                                # 28 Dec kra193 READOUT: real-text inferences answered from the latent traces (kra88 design kept:
+        try: _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W)                 #   nothing taught to the trunk)
+        except Exception as e9:
+            _fail('inference.premises:rti_belief'); print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+
+
+def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
+    """28 Dec kra193 READOUT, THE REAL-TEXT BELIEF PATH (the kra88 design: real-text inferences are never taught to the trunk; belief lives in the
+    latent traces). The trace is the compressed fact table: a code per name from the store's record graph (no labels). A question 'A is connected
+    to ?' is answered from it: the name with the most similar code, among names never recorded with A (so the answer is never one the store
+    read), at energy 1 - cosine. ON RECORD is not used here (every candidate is unrecorded by construction); PROBABLY when the energy lies at or
+    below a LABEL-FREE cut, else NO ANSWER. The cut is calibrated on the system's OWN RECORDS: in the held-out documents (whose records left the
+    graph) the reader's relational records (a short relational wording, not a list) are the system's own truth; the cut is the largest energy
+    at which the top answers of their subjects stay at or above inf_rti_belief_prec against them. The distant labels score the answers
+    (evaluation only). Groups: subjects of WRITTEN inferences (held back, none taught; right / wrong by the labels), CALIBRATION subjects, and
+    NULL subjects (in the graph, but in no held-out document, so every partner they have was read and excluded: a PROBABLY answer there is a
+    belief with nothing behind it; labelled at the base rate)."""
+    t0 = time.time(); FP = float(getattr(cfg, 'inf_rti_belief_prec', 0.5) or 0.5); NS = int(getattr(cfg, 'inf_rti_belief_n', 400) or 400)
+    rs = np.random.RandomState(int(cfg.seed) + 7193 + vis); INV = {i: n for n, i in NI.items()}; G = G.tocsr()
+    HR = set(); hsub = collections.Counter()
+    for i in np.where(HD)[0]:
+        r = RD[i]
+        if r[1] == r[2] or not (1 <= r[5] <= 8) or _rret_listlike(r) or r[1] not in NI or r[2] not in NI: continue
+        HR.add(frozenset((r[1], r[2]))); hsub[r[1]] += 1; hsub[r[2]] += 1
+    AC = {}
+    def ans_many(As):                                                          # batched: one (names x 64) product per chunk
+        As = [A for A in As if A not in AC]
+        for s0 in range(0, len(As), 64):
+            ch = As[s0:s0 + 64]; ix = np.array([NI[A] for A in ch]); SV = U @ U[ix].T
+            for c, (A, a) in enumerate(zip(ch, ix)):
+                sv = SV[:, c].copy(); sv[a] = -9.0; sv[G[a].indices] = -9.0; j = int(np.argmax(sv)); AC[A] = (INV[j], 1.0 - float(sv[j]))
+    def ans(A):
+        if A not in AC: ans_many([A])
+        return AC[A]
+    cal_s = sorted(hsub)[:]; rs.shuffle(cal_s); cal = []; ans_many(cal_s[:NS])
+    for A in cal_s[:NS]:
+        b, e = ans(A); cal.append((e, frozenset((A, b)) in HR, frozenset((A, b)) in LAB))
+    cal.sort(key=lambda x: x[0]); th = None; h = 0; cov = 0
+    for j, (e, o, l) in enumerate(cal, 1):
+        h += o
+        if j >= 10 and h / j >= FP: th = e; cov = j
+    wr = [(k, w) for k, w in W.items() if w.get('vis') == vis and k[0] in NI and k[1] in NI][:NS]
+    hs = set(hsub); nul_s = [n for n in sorted(NI) if n not in hs and G[NI[n]].nnz >= 2]; rs.shuffle(nul_s)
+    G_ = {'WRITTEN, right': [(A, C) for (A, C), w in wr if w.get('truth')], 'WRITTEN, WRONG': [(A, C) for (A, C), w in wr if not w.get('truth')],
+          'NULL subjects (nothing unread behind them)': [(A, None) for A in nul_s[:NS]]}
+    def line(g, L):
+        if not L: return f"{g}: none"
+        rows = []; ans_many([A for A, C in L])
+        for A, C in L:
+            b, e = ans(A); rows.append((e, b, frozenset((A, b)) in LAB, C is not None and b == C))
+        pr = [r for r in rows if th is not None and r[0] <= th]
+        return (f"{g} n {len(rows)}: PROBABLY {len(pr) / len(rows):.2f}" + (f" (right by the labels {np.mean([r[2] for r in pr]):.2f})" if pr else '')
+                + f" | NO ANSWER {1 - len(pr) / len(rows):.2f} | top answer right by the labels, no cut {np.mean([r[2] for r in rows]):.2f}"
+                + (f" | top answer = the written partner {np.mean([r[3] for r in rows]):.2f}" if C is not None else ''))
+    base = np.mean([frozenset(c) in LAB for c in [(INV[int(a)], INV[int(b)]) for a, b in rs.randint(0, len(NI), (2000, 2))]])
+    ok_c = [o for e, o, l in cal]; lab_c = [l for e, o, l in cal]; inb = [c for c in cal if th is not None and c[0] <= th]
+    crv = " | by energy, the most confident 10 / 25 / 50%: on own record " + " / ".join(f"{np.mean(ok_c[:max(1, len(cal) * q // 100)]):.2f}" for q in (10, 25, 50)) + \
+          ", by the labels " + " / ".join(f"{np.mean(lab_c[:max(1, len(cal) * q // 100)]):.2f}" for q in (10, 25, 50)) if cal else ''
+    print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}] (kra193 readout; kra88 kept: no real-text inference is taught) answers 'A is connected to ?' from the "
+          f"compressed fact table (codes of {len(NI)} names), never a partner the store recorded with A | LABEL-FREE CUT on own records ({len(HR)} relational records "
+          f"of the held-out documents): calibration subjects {len(cal)}, top answer on own record {np.mean(ok_c) if ok_c else float('nan'):.2f} (by the labels "
+          f"{np.mean(lab_c) if lab_c else float('nan'):.2f}); precision >= {FP:.2f} up to energy {th if th is None else round(th, 3)} (covers {cov / max(1, len(cal)):.2f}; "
+          f"by the labels in the band {np.mean([c[2] for c in inb]) if inb else float('nan'):.2f}){crv} | random name pair labelled {base:.3f} ({time.time() - t0:.0f} s)", flush=True)
+    for g, L in G_.items(): print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}]   " + line(g, L), flush=True)
 
 
 def _rret_key_held(cfg, A_, C_, tag):

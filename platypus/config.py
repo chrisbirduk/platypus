@@ -1400,6 +1400,9 @@ class Config:
     inf_rti_evidence=0              #   13 Nov EVIDENCE REPLAY (MODEL CHANGE when on): the premise statements of written inferences join the real-text replay pool
     inf_rti_novel=0                 #     NOVELTY (A and C never together in anything the trunk reads: benchmark documents, replayed spans): 1 = write only those, 2 = tag and report apart
     inf_rti_ctl=0.0                 #     held-back share of written inferences by their own hash (0 = the question pool's fifth)
+    inf_rti_belief=0                #   28 Dec kra193 READOUT: real-text inferences answered from the compressed fact table (latent traces) behind a label-free cut calibrated on own records
+    inf_rti_belief_prec=0.5         #     the cut: precision against the reader's own relational records of held-out documents
+    inf_rti_belief_n=400            #     subjects per group
     inf_distill_refuse=0.0          #   12 Nov REFUSAL ROWS: share f in (0, 1) of each slot's question pool made of questions about FRESH names never read
                                     #     (taught wordings) answered with the refusal word 'unknown' (after R-Tuning); 0 = off
     inf_distill_bench_recall=1      #   12 Nov READOUT (with inf_bench): REAL-TEXT RECALL from the weights of benchmark relations in documents read
