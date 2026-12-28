@@ -66,5 +66,30 @@ class FisherChunk(unittest.TestCase):
             for u, v in zip(a, b): self.assertTrue(torch.allclose(u, v, rtol=1e-5, atol=1e-4), (md, float((u - v).abs().max())))
 
 
+@unittest.skipUnless(HAVE, 'needs torch')
+class SpanJEPA(unittest.TestCase):
+    def test_loss_grad_head_step_report(self):
+        from platypus.inference import trunk_vc as T
+        class M(torch.nn.Module):
+            def __init__(s): super().__init__(); s.e = torch.nn.Embedding(256, 32); s.g = torch.nn.GRU(32, 32, batch_first=True)
+            def features(s, x, route=None, nstat=None): return s.g(s.e(x))[0]
+        class C: inf_trunk_span_rows = 0.25; inf_trunk_span_len = 8; inf_trunk_span_gap = 4; inf_trunk_span_byte = 95; inf_trunk_span_lr = 1e-3
+        torch.manual_seed(0); m = M(); x = torch.randint(0, 256, (16, 64)); T._SPJ.clear()
+        h = m.features(x); l1 = T.span_jepa(m, x, h, C(), 0)
+        self.assertTrue(torch.isfinite(l1)); l1.backward()
+        self.assertGreater(float(m.e.weight.grad.abs().sum()), 0)                # the masked pass trains the trunk
+        w0 = T._SPJ['P'][0].weight.detach().clone()
+        l2 = T.span_jepa(m, x, m.features(x), C(), 1)                           # the head steps at the next call
+        self.assertFalse(torch.equal(w0, T._SPJ['P'][0].weight.detach()))
+        self.assertIsNone(T.span_jepa(m, x[:, :10], m.features(x[:, :10]), C(), 2))   # too short: no term
+        buf = io.StringIO()
+        with redirect_stdout(buf): T.span_report(2, 0.3)
+        self.assertIn('TRUNK SPAN JEPA | visit 2', buf.getvalue()); self.assertNotIn('{', buf.getvalue())
+
+    def test_off_by_default(self):
+        from platypus.config import Config
+        self.assertEqual(float(Config().inf_trunk_span), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()

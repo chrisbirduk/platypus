@@ -727,6 +727,12 @@ class Config:
     inf_trunk_vc=0.0               # 27 Dec kra190 MODEL CHANGE: weight of the word-free TRUNK VARIANCE/COVARIANCE term on real-text byte spans (inference.trunk_vc; 0 = off)
     inf_trunk_vc_span=32           # kra190: bytes per pooled span
     inf_trunk_vc_after=-1.0        # kra190: >= 0 - the trunk variance/covariance weight from visit 2 on (critical period); -1 = inf_trunk_vc throughout
+    inf_trunk_span=0.0             # 28 Dec kra192 STAGE 1 MODEL CHANGE: weight of the trunk SPAN JEPA (inference.trunk_vc.span_jepa; 0 = off)
+    inf_trunk_span_rows=0.25       # kra192: share of the real rows given the masked pass
+    inf_trunk_span_len=16          # kra192: bytes masked
+    inf_trunk_span_gap=4           # kra192: the predicting state sits this many bytes after the span
+    inf_trunk_span_byte=95         # kra192: the mask byte ('_')
+    inf_trunk_span_lr=3e-4         # kra192: the predictor head's own Adam rate
     wake_mem_every=0               # kra190 WAKE MEMORY PROFILE (readout): every N-th wake step, GPU memory allocated after each loss term, before / after the backward and after the distillation step (0 = off)
     inf_kmc_rulej_null_shuffles=1  # kra191: > 1 - the rule-adoption null averages this many shuffles; below 20 examples a rule must beat the worst shuffle by 0.2 (not 3x one shuffle); a relation once found stays searched (planted examples as a fallback)
     kf_chunk=0                     # kra190 MEMORY: > 0 - the Fisher hook squares its fp32 input copy this many rows at a time (same statistics, other summation order; 0 = whole copy as before)

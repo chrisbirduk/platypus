@@ -43,3 +43,47 @@ def tvc_report(vis, w=None):
     if not a or not a[3]: return
     print(f"  [TRUNK VARIANCE/COVARIANCE | visit {vis}] (kra190, word-free: {a[3]} sampled steps" + (f", weight {w:g}" if w is not None else '') + f") term {a[0] / a[3]:.3f} | pooled byte spans: "
           f"effective rank {a[1] / a[3]:.1f}, anisotropy (norm of the mean direction, 1 = one direction) {a[2] / a[3]:.3f}", flush=True)
+
+
+# ---------------- 28 Dec kra192 STAGE 1: SPAN JEPA IN THE TRUNK (inf_trunk_span) ----------------
+# Local toys (trunk_jepa_span.py, 3 seeds): a random 16-byte span of a few real rows is masked; the trunk state a few bytes AFTER the span predicts
+# the span's pooled, layer-normed latent from the live trunk on the unmasked text (online target, gradient stopped - no trunk copy), with the
+# anti-collapse term on: forgetting -14 to -16 pct (quarter rows -10 pct), bits about -2.5 pct, structure probes modestly up. Without anti-collapse
+# span prediction did nothing. The predictor head lives outside the model's parameters with its own Adam (stepped one call later, after the backward).
+_SPJ = {}
+
+
+def span_jepa(model, x, h, cfg, step):
+    """x (B, T) real bytes, h (B, T, D) their trunk states (with grad). Returns the span JEPA loss or None."""
+    import torch.nn as nn
+    nr = max(1, int(round(x.shape[0] * float(getattr(cfg, 'inf_trunk_span_rows', 0.25)))))
+    L = int(getattr(cfg, 'inf_trunk_span_len', 16)); gap = int(getattr(cfg, 'inf_trunk_span_gap', 4)); T = x.shape[1]; D = h.shape[-1]
+    if T < L + gap + 8: return None
+    P = _SPJ.get('P')
+    if P is None or P[0].in_features != D:
+        P = nn.Sequential(nn.Linear(D, 1024), nn.GELU(), nn.Linear(1024, D)).to(h.device); _SPJ['P'] = P
+        _SPJ['opt'] = torch.optim.Adam(P.parameters(), float(getattr(cfg, 'inf_trunk_span_lr', 3e-4)))
+    elif P[0].weight.grad is not None:                                 # the previous call's backward has run: step the head
+        _SPJ['opt'].step(); _SPJ['opt'].zero_grad(set_to_none=True)
+    s0 = int(torch.randint(4, T - L - gap, (1,))); mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95))
+    xm = x[:nr].clone(); xm[:, s0:s0 + L] = mask_b
+    from platypus.protection import _KF
+    kf0 = _KF.get('on', False); _KF['on'] = False                     # the masked pass adds no protection statistics
+    try: hm = model.features(xm, nstat=nr)
+    finally: _KF['on'] = kf0
+    q = hm[:, s0 + L + gap - 1].float()
+    with torch.no_grad(): tz = F.layer_norm(h[:nr, s0:s0 + L].float().mean(1), (D,))
+    pz = P(q); loss = F.smooth_l1_loss(pz, tz)
+    if step % 50 == 0:
+        with torch.no_grad():
+            pn = F.normalize(pz.detach(), dim=-1); tn = F.normalize(tz, dim=-1); cos = float((pn * tn).sum(-1).mean())
+            sh = float((pn * tn.roll(1, 0)).sum(-1).mean()) if nr > 1 else float('nan')
+            a = _SPJ.setdefault('acc', [0.0, 0.0, 0.0, 0]); a[0] += float(loss.detach()); a[1] += cos; a[2] += sh; a[3] += 1
+    return loss
+
+
+def span_report(vis, w):
+    a = _SPJ.pop('acc', None)
+    if not a or not a[3]: return
+    print(f"  [TRUNK SPAN JEPA | visit {vis}] (kra192, word-free: {a[3]} sampled steps, weight {w:g}) loss {a[0] / a[3]:.3f} | "
+          f"prediction vs target cosine {a[1] / a[3]:.3f} (another row's span {a[2] / a[3]:.3f})", flush=True)
