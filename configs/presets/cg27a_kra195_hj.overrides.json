@@ -836,7 +836,7 @@
  "inf_kmc_rulej_null_shuffles": 8,
  "_kra191_w03": "kra191 = kra190 + SMALL-SAMPLE RULE NULL (inf_kmc_rulej_null_shuffles 8: the adoption null averages 8 shuffles; below 20 examples a rule must beat the highest shuffled null by 0.2 instead of 3x one shuffle; a relation once found stays searched. GPU kra190 visit 2: grandchild = child o child right on 9 of 9 but one shuffle gave a null of 0.56, so it was refused and the combined held-back answer fell to 0.30 at visit 3, against 1.00 in kra188) + ARM W03: the trunk term after visit 1 at 0.03 instead of 0.01 (kra190: anisotropy relaxed 0.74 -> 0.80-0.84 at 0.01 and the forgetting gain narrowed from -82 to -34 pct)",
  "inf_trunk_span": 0.3,
- "inf_trunk_span_rows": 0.25,
+ "inf_trunk_span_rows": 0.125,
  "inf_trunk_span_len": 16,
  "inf_trunk_span_gap": 4,
  "_kra192": "kra192 = kra191_w03 (trunk anti-collapse 0.1 in visit 1 then 0.03; small-sample rule null) + STAGE 1 SPAN JEPA IN THE TRUNK (inf_trunk_span 0.3: a random 16-byte span of a quarter of the real rows masked; the state 4 bytes after it predicts the pooled, layer-normed latent of the span from the live trunk, gradient stopped, no trunk copy; local toys with anti-collapse: forgetting -14 to -16 pct, quarter rows -10 pct, structure probes modestly up). GPU kra191_w03 visit 3 against kra188: Gutenberg forgetting -49 pct, Wikipedia -27 pct, mean held-out BPC -0.031, both rules held, combined answer 1.00. About +3 GB at the wake peak: needs the 95 GB card.",
@@ -851,5 +851,6 @@
  "inf_rti_belief_nullq": 0.05,
  "_kra194_nullq": "GPU kra193 visit 2: the own-record cut found no confident band (top answers on own record 0.01), but by the labels the top answers of written subjects were right 0.13 against 0.01 for null subjects: the cut is now the 5 pct quantile of the null subjects best energies (label-free).",
  "inf_trunk_span_after": 0.1,
- "_kra195": "kra195 = kra194 (MDL readouts, beliefs kept by bits, null cut on the belief path) + STAGE 1 WITH A CRITICAL PERIOD: span JEPA 0.3 in visit 1, then 0.1 (inf_trunk_span_after), like the anti-collapse term; plus the review fixes (own random generator; the masked pass leaves usage and n-gram counts alone). GPU kra193 at 0.3 throughout: visit 1 Gutenberg 1.965 against 1.973, span margin 0.35 by visit 3, but Gutenberg forgetting +0.238 against +0.177 for kra191_w03."
+ "_kra195": "kra195 = kra194 (MDL readouts, beliefs kept by bits, null cut on the belief path) + STAGE 1 WITH A CRITICAL PERIOD: span JEPA 0.3 in visit 1, then 0.1 (inf_trunk_span_after), like the anti-collapse term; plus the review fixes (own random generator; the masked pass leaves usage and n-gram counts alone). GPU kra193 at 0.3 throughout: visit 1 Gutenberg 1.965 against 1.973, span margin 0.35 by visit 3, but Gutenberg forgetting +0.238 against +0.177 for kra191_w03.",
+ "_kra195_rows": "GPU kra193 visit 5 start: allocator OOM warning (free 20 MB of 95 GB) with the masked pass on a quarter of the rows (+6.2 GB at the wake peak, 82.9 GB at visit 4): kra195 masks an eighth of the rows (+3.1 GB)."
 }
