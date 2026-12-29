@@ -532,6 +532,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 from platypus.inference.trunk_vc import span_jepa
                 _sj_=span_jepa(model,x,h_[:x.shape[0]],cfg,step)
                 if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
+            _trf_=float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)                    # 29 Dec kra197: REFERENT JEPA in the trunk (inference.trunk_vc; off by default)
+            if _trf_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
+                from platypus.inference.trunk_vc import ref_jepa
+                _rj_=ref_jepa(model,x,h_[:x.shape[0]],cfg,step)
+                if _rj_ is not None: loss=loss+_iar('trunk referent JEPA',_trf_*_rj_)
             _dw_=float(getattr(cfg,'inf_distill_wake',0.0))>0 and _rw_>0         # 10 Nov INTERLEAVED DISTILLATION: its rows run AFTER this step's backward (below)
             klm=0.0
             fk_=bool(cfg.fast_kl and getattr(model,'_hstk',None) is not None and cfg.shunt_kl_mode=='fixed')
@@ -771,6 +776,10 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                     from platypus.inference.trunk_vc import span_jepa
                     _sj_=span_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
                     if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
+                if float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)>0:               # kra197 referent JEPA on the first domain too
+                    from platypus.inference.trunk_vc import ref_jepa
+                    _rj_=ref_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
+                    if _rj_ is not None: loss=loss+_iar('trunk referent JEPA',float(cfg.inf_trunk_ref)*_rj_)
             _tvh_=None
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)
             loss=loss+_iar('reconstruction',cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id)))
@@ -1219,6 +1228,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)>0:
         from platypus.inference.trunk_vc import span_report
         span_report(int(getattr(model,'_visit',0) or 0)+1,_tsj_w(model,cfg))
+    if float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)>0:
+        from platypus.inference.trunk_vc import ref_report
+        ref_report(int(getattr(model,'_visit',0) or 0)+1,float(cfg.inf_trunk_ref))
     return opt
 
 @torch.no_grad()

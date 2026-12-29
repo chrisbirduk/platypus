@@ -734,6 +734,12 @@ class Config:
     inf_trunk_span_byte=95         # kra192: the mask byte ('_')
     inf_trunk_span_lr=3e-4         # kra192: the predictor head's own Adam rate
     inf_trunk_span_after=-1.0       #   28 Dec kra195: >= 0 = the span JEPA weight after visit 1 (a critical period; -1 = inf_trunk_span throughout)
+    inf_trunk_ref=0.0              # 29 Dec kra197 MODEL CHANGE when > 0: weight of the trunk REFERENT JEPA (inference.trunk_vc.ref_jepa): a later exact byte repeat masked,
+                                   #   the state a few bytes after it predicts the pooled latent of the FIRST occurrence (local toys: description +0.07 on 4 seeds; real prose untested at scale)
+    inf_trunk_ref_rows=0.125       #   kra197: share of the real rows given the masked pass (an eighth, as the span JEPA after the kra193 memory warning)
+    inf_trunk_ref_len=8            #   kra197: bytes of a repeat (the mention)
+    inf_trunk_ref_gap=4            #   kra197: the predicting state sits this many bytes after the masked repeat
+    inf_trunk_ref_lr=3e-4          #   kra197: the predictor head's own Adam rate
     wake_mem_every=0               # kra190 WAKE MEMORY PROFILE (readout): every N-th wake step, GPU memory allocated after each loss term, before / after the backward and after the distillation step (0 = off)
     inf_kmc_rulej_null_shuffles=1  # kra191: > 1 - the rule-adoption null averages this many shuffles; below 20 examples a rule must beat the worst shuffle by 0.2 (not 3x one shuffle); a relation once found stays searched (planted examples as a fallback)
     kf_chunk=0                     # kra190 MEMORY: > 0 - the Fisher hook squares its fp32 input copy this many rows at a time (same statistics, other summation order; 0 = whole copy as before)
@@ -1406,6 +1412,11 @@ class Config:
     inf_rti_belief_n=400            #     subjects per group
     inf_rti_belief_nullq=0.0        #   kra194: > 0 = the cut is this quantile of the null subjects' best energies (label-free), replacing the own-record cut
     inf_rti_belief_cand=0           #   28 Dec kra196 READOUT: the belief path asked among co-occurring unrecorded names, on record if read elsewhere, else ranked by resource allocation
+    inf_rti_loop=0                  #   29 Dec kra197 READOUT (with inf_rti_belief): THE CLOSED LOOP on the store's own reading - tentative tier, fact tiers on independent evidence
+                                    #     (+ two-hop agreement), self-trained ranker, diversity readouts and a label-free diversity guard; nothing written or taught
+    inf_rti_loop_sleeps=5           #     kra197: sleeps the documents read so far are split into (reading order)
+    inf_rti_loop_promote=1000       #     kra197: promotions to the second fact tier per sleep at most (the rest wait)
+    inf_rti_loop_max=400000         #     kra197: proposals scored at most (a document sample beyond it; evidence still counts every document read)
     inf_mdl_ledger=0                #   28 Dec kra194 READOUT (with inf_preq): the prequential code rate visit by visit, the old domains' held-out rate, and the links kept as beliefs
     inf_distill_refuse=0.0          #   12 Nov REFUSAL ROWS: share f in (0, 1) of each slot's question pool made of questions about FRESH names never read
                                     #     (taught wordings) answered with the refusal word 'unknown' (after R-Tuning); 0 = off

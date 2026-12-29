@@ -95,3 +95,86 @@ def span_report(vis, w):
     if not a or not a[3]: return
     print(f"  [TRUNK SPAN JEPA | visit {vis}] (kra192, word-free: {a[3]} sampled steps, weight {w:g}) loss {a[0] / a[3]:.3f} | "
           f"prediction vs target cosine {a[1] / a[3]:.3f} (another row's span {a[2] / a[3]:.3f})", flush=True)
+
+
+# ---------------- 29 Dec kra197: REFERENT JEPA IN THE TRUNK (inf_trunk_ref; off by default) ----------------
+# Local toys (entity_track_test.py, seeds 3-6, held-out documents): masking a LATER MENTION and predicting the pooled latent of the FIRST
+# mention, with the anti-collapse term on, raised which-person-is-meant over anti-collapse alone by pronoun +0.03, description +0.07 (all four
+# seeds), subject at sentence end +0.01, and over next-byte only by +0.13 / +0.10 / +0.21; no forgetting cost after a domain switch (+0.78 to
+# +0.80 against +0.82). On REAL prose a small toy (262 paragraphs) learned no reference at all, so this ships off, as a GPU test of scale.
+# Word-free: a mention is an EXACT BYTE REPEAT of inf_trunk_ref_len bytes inside a row; of a row's repeats the one rarest across the batch's
+# rows is taken (bursty in this row, rare elsewhere: names and topic terms, not ' of the '). No names, capitals or separators are used.
+_REF = {}
+
+
+def _ref_pairs(xb, nr, L, gap, rng):
+    """xb: (B, T) uint8 numpy. For each of the first nr rows, the (first, later) start of its exact L-byte repeat rarest across rows, or None."""
+    import numpy as np
+    B, T = xb.shape
+    if T < 2 * L + gap + 2: return [None] * nr
+    w = np.lib.stride_tricks.sliding_window_view(xb.astype(np.int64), L, axis=1)            # (B, T-L+1, L)
+    h = np.zeros(w.shape[:2], np.int64)
+    for k in range(L): h = (h * 1000003 + w[..., k]) & 0x7FFFFFFFFFFF
+    df = {}
+    for b in range(B):
+        for v in np.unique(h[b]): df[int(v)] = df.get(int(v), 0) + 1
+    out = []
+    for b in range(nr):
+        first = {}; best = None
+        for j, v in enumerate(h[b].tolist()):
+            i = first.get(v)
+            if i is None: first[v] = j; continue
+            if j - i < L or j + L + gap > T: continue
+            if len(set(xb[b, j:j + L].tolist())) < 3: continue          # runs of one or two bytes (padding, rules) are not mentions
+            key = (df[v], rng.random())
+            if best is None or key < best[0]: best = (key, i, j)
+        out.append(None if best is None else (best[1], best[2]))
+    return out
+
+
+def ref_jepa(model, x, h, cfg, step):
+    """x (B, T) real bytes, h (B, T, D) their trunk states (with grad). Returns the referent JEPA loss or None."""
+    import random
+    import torch.nn as nn
+    nr = max(1, int(round(x.shape[0] * float(getattr(cfg, 'inf_trunk_ref_rows', 0.125)))))
+    L = int(getattr(cfg, 'inf_trunk_ref_len', 8)); gap = int(getattr(cfg, 'inf_trunk_ref_gap', 4)); D = h.shape[-1]
+    rng = _REF.get('rng')
+    if rng is None: rng = random.Random(int(getattr(cfg, 'seed', 0)) + 9197); _REF['rng'] = rng   # own stream: no shift of the run's draws
+    pr = _ref_pairs(x.detach().to('cpu').numpy().astype('uint8'), nr, L, gap, rng)
+    rows = [k for k, p in enumerate(pr) if p is not None]
+    a = _REF.setdefault('acc', [0.0, 0.0, 0.0, 0, 0, 0])
+    a[4] += len(rows); a[5] += nr
+    if len(rows) < 2: return None
+    P = _REF.get('P')
+    if P is None or P[0].in_features != D:
+        P = nn.Sequential(nn.Linear(D, 1024), nn.GELU(), nn.Linear(1024, D)).to(h.device); _REF['P'] = P
+        _REF['opt'] = torch.optim.Adam(P.parameters(), float(getattr(cfg, 'inf_trunk_ref_lr', 3e-4)))
+    elif P[0].weight.grad is not None:
+        _REF['opt'].step(); _REF['opt'].zero_grad(set_to_none=True)
+    mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95)); ix = torch.tensor(rows, device=x.device)
+    xm = x[ix].clone()
+    for r_, k in enumerate(rows): j = pr[k][1]; xm[r_, j:j + L] = mask_b
+    from platypus.protection import _KF
+    kf0 = _KF.get('on', False); _KF['on'] = False                     # as the span JEPA: the masked pass adds no protection statistics,
+    sv_ = {k: getattr(model, k).clone() for k in ('emb_usage', 'emb_drive', 'emb_drive_ema', 'emb_drive_slow', 'emb_drive_peak') if torch.is_tensor(getattr(model, k, None))}
+    ngc_ = model.__dict__.pop('_ng_cur', None)                         #   usage, drive or n-gram counts
+    try: hm = model.features(xm, nstat=len(rows))
+    finally:
+        _KF['on'] = kf0
+        for k, v in sv_.items(): getattr(model, k).copy_(v)
+        if ngc_ is not None: model.__dict__['_ng_cur'] = ngc_
+    q = torch.stack([hm[r_, pr[k][1] + L + gap - 1] for r_, k in enumerate(rows)]).float()
+    with torch.no_grad(): tz = F.layer_norm(torch.stack([h[k, pr[k][0]:pr[k][0] + L].float().mean(0) for k in rows]), (D,))
+    pz = P(q); loss = F.smooth_l1_loss(pz, tz)
+    if step % 50 == 0:
+        with torch.no_grad():
+            pn = F.normalize(pz.detach(), dim=-1); tn = F.normalize(tz, dim=-1)
+            a[0] += float(loss.detach()); a[1] += float((pn * tn).sum(-1).mean()); a[2] += float((pn * tn.roll(1, 0)).sum(-1).mean()); a[3] += 1
+    return loss
+
+
+def ref_report(vis, w):
+    a = _REF.pop('acc', None)
+    if not a or not a[5]: return
+    print(f"  [TRUNK REFERENT JEPA | visit {vis}] (kra197, word-free: exact byte repeats; weight {w:g}) rows with a repeat {a[4] / a[5]:.2f} | "
+          + (f"{a[3]} sampled steps: loss {a[0] / a[3]:.3f} | prediction vs FIRST mention cosine {a[1] / a[3]:.3f} (another row's first mention {a[2] / a[3]:.3f})" if a[3] else "no sampled step"), flush=True)

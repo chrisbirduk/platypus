@@ -1546,6 +1546,10 @@ def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
         try: _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS)       #   say it should be asked
         except Exception as e9:
             _fail('inference.premises:rti_belief_cand'); print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_rti_loop', 0)):                                   # 29 Dec kra197 READOUT: the closed loop (local distant-set test, 101,873 documents)
+        try: _rti_loop(cfg, vis, NI, G, LAB, RD)
+        except Exception as e9:
+            _fail('inference.premises:rti_loop'); print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
 
 
 def _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS):
@@ -1590,6 +1594,125 @@ def _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS):
         ok = lambda L_: f"{np.mean([frozenset((A, b[1])) in LAB for A, b in L_]):.2f}" if L_ else 'nan'
         print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}]   {g} n {len(R)}: ON RECORD {len(on) / len(R):.2f} (right {ok(on)}) | PROBABLY {len(pr) / len(R):.2f} "
               f"(right {ok(pr)}) | NO ANSWER {1 - (len(on) + len(pr)) / len(R):.2f} || top answer right by the labels, no cut {ok(R)}", flush=True)
+
+
+
+def _rti_loop(cfg, vis, NI, G, LAB, RD):
+    """29 Dec kra197 READOUT, THE CLOSED LOOP on the store's own reading (nothing written, nothing taught; kra88 kept). Local test on DocRED's
+    distant set (101,873 documents, cca/distant_*): generators -> scorer -> TENTATIVE tier (top quarter of each document's proposals) ->
+    FACT tier only on INDEPENDENT evidence (the pair named together in ANOTHER document; own notes never count for the store). A ranker
+    SELF-TRAINED on confirmed outcomes (and, as pseudo-labels for the ranker only, its own notes from other documents) closed a third of the
+    gap to a supervised ceiling (AUC 0.579 -> 0.627 vs 0.724) with the store as clean as the guarded arm; letting own notes count as store
+    evidence poisoned it (813k facts at 0.162). Fact tier 2 = confirmed AND two-hop resource allocation in the top 1% (0.46-0.48, 4x base).
+    Here: documents in reading order, inf_rti_loop_sleeps sleeps; arms NO LEARNING, GUARDED (confirmed labels only), SELF-TRAIN, SELF-TRAIN +
+    DIVERSITY GUARD (label-free: a new ranker is blended 50/50 with the old when it keeps fewer confirmed candidates alive, or fewer names
+    keeping 2+ confirmed partners). Promotions to tier 2 are bounded per sleep (inf_rti_loop_promote). Features are label-free (record shape,
+    name rarity so far, evidence so far); the distant labels and the entity types score only (DIVERSITY: correct kept, 2+ correct partners
+    kept, kinds of correct facts by type pair, spread of belief over a document's correct candidates)."""
+    import torch
+    t0 = time.time(); K = max(2, int(getattr(cfg, 'inf_rti_loop_sleeps', 5))); Q = 0.25; PROM = int(getattr(cfg, 'inf_rti_loop_promote', 1000))
+    MX = int(getattr(cfg, 'inf_rti_loop_max', 400000)); TY = _PM.get('TY') or {}; G = G.tocsr(); deg = np.asarray(G.sum(1)).ravel(); iw = (1.0 / np.maximum(deg, 1)).astype(np.float32)
+    P = {}
+    for r in RD:                                                               # one proposal per (document, name pair): its shortest record
+        if r[1] == r[2] or r[1] not in NI or r[2] not in NI: continue
+        k = (int(r[0]), r[1], r[2]) if r[1] < r[2] else (int(r[0]), r[2], r[1])
+        v = P.get(k)
+        if v is None or r[5] < v[0]: P[k] = (int(r[5]), bool(_rret_listlike(r)))
+    if len(P) < 200: print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] too few proposals ({len(P)})", flush=True); return
+    keys = sorted(P); dv = np.array([k[0] for k in keys], np.int64)
+    ai = np.array([NI[k[1]] for k in keys], np.int64); ci = np.array([NI[k[2]] for k in keys], np.int64); NN = len(NI)
+    gap = np.array([P[k][0] for k in keys], np.float32); lst = np.array([P[k][1] for k in keys], np.float32); del P
+    lab = np.array([frozenset((k[1], k[2])) in LAB for k in keys]); pk = ai * NN + ci; _, pix = np.unique(pk, return_inverse=True)
+    M = int(dv.max()) + 2; ins = gap <= 12                                   # EVIDENCE = the pair named in ONE SENTENCE of a document (as the local test); proposals also
+    OCC = np.unique(pix[ins].astype(np.int64) * M + dv[ins])                  #   come from the wider generators (inf_premises_wide), whose notes count only as pseudo-labels
+    def cnt(px, t):                                                            # documents before t naming the pair
+        base = px.astype(np.int64) * M; return np.searchsorted(OCC, base + np.asarray(t)) - np.searchsorted(OCC, base)
+    OWN = set((pix[ins].astype(np.int64) * M + dv[ins]).tolist())
+    def ev_ind(rows, t):                                                       # INDEPENDENT evidence: other documents before t (the row's own document excluded)
+        own = np.array([int(p) * M + int(d) in OWN for p, d in zip(pix[rows], dv[rows])]) & (dv[rows] < t)
+        return cnt(pix[rows], t) - own.astype(np.int64)
+    NO = np.unique(np.concatenate([ai * M + dv, ci * M + dv]))              # (name, document) occurrences, for rarity so far
+    def ndf(nx, t): base = nx.astype(np.int64) * M; return np.searchsorted(NO, base + t) - np.searchsorted(NO, base)
+    ra = np.zeros(len(keys), np.float32)                                       # two-hop resource allocation in the store graph (shared partners, 1 / degree)
+    for s0 in range(0, len(keys), 20000):
+        sl = slice(s0, s0 + 20000); ra[sl] = np.asarray(G[ai[sl]].multiply(G[ci[sl]]) @ iw).ravel()
+    ud = np.unique(dv); rsd = np.random.RandomState(int(cfg.seed) + 9197 + vis)
+    evald = set(ud.tolist()) if len(keys) <= MX else set(rsd.choice(ud, max(50, int(len(ud) * MX / len(keys))), replace=False).tolist())   # scored documents (evidence uses all)
+    EV = np.array([d in evald for d in dv]); cuts = [int(ud[min(len(ud) - 1, int(len(ud) * c / K))]) for c in range(1, K)] + [int(ud[-1]) + 1]
+    def feats(rows, t):
+        da, dc = ndf(ai[rows], t), ndf(ci[rows], t); rel = ((gap[rows] >= 1) & (gap[rows] <= 8) & (lst[rows] == 0)).astype(np.float32)
+        return np.stack([rel, np.log1p(gap[rows]), lst[rows], np.log1p(np.minimum(da, dc)), np.log1p(np.maximum(da, dc)), np.log1p(cnt(pix[rows], dv[rows]))], 1).astype(np.float32)
+    def fit(X, y):
+        X = torch.tensor(X); y = torch.tensor(y, dtype=torch.float32); mu, sd = X.mean(0), X.std(0) + 1e-6; Xn = (X - mu) / sd
+        w = torch.zeros(X.shape[1], requires_grad=True); b = torch.zeros(1, requires_grad=True); opt = torch.optim.Adam([w, b], 0.05); pw = (1 - y.mean()) / y.mean().clamp(min=1e-4)
+        with torch.enable_grad():
+            for _ in range(200):
+                opt.zero_grad(); lo = torch.nn.functional.binary_cross_entropy_with_logits(Xn @ w + b, y, pos_weight=pw) + 1e-4 * (w ** 2).sum(); lo.backward(); opt.step()
+        w_ = w.detach(); return lambda Z_: ((torch.tensor(Z_) - mu) / sd @ w_).numpy()
+    def auc(sv, y):
+        y = np.asarray(y, bool)
+        if y.all() or not y.any(): return float('nan')
+        r = sv.argsort().argsort(); return float((r[y].mean() - (y.sum() - 1) / 2) / (~y).sum())
+    def topq(sv, rows):
+        o = np.lexsort((-sv, dv[rows])); rr = rows[o]; d_ = dv[rr]; st = np.r_[0, np.flatnonzero(np.diff(d_)) + 1]; n_ = np.diff(np.r_[st, len(rr)])
+        rank = np.arange(len(rr)) - np.repeat(st, n_); return rr[rank < np.maximum(1, np.round(Q * np.repeat(n_, n_)))]
+    def effn(v):
+        if not len(v): return float('nan')
+        _, c_ = np.unique(v, return_counts=True); q = c_ / c_.sum(); return float(np.exp(-(q * np.log(q)).sum()))
+    def multi(rows, ok, acc):                                                  # a name with 2+ ok partners in a document keeps 2+ of them
+        A = np.isin(rows, acc)[ok]; r_ = rows[ok]
+        if not len(r_): return float('nan')
+        kk = np.concatenate([dv[r_] * NN + ai[r_], dv[r_] * NN + ci[r_]]); aa = np.concatenate([A, A])
+        u, ix, n_ = np.unique(kk, return_inverse=True, return_counts=True); na = np.bincount(ix, aa.astype(int), len(u)); m2 = n_ >= 2
+        return float((na[m2] >= 2).mean()) if m2.any() else float('nan')
+    INV = {i: n for n, i in NI.items()}
+    def kinds(rows): return effn(np.array(['|'.join(sorted((str(TY.get(INV[int(ai[j])], 'X')), str(TY.get(INV[int(ci[j])], 'X'))))) for j in rows]))
+    def spread(rows, sv):
+        z = (sv - sv.mean()) / (sv.std() + 1e-9); g = lab[rows]; d = dv[rows]; ee = []; o = np.argsort(d, kind='stable'); d2, z2, g2 = d[o], z[o], g[o]
+        st = np.r_[0, np.flatnonzero(np.diff(d2)) + 1, len(d2)]
+        for i in range(0, len(st) - 1, max(1, (len(st) - 1) // 3000)):
+            zz = z2[st[i]:st[i + 1]][g2[st[i]:st[i + 1]]]
+            if len(zz) >= 2: q = np.exp(zz - zz.max()); q /= q.sum(); ee.append(np.exp(-(q * np.log(q + 1e-12)).sum()) / len(zz))
+        return float(np.mean(ee)) if ee else float('nan')
+    print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] (kra197 readout; nothing written or taught) {len(keys)} proposals (document x name pair) in {len(ud)} documents "
+          f"({len(evald)} scored), labelled {lab.mean():.3f} | {K} sleeps | TIER 1 = tentative + named together in another document; TIER 2 = tier 1 + two-hop resource "
+          f"allocation in the top 1%, at most {PROM} promotions a sleep | labels and entity types score only ({time.time() - t0:.0f} s to build)", flush=True)
+    for arm in ('NO LEARNING', 'GUARDED', 'SELF-TRAIN', 'SELF-TRAIN + DIVERSITY GUARD'):
+        scorer = None; acc_all = np.zeros(0, np.int64); tier2 = set(); pend = 0; nbl = 0; lo_ = -1; NT = np.zeros(0, np.int64)
+        for c, t in enumerate(cuts):
+            rows = np.flatnonzero((dv >= lo_) & (dv < t) & EV); lo_ = t
+            if not len(rows): continue
+            X = feats(rows, t); sv = scorer(X) if scorer is not None else 2 * X[:, 0] - X[:, 3]
+            acc = topq(sv, rows); acc_all = np.concatenate([acc_all, acc]); NT = np.unique(np.concatenate([NT, pix[acc].astype(np.int64) * M + dv[acc]]))
+            e1 = ev_ind(acc_all, t) >= 1; t1 = acc_all[e1]; p1 = np.unique(pix[t1]); lp = {}
+            for j in acc_all: lp[int(pix[j])] = lp.get(int(pix[j]), False) or bool(lab[j])
+            thr = np.quantile(ra[acc_all], 0.99) if len(acc_all) else np.inf
+            cand = sorted(set(np.unique(pix[t1[(ra[t1] >= thr) & (ra[t1] > 0)]]).tolist()) - tier2); new = cand[:PROM]; pend = len(cand) - len(new); tier2 |= set(new)
+            g = lab[rows]; A = np.isin(rows, acc)
+            print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}]   {arm:28s} sleep {c + 1}/{K} | scorer AUC on new {auc(sv, g):.3f} | tentative right {lab[acc].mean():.3f} | "
+                  f"TIER 1 {len(p1)} @ {np.mean([lp[int(p)] for p in p1]) if len(p1) else float('nan'):.3f} | TIER 2 {len(tier2)} @ "
+                  f"{np.mean([lp.get(p, False) for p in tier2]) if tier2 else float('nan'):.3f} ({pend} waiting) | DIVERSITY: correct kept {A[g].mean() if g.any() else float('nan'):.3f}, "
+                  f"2+ correct partners kept {multi(rows, g, acc):.3f}, kinds of correct facts {kinds(rows[A & g]):.1f}, spread over correct {spread(rows, sv):.3f}"
+                  + (f" | blended sleeps {nbl}" if 'GUARD' in arm else ''), flush=True)
+            if arm == 'NO LEARNING' and scorer is not None: continue
+            seen = np.flatnonzero((dv < t) & EV); seen = seen if len(seen) <= 200000 else rsd.choice(seen, 200000, replace=False)
+            y = ev_ind(seen, t)
+            if arm.startswith('SELF-TRAIN'):                                    # the ranker's pseudo-labels also count its own notes from OTHER documents (never the store's)
+                base = pix[seen].astype(np.int64) * M; own = np.searchsorted(NT, base + t) - np.searchsorted(NT, base)
+                y = y + own - np.isin(pix[seen].astype(np.int64) * M + dv[seen], NT).astype(np.int64)
+            y = y > 0
+            if y.sum() < 20 or y.all(): continue
+            new_s = fit(feats(seen, t), y)
+            if arm.endswith('GUARD') and scorer is not None:                   # LABEL-FREE guard on this sleep's documents (confirmed stands in for correct)
+                cf = ev_ind(rows, t) > 0
+                def ds(s_):
+                    a_ = topq(s_, rows); return (np.isin(rows, a_)[cf].mean() if cf.any() else 0.0), multi(rows, cf, a_)
+                so, sn = scorer(X), new_s(X); (r0, m0), (r1, m1) = ds(so), ds(sn)
+                if r1 < 0.98 * r0 or (np.isfinite(m0) and np.isfinite(m1) and m1 < 0.98 * m0):
+                    old = scorer; mo, so_, mn, sn_ = so.mean(), so.std() + 1e-9, sn.mean(), sn.std() + 1e-9
+                    new_s = (lambda o_, n_, a1, b1, a2, b2: (lambda Z_: 0.5 * (o_(Z_) - a1) / b1 + 0.5 * (n_(Z_) - a2) / b2))(old, new_s, mo, so_, mn, sn_); nbl += 1
+            scorer = new_s
+    print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] done ({time.time() - t0:.0f} s)", flush=True)
 
 
 def _rret_key_held(cfg, A_, C_, tag):
