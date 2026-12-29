@@ -32,6 +32,8 @@ class StepGates(unittest.TestCase):
         g = np.minimum(l1, l2) >= np.quantile(np.minimum(l1, l2)[rd], 0.25)
         t = R._step_gates(L, b1, c2, l1, l2, rd, vd, g, True, PRS, {}, set())
         for k in ('CONFIDENCE', 'RECORD:', 'RECORD OR CONFIDENT', 'RECORD AND CONFIDENT', 'LEARNED (fit on taught)'): self.assertIn(k, t)
+        R._RC['pairc'] = {k: 2 for k in list(PRS)[:20]}; t3 = R._step_gates(L, b1, c2, l1, l2, rd, vd, g, False, PRS, {}, set())
+        self.assertIn('RECORD, BOTH LINKS SEEN TWICE (kra201)', t3); self.assertNotIn('{', t3)
         self.assertIsNotNone(R._RC.get('lgate'))
         L2, b2, c22, m1, m2, rd2, vd2, PRS2 = self._chains(seed=1)
         t2 = R._step_gates(L2, b2, c22, m1, m2, rd2, vd2, np.ones(len(L2), bool), False, PRS2, {}, set())   # TEST: the gate fitted on taught is reused

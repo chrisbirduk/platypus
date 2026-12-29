@@ -58,6 +58,10 @@ def rchain_build(cfg, vis):
         if fx: tst = [c for c in fx if c[2] not in {x[2] for x in trn}]
         elif len(tst) >= (int(getattr(cfg, 'inf_rchain_testfix', 0)) if int(getattr(cfg, 'inf_rchain_testfix', 0)) > 1 else int(getattr(cfg, 'inf_rchain_test', 150))): _RC['tfix'] = list(tst); print(f"  [REAL-TEXT CHAINS | visit {vis + 1}] TEST set FROZEN at {len(tst)} chains", flush=True)
     _RC.update(vis=vis, train=trn, test=tst, allc=CL, pairs={(a, t) for a, c in HT.items() for (w, t) in c})   # every recorded containment link (any wording)
+    PC_ = collections.Counter()                                                 # 29 Dec kra201: records per link (any wording), for the CONFIRMED record gate
+    for a, c in HT.items():
+        for (w, t), n_ in c.items(): PC_[(a, t)] += n_
+    _RC['pairc'] = PC_
     gl = [bool((PRD.get((c[0], c[2])) or set()) & {'P131', 'P17', 'P30', 'P361', 'P276', 'P150'}) and bool((PRD.get((c[2], c[4])) or set()) & {'P131', 'P17', 'P30', 'P361', 'P276', 'P150'}) for c in tst]
     print(f"  [REAL-TEXT CHAINS | visit {vis + 1}] {ndv} distant documents read: {len(CL)} containment chains{' (oracle ' + ','.join(sorted(orc)) + ')' if orc else ''} "
           f"-> TAUGHT {len(trn)} (arrow form) | TEST {len(tst)} (bridge never in a taught chain; premises taught, chain never) "
@@ -277,6 +281,10 @@ def _step_gates(L, b1, c2, l1, l2, rd, vd, g_conf, taught, PRS, PRD8, GC8):
         lr = LogisticRegression(C=1.0, max_iter=500).fit(X, rd); s = lr.decision_function(X); _RC['lgate'] = (lr, float(np.quantile(s[rd], 0.25)))
     out = [_gate_txt('CONFIDENCE', g_conf, rd, vd, gt), _gate_txt('RECORD', r1 & r2, rd, vd, gt), _gate_txt('RECORD OR CONFIDENT', (r1 & r2) | g_conf, rd, vd, gt),
            _gate_txt('RECORD AND CONFIDENT', r1 & r2 & g_conf, rd, vd, gt)]
+    PC_ = _RC.get('pairc')                                                     # 29 Dec kra201: both links recorded at least twice (the closed loop's lesson: independent
+    if PC_:                                                                    #   evidence; GPU tiers on confirmation 0.28 -> 0.55 / 0.86 with MDL and two-hop)
+        c1 = np.array([PC_.get((c[0], b), 0) >= 2 for b, c in zip(b1, L)]); c2_ = np.array([PC_.get((b, y), 0) >= 2 for b, y in zip(b1, c2)])
+        out.append(_gate_txt('RECORD, BOTH LINKS SEEN TWICE (kra201)', c1 & c2_, rd, vd, gt)); out.append(_gate_txt('RECORD, ONE LINK SEEN TWICE (kra201)', r1 & r2 & (c1 | c2_), rd, vd, gt))
     if _RC.get('lgate') is not None:
         lr, th = _RC['lgate']; out.append(_gate_txt('LEARNED (fit on taught)', lr.decision_function(X) >= th, rd, vd, gt))
     else: out.append("LEARNED: not fitted yet")
@@ -361,7 +369,8 @@ def _selfwrite(model, cfg, vis, sl):
         lg9 = lr9.decision_function(np.stack([np.asarray(l1), np.asarray(l2), r1_, r2_, r1_ * r2_], 1)) >= th9
     for j9, (c, b, y, f_) in enumerate(zip(pool, b1, c2, cf)):
         rec9 = (c[0], b) in PRS and (b, y) in PRS
-        g9 = {'record': rec9, 'either': rec9 or f_ >= t_, 'learned': bool(lg9[j9]) if lg9 is not None else f_ >= t_}.get(gm9, f_ >= t_)
+        PC9 = _RC.get('pairc') or {}; cf9 = rec9 and PC9.get((c[0], b), 0) >= 2 and PC9.get((b, y), 0) >= 2   # kra201: both links recorded twice
+        g9 = {'record': rec9, 'confirmed': cf9, 'either': rec9 or f_ >= t_, 'learned': bool(lg9[j9]) if lg9 is not None else f_ >= t_}.get(gm9, f_ >= t_)
         ok = g9 and b and y and y not in (c[0], b)
         if ok and not gm9 and int(getattr(cfg, 'inf_rchain_selfwrite_verify', 0)): ok = rec9   # 24 Nov kra49: written only if BOTH links are on the
                                                                                #   model's own record (the REM gate; kra48: unverified self-writes 0.05-0.51 as recorded)

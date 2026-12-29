@@ -141,6 +141,8 @@ class Config:
     pass_shard_bytes=4_000_000      # with pass_fresh_data: training text per domain per pass (one shard per pass)
     pass_fresh_data=False           # with n_passes > 1: every pass trains on UNSEEN text - each domain's training text is collected n_passes times
     mix_align=False                 # 29 Dec kra198 MIXER MODEL CHANGE (needs mix_query): PREFIX-ALIGNED WRITE - the memory stores (k_{t-1}, v_t) and is read after the
+    mix_dual=False                  # 29 Dec kra201 MODEL CHANGE: each delta-rule head writes a learned per-step mix of the same-step and the prefix-aligned key (separate-query path)
+    mix_dual_bias=0.0               #   kra201: starting gate bias (0 = half and half; large = same-step)
                                     #   write with the query (Falcon, arXiv 2608.27763); local toy, separate query, new fact read in context about 2x the same-step write
     mix_decay=False                 # MIXER: per-token, per-head DECAY (Gated DeltaNet): S_t = a_t S_{t-1} + beta_t (v_t - a_t S_{t-1} k_t) k_t^T,
     mix_decay_bias=-8.0             #        log a_t = -softplus(W_a h + b); starts at a ~ 0.9997 (almost no forgetting inside a sequence)
@@ -1235,7 +1237,7 @@ class Config:
     inf_rchain_testfix=0            #   23 Nov kra45: the real-text TEST chain set frozen once it is full
     inf_rchain_gates=0              #   29 Dec kra199 READOUT: step-by-step answer gates compared (confidence, both links on record, either, both, learned on taught chains)
     inf_rchain_beam=0               #   29 Dec kra199 READOUT: K > 1 = the marginal over up to K bridges (the trunk's own + the record store's containers of A)
-    inf_rchain_selfwrite_gate=''    #   29 Dec kra200: the gate for self-written chains (beliefs): '' confidence (+ records under _verify) | record | either | learned (kra199's gate fitted on taught chains)
+    inf_rchain_selfwrite_gate=''    #   29 Dec kra200: the gate for self-written chains (beliefs): '' confidence (+ records under _verify) | record | confirmed (kra201: both links recorded twice) | either | learned (kra199's gate fitted on taught chains)
     inf_cons_gate=0                 #   29 Dec kra200 MODEL CHANGE: 1 = the trunk's conclusion replay takes only conclusions whose premises each have >= inf_cons_gate_k live read sentences (2 = report only)
     inf_cons_gate_k=2               #     kra200: independent statements needed per premise
     inf_grad_harm=0                 #   29 Dec kra200 MODEL CHANGE: an old domain's FiLM code and private n-grams are reset to zero when switching them off lowers its held-out bits (unreported batches) by > inf_grad_harm_m

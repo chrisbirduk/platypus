@@ -774,6 +774,8 @@ class DeltaBlock(nn.Module):
             s.Wb2=nn.Linear(s.d_model,s.mh).to(dev); s.Wb2.weight.data.zero_(); p2_=0.02/s.bmax; s.Wb2.bias.data.fill_(math.log(p2_/(1-p2_)))
         s.md=bool(getattr(cfg,'mix_decay',False))
         s.align=bool(getattr(cfg,'mix_align',False)) and bool(s.mq)        # 29 Dec kra198 ALIGNED WRITE (separate-query path only; see the mixer)
+        s.dual=bool(getattr(cfg,'mix_dual',False)) and bool(s.mq) and not s.align   # 29 Dec kra201 DUAL WRITE: a learned per-head mix of the same-step and aligned keys
+        if s.dual: s.Wg=nn.Linear(s.d_model,s.mh).to(dev); s.Wg.weight.data.zero_(); s.Wg.bias.data.fill_(float(getattr(cfg,'mix_dual_bias',0.0)))
         if s.md:
             s.Wa=nn.Linear(s.d_model,s.mh).to(dev); s.Wa.weight.data.zero_(); s.Wa.bias.data.fill_(float(cfg.mix_decay_bias))
         if s.mk>0:
@@ -814,6 +816,11 @@ class DeltaBlock(nn.Module):
             k=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1)                 #   PREFIX-ALIGNED pair (k_{t-1}, v_t) and read after the write with the query, S_t q_t,
             rm_=_RESET_M()                                                      #   so the fast memory learns the next-step map it is read for. Local toy, the GPU's own
             if rm_ is not None and tuple(rm_.shape)==(B,T): k=k.masked_fill(rm_[...,None],0.0)   #   setting (separate query), 3 seeds: new fact read in context
+        elif q is not None and getattr(s,'dual',False):                         # 29 Dec kra201 DUAL WRITE: GPU kra199_align read new text far better (unseen domain
+            kp_=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1); rm_=_RESET_M()   #   -0.24 / -0.61 bits) but lost stored-fact hops (held-out chains 0.82 -> 0.65);
+            if rm_ is not None and tuple(rm_.shape)==(B,T): kp_=kp_.masked_fill(rm_[...,None],0.0)   #   each head learns, per step, how much of each key to write
+            a_=torch.sigmoid(_wl(s,'Wg',h)).to(k.dtype)                          #   with (a = sigmoid(Wg h), 0.5 at the start; keys are normalised in the solve)
+            a_=a_.repeat_interleave(k.shape[-1]//a_.shape[-1],dim=-1); k=a_*k+(1-a_)*kp_
                                                                                 #   0.103 / 0.188 / 0.101 -> 0.211 / 0.234 / 0.216 (no key across a run start)
         bt=getattr(s,'bmax',1.0)*torch.sigmoid(_wl(s,'Wb',h)) if mb else None  # (B,T,H)
         if mb and s.training and getattr(s,'bmax',1.0)>1.0:                     # usage of the reflection range (no GPU sync)
