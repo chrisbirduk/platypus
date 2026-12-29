@@ -116,7 +116,7 @@ class RTILoop(unittest.TestCase):
         NI, G, LAB, RD = self._world(); out = io.StringIO()
         with redirect_stdout(out): P._rti_loop(SimpleNamespace(seed=0, inf_rti_loop_sleeps=4, inf_rti_loop_promote=50, inf_rti_loop_max=400000), 0, NI, G, LAB, RD)
         v = out.getvalue()
-        for arm in ('NO LEARNING', 'GUARDED', 'SELF-TRAIN ', 'SELF-TRAIN + DIVERSITY GUARD'): self.assertIn(arm, v)
+        for arm in ('LEARN ONCE', 'GUARDED', 'SELF-TRAIN ', 'SELF-TRAIN + DIVERSITY GUARD'): self.assertIn(arm, v)
         self.assertEqual(v.count('sleep 4/4'), 4); self.assertIn('TIER 2', v); self.assertIn('2+ correct partners kept', v); self.assertIn('done', v)
         self.assertNotIn('unavailable', v); self.assertNotIn('{', v)
 

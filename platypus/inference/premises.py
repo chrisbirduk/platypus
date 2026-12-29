@@ -1677,8 +1677,10 @@ def _rti_loop(cfg, vis, NI, G, LAB, RD):
     print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] (kra197 readout; nothing written or taught) {len(keys)} proposals (document x name pair) in {len(ud)} documents "
           f"({len(evald)} scored), labelled {lab.mean():.3f} | {K} sleeps | TIER 1 = tentative + named together in another document; TIER 2 = tier 1 + two-hop resource "
           f"allocation in the top 1%, at most {PROM} promotions a sleep | labels and entity types score only ({time.time() - t0:.0f} s to build)", flush=True)
-    for arm in ('NO LEARNING', 'GUARDED', 'SELF-TRAIN', 'SELF-TRAIN + DIVERSITY GUARD'):
-        scorer = None; acc_all = np.zeros(0, np.int64); tier2 = set(); pend = 0; nbl = 0; lo_ = -1; NT = np.zeros(0, np.int64)
+    MDL = int(getattr(cfg, 'inf_rti_loop_mdl', 0))                          # 29 Dec kra199: MDL tiers (local distant set: fixed MDL threshold grows tier 2 x15 at 0.45,
+    ARMS = (('NO LEARNING',) if MDL else ()) + ('LEARN ONCE', 'GUARDED', 'SELF-TRAIN', 'SELF-TRAIN + DIVERSITY GUARD')   #   twice tier 1; MDL + two-hop 0.57-0.82)
+    for arm in ARMS:
+        scorer = None; acc_all = np.zeros(0, np.int64); tier2 = set(); pend = 0; nbl = 0; lo_ = -1; NT = np.zeros(0, np.int64); thG = thR = None; tm2 = set(); tm3 = set()
         for c, t in enumerate(cuts):
             rows = np.flatnonzero((dv >= lo_) & (dv < t) & EV); lo_ = t
             if not len(rows): continue
@@ -1689,12 +1691,20 @@ def _rti_loop(cfg, vis, NI, G, LAB, RD):
             thr = np.quantile(ra[acc_all], 0.99) if len(acc_all) else np.inf
             cand = sorted(set(np.unique(pix[t1[(ra[t1] >= thr) & (ra[t1] > 0)]]).tolist()) - tier2); new = cand[:PROM]; pend = len(cand) - len(new); tier2 |= set(new)
             g = lab[rows]; A = np.isin(rows, acc)
+            if MDL and len(t1):                                                 # causal MDL gain of each tier-1 row: independent evidence n_ab, documents naming
+                nab = ev_ind(t1, t).astype(np.float64); na_ = np.maximum(ndf(ai[t1], t), 1); nb_ = np.maximum(ndf(ci[t1], t), 1)   #   each name, N documents read
+                N_ = max(1, int(np.searchsorted(ud, t))); gn = np.where(nab > 0, nab * np.log2(np.maximum(nab, 1) * N_ / (na_ * nb_)) - 0.1 * 2 * np.log2(max(NN, 2)), -np.inf)
+                if thG is None: thG = float(np.quantile(gn, 0.99)); pr_ = ra[t1][ra[t1] > 0]; thR = float(np.quantile(pr_, 0.99)) if len(pr_) else np.inf   # fixed at the first sleep
+                m2 = gn >= thG; tm2 |= set(np.unique(pix[t1[m2]]).tolist()); tm3 |= set(np.unique(pix[t1[m2 & (ra[t1] >= thR) & (ra[t1] > 0)]]).tolist())
+            def _mdl_tiers():
+                f_ = lambda S: f"{len(S)} @ {np.mean([lp.get(p, False) for p in S]) if S else float('nan'):.3f}"
+                return f" | MDL TIER 2 (fixed MDL threshold) {f_(tm2)} | TIER 3 (MDL + two-hop, fixed) {f_(tm3)}"
             print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}]   {arm:28s} sleep {c + 1}/{K} | scorer AUC on new {auc(sv, g):.3f} | tentative right {lab[acc].mean():.3f} | "
                   f"TIER 1 {len(p1)} @ {np.mean([lp[int(p)] for p in p1]) if len(p1) else float('nan'):.3f} | TIER 2 {len(tier2)} @ "
                   f"{np.mean([lp.get(p, False) for p in tier2]) if tier2 else float('nan'):.3f} ({pend} waiting) | DIVERSITY: correct kept {A[g].mean() if g.any() else float('nan'):.3f}, "
                   f"2+ correct partners kept {multi(rows, g, acc):.3f}, kinds of correct facts {kinds(rows[A & g]):.1f}, spread over correct {spread(rows, sv):.3f}"
-                  + (f" | blended sleeps {nbl}" if 'GUARD' in arm else ''), flush=True)
-            if arm == 'NO LEARNING' and scorer is not None: continue
+                  + (f" | blended sleeps {nbl}" if 'GUARD' in arm else '') + (_mdl_tiers() if MDL else ''), flush=True)
+            if arm == 'NO LEARNING' or (arm == 'LEARN ONCE' and scorer is not None): continue
             seen = np.flatnonzero((dv < t) & EV); seen = seen if len(seen) <= 200000 else rsd.choice(seen, 200000, replace=False)
             y = ev_ind(seen, t)
             if arm.startswith('SELF-TRAIN'):                                    # the ranker's pseudo-labels also count its own notes from OTHER documents (never the store's)

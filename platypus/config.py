@@ -1233,6 +1233,8 @@ class Config:
     inf_rchain_selfwrite=0          #   24 Nov kra48 MODEL CHANGE: gated step-by-step answers on up to N untaught real-text chains written and taught as chains, re-derived each sleep
     inf_rchain_selfwrite_verify=0   #   24 Nov kra49: a self-written real-text chain only if both its links are recorded (the REM gate)
     inf_rchain_testfix=0            #   23 Nov kra45: the real-text TEST chain set frozen once it is full
+    inf_rchain_gates=0              #   29 Dec kra199 READOUT: step-by-step answer gates compared (confidence, both links on record, either, both, learned on taught chains)
+    inf_rchain_beam=0               #   29 Dec kra199 READOUT: K > 1 = the marginal over up to K bridges (the trunk's own + the record store's containers of A)
     inf_rule_steps=0                #   23 Nov kra45 READOUT: STEP BY STEP on the rule world (learned rule plans, trunk answers each hop, gate)
     inf_kmc_rulej_ens_gate=0        #   23 Nov kra46 READOUT: CONTRADICTED = margin gate passes AND seeds agree on another answer; UNKNOWN = gate fails
     inf_rule_steps_gtype=0          #   23 Nov kra47: the step-by-step gate calibrated per question type
@@ -1422,6 +1424,7 @@ class Config:
     inf_rti_loop_sleeps=5           #     kra197: sleeps the documents read so far are split into (reading order)
     inf_rti_loop_promote=1000       #     kra197: promotions to the second fact tier per sleep at most (the rest wait)
     inf_rti_loop_max=400000         #     kra197: proposals scored at most (a document sample beyond it; evidence still counts every document read)
+    inf_rti_loop_mdl=0              #   29 Dec kra199 READOUT: MDL tiers in the loop (tier 2 = causal MDL gain above a threshold fixed at the first sleep; tier 3 = also two-hop above its fixed threshold) and a true NO LEARNING arm
     inf_mdl_ledger=0                #   28 Dec kra194 READOUT (with inf_preq): the prequential code rate visit by visit, the old domains' held-out rate, and the links kept as beliefs
     inf_distill_refuse=0.0          #   12 Nov REFUSAL ROWS: share f in (0, 1) of each slot's question pool made of questions about FRESH names never read
                                     #     (taught wordings) answered with the refusal word 'unknown' (after R-Tuning); 0 = off

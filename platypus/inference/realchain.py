@@ -228,6 +228,13 @@ def rchain_readout(model, cfg, vis, sl, D=None):
                 gold_ += (f"; STEP BY STEP (hop 1 alone, then hop 2 on the trunk's own hop-1 answer): hop 1 right {b1r.mean():.2f}, C right {rd.mean():.2f}, valid chain (both links recorded) {vd.mean():.2f}, "
                           f"written conclusion gold-labelled {len(gd)}: true {np.mean(gd) if gd else float('nan'):.2f} | GATED (t = {t_:.2f}, keeps 75% of right taught): answered {g_.mean():.2f}, "
                           f"right when answered {rd[g_].mean() if g_.any() else float('nan'):.2f}, valid when answered {vd[g_].mean() if g_.any() else float('nan'):.2f}")
+                tg_ = list(L) == list((_RC.get('train') or [])[:len(L)])
+                if int(getattr(cfg, 'inf_rchain_gates', 0)):
+                    try: gold_ += _step_gates(L, b1, c2, np.asarray(l1), np.asarray(l2), rd, vd, g_, tg_, PRS, PRD8, GC8)
+                    except Exception as e_: gold_ += f"; GATES readout failed ({type(e_).__name__}: {e_})"
+                if int(getattr(cfg, 'inf_rchain_beam', 0)) > 1:
+                    try: gold_ += _step_marginal(model, cfg, L, sl, b1, tg_, PRS, PRD8, GC8)
+                    except Exception as e_: gold_ += f"; MARGINAL readout failed ({type(e_).__name__}: {e_})"
             except Exception as e_:
                 gold_ += f"; STEP BY STEP readout failed ({type(e_).__name__}: {e_})"
             return (f"{len(L)}: chain format {np.mean(fm):.2f}, bridge right {np.mean(br):.2f}, C right {np.mean(cr):.2f} (given the right bridge {np.mean(cb) if cb else float('nan'):.2f}; "
@@ -246,6 +253,91 @@ def rchain_readout(model, cfg, vis, sl, D=None):
             except Exception as e_: print(f"  [REAL-TEXT SELF-WRITTEN CHAINS | visit {vis + 1}] unavailable ({type(e_).__name__}: {str(e_)[:120]})", flush=True)
     finally:
         model.train(was)
+
+
+def _gate_txt(name, g, rd, vd, gt):
+    if not g.any(): return f"{name}: answered 0.00"
+    gg = [x for x, k in zip(gt, g) if k and x is not None]
+    return (f"{name}: answered {g.mean():.2f}, right when answered {rd[g].mean():.2f}, valid when answered {vd[g].mean():.2f}"
+            + (f", gold-labelled {len(gg)} true {np.mean(gg):.2f}" if gg else ""))
+
+
+def _step_gates(L, b1, c2, l1, l2, rd, vd, g_conf, taught, PRS, PRD8, GC8):
+    """29 Dec kra199 READOUT (inf_rchain_gates): WHEN may a step-by-step answer be given? kra197 visit 3 on TEST chains: the confidence gate
+    answered 0.37 at 0.98 right, while step by step was right 0.82 overall - the coverage, not the method, is the limit. Gates compared, all
+    label-free at answer time: CONFIDENCE (the weaker hop's mean byte log-probability, kra43) | RECORD (both links of the trunk's own chain are
+    in the record store's reading - the REM gate of kra49, asked of the answer) | RECORD OR CONFIDENT | RECORD AND CONFIDENT | LEARNED (a
+    logistic gate on both hops' confidence and both links on record, FITTED ON THE TAUGHT CHAINS' own outcomes - the model's training data, no
+    test labels - and cut to keep 75% of the right taught answers, as the confidence gate is)."""
+    r1 = np.array([(c[0], b) in PRS for b, c in zip(b1, L)]); r2 = np.array([(b, y) in PRS for b, y in zip(b1, c2)])
+    X = np.stack([l1, l2, r1.astype(float), r2.astype(float), (r1 & r2).astype(float)], 1)
+    gt = [(bool((PRD8.get((c[0], y)) or set()) & GC8) if (PRD8.get((c[0], y)) or (c[0], y) in PRD8) else None) for y, c in zip(c2, L)]
+    if taught and rd.any() and (~rd).any():
+        from sklearn.linear_model import LogisticRegression
+        lr = LogisticRegression(C=1.0, max_iter=500).fit(X, rd); s = lr.decision_function(X); _RC['lgate'] = (lr, float(np.quantile(s[rd], 0.25)))
+    out = [_gate_txt('CONFIDENCE', g_conf, rd, vd, gt), _gate_txt('RECORD', r1 & r2, rd, vd, gt), _gate_txt('RECORD OR CONFIDENT', (r1 & r2) | g_conf, rd, vd, gt),
+           _gate_txt('RECORD AND CONFIDENT', r1 & r2 & g_conf, rd, vd, gt)]
+    if _RC.get('lgate') is not None:
+        lr, th = _RC['lgate']; out.append(_gate_txt('LEARNED (fit on taught)', lr.decision_function(X) >= th, rd, vd, gt))
+    else: out.append("LEARNED: not fitted yet")
+    return " || GATES (kra199): " + " | ".join(out)
+
+
+def _cont_lp(model, pairs, sl, bs=64):
+    """sum of byte log-probabilities of each answer after its prompt (teacher-forced; store and memory off)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    out = []
+    for s in range(0, len(pairs), bs):
+        ch = pairs[s:s + bs]; X, _ = _ws_batch(model, [p + a for p, a in ch])
+        with torch.no_grad(): lg = _ws_run(model, X, sl)
+        for j, (p, a) in enumerate(ch):
+            p0 = len(p) - 1; n_ = min(len(a), lg.shape[1] - p0)
+            if n_ <= 0: out.append(-99.0); continue
+            out.append(float(F.log_softmax(lg[j, p0:p0 + n_].float(), -1).gather(-1, X[j, p0 + 1:p0 + 1 + n_, None]).sum()))
+    return np.array(out)
+
+
+def _step_marginal(model, cfg, L, sl, b1, taught, PRS, PRD8, GC8):
+    """29 Dec kra199 READOUT (inf_rchain_beam K): KEEP THE PROBABILITY WAVE ALIVE THROUGH THE BRIDGE. Instead of committing to the greedy
+    hop-1 answer, up to K bridges are kept: the trunk's own and the names the RECORD STORE read as containing A (its reading, no labels).
+    Each bridge B is scored by the trunk (log p(B | 'A w1 ')), hop 2 is answered on each, scored (log p(C | 'B w2 ')), and C is chosen by
+    the MARGINAL over bridges (logsumexp of the joint). Confidence = the chosen C's posterior share; the gate keeps 75% of the right taught
+    answers (calibrated on the taught chains, scored first). Also reported: OWN BRIDGE ONLY rescored the same way (K = 1, the control)."""
+    K = int(getattr(cfg, 'inf_rchain_beam', 3)); CT = collections.defaultdict(list)
+    for (h, t) in sorted(PRS): CT[h].append(t)
+    w2 = {c[2]: c[3] for c in (_RC.get('allc') or [])}
+    cand = []
+    for c, b in zip(L, b1):
+        bb = [b] if b and b != '?' else []
+        for t in CT.get(c[0], []):
+            if t not in bb and t != c[0]: bb.append(t)
+            if len(bb) >= K: break
+        cand.append(bb)
+    flat = [(i, b) for i, bb in enumerate(cand) for b in bb]
+    if not flat: return "; MARGINAL: no bridges"
+    lp1 = _cont_lp(model, [(f"{L[i][0]} {L[i][1]} ".encode('latin-1', 'replace'), (b + '.').encode('latin-1', 'replace')) for i, b in flat], sl)
+    w2b = [w2.get(b, L[i][3]) for i, b in flat]
+    h2 = _greedy_batch(model, [f"{b} {w} ".encode('latin-1', 'replace') for (i, b), w in zip(flat, w2b)], sl, 40)
+    ys = [x.split(' > ')[0].strip() for x in h2]
+    lp2 = _cont_lp(model, [(f"{b} {w} ".encode('latin-1', 'replace'), (y + '.').encode('latin-1', 'replace')) for (i, b), w, y in zip(flat, w2b, ys)], sl)
+    J = collections.defaultdict(lambda: collections.defaultdict(list)); own = {}
+    for (i, b), y, a1, a2 in zip(flat, ys, lp1, lp2):
+        if y: J[i][y].append(a1 + a2)
+        if b == b1[i]: own[i] = y
+    pick, conf = [], []
+    for i in range(len(L)):
+        if not J[i]: pick.append(''); conf.append(0.0); continue
+        tot = {y: float(np.logaddexp.reduce(v)) for y, v in J[i].items()}; z = float(np.logaddexp.reduce(list(tot.values())))
+        y = max(tot, key=tot.get); pick.append(y); conf.append(float(np.exp(tot[y] - z)))
+    rd = np.array([y == c[4] for y, c in zip(pick, L)]); conf = np.array(conf)
+    vd = np.array([any((c[0], b) in PRS and (b, y) in PRS for b in cand[i]) for i, (y, c) in enumerate(zip(pick, L))])
+    ro = np.array([own.get(i, '') == c[4] for i, c in enumerate(L)])
+    if taught and rd.any(): _RC['mg_t'] = float(np.quantile(conf[rd], 0.25))
+    t_ = _RC.get('mg_t'); g = conf >= t_ if t_ is not None else np.zeros(len(L), bool)
+    gt = [(bool((PRD8.get((c[0], y)) or set()) & GC8) if (PRD8.get((c[0], y)) or (c[0], y) in PRD8) else None) for y, c in zip(pick, L)]
+    nb = np.mean([len(x) for x in cand])
+    return (f" || MARGINAL OVER BRIDGES (kra199, K {K}, mean {nb:.1f} bridges: the trunk's own + the record store's containers of A): C right {rd.mean():.2f} "
+            f"(own bridge only, rescored {ro.mean():.2f}), valid {vd.mean():.2f} | " + _gate_txt(f"GATED (posterior >= {t_ if t_ is not None else float('nan'):.2f}, keeps 75% of right taught)", g, rd, vd, gt))
 
 
 def _selfwrite(model, cfg, vis, sl):
