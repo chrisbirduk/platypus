@@ -63,6 +63,33 @@ class RefJEPA(unittest.TestCase):
         self.assertEqual(src.count('ref_jepa(model,x,'), 2); self.assertIn('ref_report(', src)
 
 
+@unittest.skipUnless(HAVE, 'needs torch')
+class RefBehave(unittest.TestCase):
+    """kra197: behavioural minimal pairs - pairs flip who is meant with the subject string unchanged; the readout runs on a stub model"""
+    def test_pairs_flip(self):
+        from platypus.inference import trunk_vc as T
+        P = T.ref_pairs(0, 5); self.assertEqual(len(P), 15)
+        for kind, halves in P:
+            (p0, o0, r0), (p1, o1, r1) = halves
+            self.assertEqual(o0, r1); self.assertEqual(o1, r0); self.assertNotEqual(r0, r1)
+            if kind != 'name': self.assertEqual(p0.split('. ')[-1], p1.split('. ')[-1])     # the same subject string in both halves
+            self.assertNotIn("'", p0)
+
+    def test_runs_on_stub(self):
+        from types import SimpleNamespace
+        from platypus.inference import trunk_vc as T
+        class M(torch.nn.Module):
+            def __init__(s): super().__init__(); s.e = torch.nn.Embedding(256, 16); s.g = torch.nn.GRU(16, 16, batch_first=True); s.o = torch.nn.Linear(16, 256)
+            def forward(s, x, dom=0): return s.o(s.g(s.e(x))[0])
+        m = M(); m.train(); buf = io.StringIO()
+        with redirect_stdout(buf): res = T.ref_behave_report(m, SimpleNamespace(seed=0, inf_trunk_ref_behave_n=8), 0, 1)
+        self.assertTrue(m.training); self.assertEqual(set(res), {'description', 'pronoun', 'name'})
+        self.assertIn('BEHAVIOURAL MINIMAL PAIRS | visit 1', buf.getvalue()); self.assertNotIn('{', buf.getvalue())
+        from platypus.config import Config
+        self.assertEqual(int(Config().inf_trunk_ref_behave), 0)
+        self.assertIn('ref_behave_report(model,cfg,dom_id', open(os.path.join(ROOT, 'platypus', 'train.py')).read())
+
+
 if __name__ == '__main__':
     unittest.main()
 

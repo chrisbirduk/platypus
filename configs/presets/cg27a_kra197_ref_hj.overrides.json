@@ -864,5 +864,8 @@
  "inf_trunk_ref_rows": 0.125,
  "inf_trunk_ref_len": 8,
  "inf_trunk_ref_gap": 4,
- "_kra197_ref": "kra197_ref = kra197 + the REFERENT JEPA in the trunk at weight 0.05 (MODEL CHANGE): a later exact 8-byte repeat in an eighth of the real rows is masked and the state 4 bytes after it predicts the pooled latent of its first occurrence (the repeat rarest across the batch). Local toys: which person is meant, description +0.07 over anti-collapse on 4 seeds, no forgetting cost; real prose at toy scale no gain. Test of scale; adds a masked pass (+ about 3 GB at the wake peak, as the span JEPA on an eighth of the rows)."
+ "_kra197_ref": "kra197_ref = kra197 + the REFERENT JEPA in the trunk at weight 0.05 (MODEL CHANGE): a later exact 8-byte repeat in an eighth of the real rows is masked and the state 4 bytes after it predicts the pooled latent of its first occurrence (the repeat rarest across the batch). Local toys: which person is meant, description +0.07 over anti-collapse on 4 seeds, no forgetting cost; real prose at toy scale no gain. Test of scale; adds a masked pass (+ about 3 GB at the wake peak, as the span JEPA on an eighth of the rows).",
+ "inf_trunk_ref_behave": 1,
+ "inf_trunk_ref_behave_n": 200,
+ "_kra197_behave": "kra197 (29 Dec 09:55) + BEHAVIOURAL MINIMAL PAIRS readout (inf_trunk_ref_behave): passages identical except the first sentence, swapped so who a description or pronoun means flips; does the next-byte prediction of the object move with it (full name = positive control)? After arXiv 2612.44217 (V-JEPA 2 encodes belief at 89-97 pct but its predictions move 0.4 pct): probe and cosine readouts show what is decodable, not what is used. Readout only."
 }

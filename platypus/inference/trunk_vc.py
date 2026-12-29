@@ -178,3 +178,78 @@ def ref_report(vis, w):
     if not a or not a[5]: return
     print(f"  [TRUNK REFERENT JEPA | visit {vis}] (kra197, word-free: exact byte repeats; weight {w:g}) rows with a repeat {a[4] / a[5]:.2f} | "
           + (f"{a[3]} sampled steps: loss {a[0] / a[3]:.3f} | prediction vs FIRST mention cosine {a[1] / a[3]:.3f} (another row's first mention {a[2] / a[3]:.3f})" if a[3] else "no sampled step"), flush=True)
+
+
+# ---------------- 29 Dec kra197: DOES THE TRUNK USE WHO IS MEANT? BEHAVIOURAL MINIMAL PAIRS (inf_trunk_ref_behave; readout) ----------------
+# After arXiv 2612.44217 (V-JEPA 2 'knowing without expecting': belief decodable at 89-97 pct, predicted behaviour moved 0.4 pct): probe and
+# cosine readouts show what is DECODABLE, not what is USED. Here each pair is two passages identical except the first sentence, swapped so the
+# referent of the same subject string ('The sailor', 'She') flips; behaviour = whether the trunk's next-byte prediction of the OBJECT (the
+# other person's name) moves with who is meant. POSITIVE CONTROL: the subject is the full name. Fresh random names (never read); templates are
+# English text the trunk reads anyway (a readout, never a training rule). Own random stream; nothing trained or counted.
+_TYPES9 = ['singer', 'painter', 'doctor', 'lawyer', 'sailor', 'farmer', 'teacher', 'baker', 'pilot', 'tailor']
+_VERBS9 = ['thanked', 'visited', 'called', 'praised', 'warned', 'helped', 'invited', 'followed']
+
+
+def _name9(r):
+    return (''.join(r.choice('bcdfgklmnprstvz') + r.choice('aeiou') for _ in range(r.randint(2, 3)))).capitalize()
+
+
+def ref_pairs(seed, n):
+    """[(kind, [(prefix, right_object, wrong_object) for both halves])] - right = the person NOT meant by the subject (the object)"""
+    import random
+    r = random.Random(seed); out = []
+    for kind in ('description', 'pronoun', 'name'):
+        for _ in range(n):
+            A, B = _name9(r), _name9(r)
+            while B == A: B = _name9(r)
+            ta, tb = r.sample(_TYPES9, 2); v = r.choice(_VERBS9); halves = []
+            for swap in (False, True):
+                if kind == 'description':                                  # 'The <ta>' means A, or B once the types are swapped
+                    t1, t2 = (tb, ta) if swap else (ta, tb); pre = f"{A}, a {t1}, met {B}, a {t2}, in town. The {ta} {v} "; ref = B if swap else A
+                elif kind == 'pronoun':                                    # 'She' means A, or B once the genders are swapped
+                    g1, g2 = ('man', 'woman') if swap else ('woman', 'man'); pre = f"A {g1} named {A} and a {g2} named {B} met in town. She {v} "; ref = B if swap else A
+                else:                                                      # positive control: the referent named outright
+                    pre = f"{A}, a {ta}, met {B}, a {tb}, in town. {B if swap else A} {v} "; ref = B if swap else A
+                oth = A if ref == B else B; halves.append((pre, oth, ref))
+            out.append((kind, halves))
+    return out
+
+
+@torch.no_grad()
+def ref_behave_report(model, cfg, dom_id, vis):
+    """prints, per kind, the share of pairs whose summed object log-prob shift follows who is meant, and the mean shift (nats)"""
+    import numpy as np
+    from platypus.layers import _CARRY
+    from platypus.private import _XDG
+    from platypus.conduit import _carry_load, _carry_save
+    from platypus.protection import _KF
+    n = int(getattr(cfg, 'inf_trunk_ref_behave_n', 200)); P = ref_pairs(int(getattr(cfg, 'seed', 0)) + 9198, n)
+    dev = next(model.parameters()).device; was = model.training; model.eval()
+    sv = _carry_save(); _CARRY.update(on=False, st={}, new={}); sc = _XDG['cur']; _XDG['cur'] = int(dom_id); kf0 = _KF.get('on', False); _KF['on'] = False
+    ngc = model.__dict__.pop('_ng_cur', None)
+    try:
+        seqs = []
+        for kind, halves in P:
+            for pre, oth, ref in halves: seqs += [(pre, oth), (pre, ref)]
+        lps = []
+        for s0 in range(0, len(seqs), 64):
+            ch = seqs[s0:s0 + 64]; bs = [(p + c + '.').encode('latin-1', 'replace') for p, c in ch]; L = max(map(len, bs))
+            X = torch.zeros(len(bs), L, dtype=torch.long, device=dev)
+            for j, b in enumerate(bs): X[j, :len(b)] = torch.tensor(list(b), device=dev)
+            lp = torch.log_softmax(model(X[:, :-1], int(dom_id)).float(), -1)
+            for j, ((p, c), b) in enumerate(zip(ch, bs)):
+                n0 = len(p.encode('latin-1', 'replace')); lps.append(float(lp[j, n0 - 1:len(b) - 1].gather(-1, X[j, n0:len(b), None]).sum()))
+    finally:
+        _carry_load(sv); _XDG['cur'] = sc; _KF['on'] = kf0
+        if ngc is not None: model.__dict__['_ng_cur'] = ngc
+        model.train(was)
+    res = {}; k = 0
+    for kind, halves in P:
+        tot = 0.0
+        for _ in halves: tot += lps[k] - lps[k + 1]; k += 2
+        res.setdefault(kind, []).append(tot)
+    msg = ' | '.join(f"{kd} {np.mean(np.array(v) > 0):.2f} / {np.mean(v):+.2f}" for kd, v in res.items())
+    print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS | visit {vis}] (kra197 readout, after 2612.44217: decodable is not used) {n} pairs per kind, the same subject "
+          f"string, the first sentence swapped so who is meant flips; share of pairs whose next-byte prediction of the OBJECT moves with the referent / mean "
+          f"log-prob shift (nats): {msg} (name = positive control; 0.50 / 0 = not used)", flush=True)
+    return res

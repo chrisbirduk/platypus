@@ -740,6 +740,9 @@ class Config:
     inf_trunk_ref_len=8            #   kra197: bytes of a repeat (the mention)
     inf_trunk_ref_gap=4            #   kra197: the predicting state sits this many bytes after the masked repeat
     inf_trunk_ref_lr=3e-4          #   kra197: the predictor head's own Adam rate
+    inf_trunk_ref_behave=0         # 29 Dec kra197 READOUT: behavioural minimal pairs - does the trunk's next-byte prediction move with who is meant (description, pronoun;
+                                   #   the full name as positive control)? After arXiv 2612.44217: probe-decodable is not used
+    inf_trunk_ref_behave_n=200     #   kra197: pairs per kind
     wake_mem_every=0               # kra190 WAKE MEMORY PROFILE (readout): every N-th wake step, GPU memory allocated after each loss term, before / after the backward and after the distillation step (0 = off)
     inf_kmc_rulej_null_shuffles=1  # kra191: > 1 - the rule-adoption null averages this many shuffles; below 20 examples a rule must beat the worst shuffle by 0.2 (not 3x one shuffle); a relation once found stays searched (planted examples as a fallback)
     kf_chunk=0                     # kra190 MEMORY: > 0 - the Fisher hook squares its fp32 input copy this many rows at a time (same statistics, other summation order; 0 = whole copy as before)

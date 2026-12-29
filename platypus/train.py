@@ -1231,6 +1231,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)>0:
         from platypus.inference.trunk_vc import ref_report
         ref_report(int(getattr(model,'_visit',0) or 0)+1,float(cfg.inf_trunk_ref))
+    if int(getattr(cfg,'inf_trunk_ref_behave',0) or 0):                       # 29 Dec kra197 READOUT: is who is meant USED by the trunk's predictions (minimal pairs)?
+        try:
+            from platypus.inference.trunk_vc import ref_behave_report
+            ref_behave_report(model,cfg,dom_id,int(getattr(model,'_visit',0) or 0)+1)
+        except Exception as e9: _fail('train:ref_behave'); print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS] unavailable ({type(e9).__name__}: {str(e9)[:160]})",flush=True)
     return opt
 
 @torch.no_grad()
