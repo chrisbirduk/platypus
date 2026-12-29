@@ -4186,6 +4186,7 @@ def _swap_line(D):
                if c else " || SWAP CONTROL: none yet")((D or {}).get('rd_swc') or [])
             + (f" (error {(D or {}).get('rd_swc_err')})" if (D or {}).get('rd_swc_err') else '')
             + (f" || STARTING SMALL (inf_distill_read_stage): steps per stage {dict(sorted((D or {}).get('rd_stage', {}).items()))} (0 source alone, 1 + other sentence and filler, 2 + variation sets)" if (D or {}).get('rd_stage') else '')
+            + (f" || BINDING CONTRAST (kra200, inf_distill_read_varset_contrast): {len((D or {}).get('bind'))} variation-set rows; the asked subject's answer beats the other fresh name at the first byte they differ {m9((D or {}).get('bind')[:200]):.2f} (first 200) -> {m9((D or {}).get('bind')[-200:]):.2f} (last 200)" if (D or {}).get('bind') else '')
             + (f" || VIOLATED EXPECTATIONS (inf_distill_vexp): {(D or {}).get('vexp')[0]} of {(D or {}).get('vexp')[1]} closed-book rows confidently wrong, weighted up" if (D or {}).get('vexp') else ''))
 
 
@@ -4334,7 +4335,7 @@ def distill_wake_loss(model, cfg):
         items = [pool[int(i)] for i in rs.choice(len(pool), min(k, len(pool)), replace=False, p=pw)]
         aw = float(getattr(cfg, 'inf_distill_align', 0.0)) if D.get('decl') else 0.0
         vxw = float(getattr(cfg, 'inf_distill_vexp', 0.0) or 0.0)
-        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set(); swp = set(); swr = float(getattr(cfg, 'inf_distill_read_swap', 0.0)); swn = {}; vsr = float(getattr(cfg, 'inf_distill_read_varset', 0.0))
+        rdp = float(getattr(cfg, 'inf_distill_read', 0.0)); obk = set(); swp = set(); swr = float(getattr(cfg, 'inf_distill_read_swap', 0.0)); swn = {}; vsr = float(getattr(cfg, 'inf_distill_read_varset', 0.0)); vsd = {}; vcw = float(getattr(cfg, 'inf_distill_read_varset_contrast', 0.0))
         stg_n = int(getattr(cfg, 'inf_distill_read_stage', 0) or 0); stg = 2   # 14 Dec STARTING SMALL (Elman 1993): swapped rows grow harder with curriculum steps -
         if stg_n > 0 and rdp > 0:                                               #   stage 0: the source alone before the question; 1: + the other sentence and filler;
             model.__dict__['_rd_steps'] = model.__dict__.get('_rd_steps', 0) + 1  #   2: + variation sets (each stage lasts inf_distill_read_stage question-row steps)
@@ -4415,7 +4416,7 @@ def distill_wake_loss(model, cfg):
                             nA2, nC2 = _rd_name(rs), _rd_name(rs)              #   OTHER fresh names - same frame, new fillers - so the answer must be bound to
                             v9 = src9.replace(nA, nA2).replace(nC, nC2)[-h:]   #   the asked subject, not just copied from the frame
                             if nA2 not in (nA, nC) and nC2 not in (nA, nC) and len(cx) + len(v9) + 1 <= room:
-                                cx = (cx + b' ' + v9) if rs.rand() < 0.5 else (v9 + b' ' + cx); D.setdefault('rd_var', [0])[0] += 1
+                                cx = (cx + b' ' + v9) if rs.rand() < 0.5 else (v9 + b' ' + cx); D.setdefault('rd_var', [0])[0] += 1; vsd[r9] = nC2
                         if swp9 and stg >= 1 and len(srcs) > 2 and rs.rand() < 0.5:   # kra128: filler between the context and the question (the probes have it)
                             fl9 = bytes(srcs[rs.randint(len(srcs))]); spare = room - len(cx) - 1
                             if spare >= 16 and fl9 not in (src9, oth9): cx = cx + b' ' + fl9[-spare:]
@@ -4483,6 +4484,13 @@ def distill_wake_loss(model, cfg):
                         pz = F.softmax(z[0].float(), -1); cf9, am9 = float(pz.max()), int(pz.argmax())
                     vx9 = cf9 > 0.5 and am9 != int(X[r9, p0 + 1]); D.setdefault('vexp', [0, 0])[1] += 1
                     if vx9: c_ = c_ * (1.0 + vxw); D['vexp'][0] += 1
+                if vcw > 0 and r9 in vsd:                                       # 29 Dec kra200 BINDING CONTRAST on variation-set rows: the asked subject's answer must
+                    tb9 = X[r9, p0 + 1:p0 + 1 + n_].tolist(); db9 = list(vsd[r9])    #   beat the OTHER fresh name of the same frame at the byte where the two
+                    k9 = next((k for k in range(min(len(tb9), len(db9))) if tb9[k] != db9[k]), None)   #   first differ (GPU kra197: the trunk copies the name just seen;
+                    if k9 is not None:                                          #   in-context 'picked another in-context name' 0.24 -> 0.35-0.45 by visit 4)
+                        dz9 = z[k9, db9[k9]] - z[k9, tb9[k9]]; c_ = c_ + vcw * F.softplus(dz9)
+                        bc9 = D.setdefault('bind', []); bc9.append(float(dz9.detach() < 0))
+                        if len(bc9) > 20000: del bc9[:10000]
                 tot = tot + c_
                 if str(it[3]).startswith('refuse|'): D.setdefault('refl', []).append(float(c_.detach()) / n_)
                 elif rdp > 0: D.setdefault('rd', dict(open=[], closed=[])).setdefault('swap' if r9 in swp else ('open' if r9 in obk else 'closed'), []).append(float(c_.detach()) / n_)

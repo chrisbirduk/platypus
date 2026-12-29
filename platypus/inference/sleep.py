@@ -377,6 +377,11 @@ def _inf_sleep_body(model,cfg,t,ts,vals,olds_,S_slot):
             pool_=[c9_ for i9_,c9_ in enumerate(pool_) if i9_ not in ix9_]
             print(f"  [inference REST] {k9_} of {k9_+len(pool_)} conclusions sit out this sleep's replay ({rr9_:.0%}); "
                   f"{sum(1 for c9_ in allc_ if not c9_.get('freed') and int(model.__dict__.get('_visit',0))-int(c9_.get('lr',c9_.get('bv',0)))>=2)} live conclusions now 2+ visits past their last kept replay",flush=True)
+        if int(getattr(cfg,'inf_cons_gate',0)):                                 # 29 Dec kra200 GATED FACT REPLAY: only conclusions whose premises have independent evidence
+            try:
+                from platypus.inference.consgate import cons_gate as _cgate
+                tg2_,tg3_=_inf_truth(cfg); pool_,gm_=_cgate(cfg,S_,pool_,tg2_|tg3_); print(gm_,flush=True)
+            except Exception as e9_: _fail('inference.sleep:cons_gate'); print(f"  [inference CONCLUSION REPLAY GATE] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
         if not pool_: _INFM.pop('force',None); return r0_
         mp_=int(getattr(cfg,'inf_cons_minpool',0)); nmx_=len(S_.get('mixtxt') or [])
         if mp_>0 and len(pool_)+nmx_<mp_:                                       # cg21c: too few distinct rows -> a sleep of replay memorises them (cg21b GPU visit 1:
