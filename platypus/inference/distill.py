@@ -4187,6 +4187,7 @@ def _swap_line(D):
             + (f" (error {(D or {}).get('rd_swc_err')})" if (D or {}).get('rd_swc_err') else '')
             + (f" || STARTING SMALL (inf_distill_read_stage): steps per stage {dict(sorted((D or {}).get('rd_stage', {}).items()))} (0 source alone, 1 + other sentence and filler, 2 + variation sets)" if (D or {}).get('rd_stage') else '')
             + (f" || BINDING CONTRAST (kra200, inf_distill_read_varset_contrast): {len((D or {}).get('bind'))} variation-set rows; the asked subject's answer beats the other fresh name at the first byte they differ {m9((D or {}).get('bind')[:200]):.2f} (first 200) -> {m9((D or {}).get('bind')[-200:]):.2f} (last 200)" if (D or {}).get('bind') else '')
+            + (f" || BINDING CONTRAST error {(D or {}).get('bind_err')}" if (D or {}).get('bind_err') else '')
             + (f" || VIOLATED EXPECTATIONS (inf_distill_vexp): {(D or {}).get('vexp')[0]} of {(D or {}).get('vexp')[1]} closed-book rows confidently wrong, weighted up" if (D or {}).get('vexp') else ''))
 
 
@@ -4485,12 +4486,14 @@ def distill_wake_loss(model, cfg):
                     vx9 = cf9 > 0.5 and am9 != int(X[r9, p0 + 1]); D.setdefault('vexp', [0, 0])[1] += 1
                     if vx9: c_ = c_ * (1.0 + vxw); D['vexp'][0] += 1
                 if vcw > 0 and r9 in vsd:                                       # 29 Dec kra200 BINDING CONTRAST on variation-set rows: the asked subject's answer must
-                    tb9 = X[r9, p0 + 1:p0 + 1 + n_].tolist(); db9 = list(vsd[r9])    #   beat the OTHER fresh name of the same frame at the byte where the two
-                    k9 = next((k for k in range(min(len(tb9), len(db9))) if tb9[k] != db9[k]), None)   #   first differ (GPU kra197: the trunk copies the name just seen;
-                    if k9 is not None:                                          #   in-context 'picked another in-context name' 0.24 -> 0.35-0.45 by visit 4)
-                        dz9 = z[k9, db9[k9]] - z[k9, tb9[k9]]; c_ = c_ + vcw * F.softplus(dz9)
-                        bc9 = D.setdefault('bind', []); bc9.append(float(dz9.detach() < 0))
-                        if len(bc9) > 20000: del bc9[:10000]
+                    try:                                                        #   beat the OTHER fresh name of the same frame at the byte where the two
+                        tb9 = X[r9, p0 + 1:p0 + 1 + n_].tolist(); db9 = list(vsd[r9])   #   first differ (GPU kra197: the trunk copies the name just seen;
+                        k9 = next((k for k in range(min(len(tb9), len(db9))) if tb9[k] != db9[k]), None)   #   in-context 'picked another in-context name' 0.24 -> 0.35-0.45)
+                        if k9 is not None:
+                            dz9 = z[k9, db9[k9]] - z[k9, tb9[k9]]; c_ = c_ + vcw * F.softplus(dz9)
+                            bc9 = D.setdefault('bind', []); bc9.append(float(dz9.detach() < 0))
+                            if len(bc9) > 20000: del bc9[:10000]
+                    except Exception as e9: D['bind_err'] = f"{type(e9).__name__}: {e9}"[:160]
                 tot = tot + c_
                 if str(it[3]).startswith('refuse|'): D.setdefault('refl', []).append(float(c_.detach()) / n_)
                 elif rdp > 0: D.setdefault('rd', dict(open=[], closed=[])).setdefault('swap' if r9 in swp else ('open' if r9 in obk else 'closed'), []).append(float(c_.detach()) / n_)

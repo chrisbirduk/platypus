@@ -1238,6 +1238,9 @@ class Config:
     inf_rchain_selfwrite_gate=''    #   29 Dec kra200: the gate for self-written chains (beliefs): '' confidence (+ records under _verify) | record | either | learned (kra199's gate fitted on taught chains)
     inf_cons_gate=0                 #   29 Dec kra200 MODEL CHANGE: 1 = the trunk's conclusion replay takes only conclusions whose premises each have >= inf_cons_gate_k live read sentences (2 = report only)
     inf_cons_gate_k=2               #     kra200: independent statements needed per premise
+    inf_grad_harm=0                 #   29 Dec kra200 MODEL CHANGE: an old domain's FiLM code and private n-grams are reset to zero when switching them off lowers its held-out bits (unreported batches) by > inf_grad_harm_m
+    inf_grad_harm_m=0.01            #     kra200: bits per byte the reset must save
+    inf_grad_harm_n=8               #     kra200: batches measured per domain
     inf_distill_read_varset_contrast=0.0   #   29 Dec kra200 MODEL CHANGE: on variation-set rows the asked subject's answer must beat the other fresh name at their first differing byte (softplus), this weight
     inf_rule_steps=0                #   23 Nov kra45 READOUT: STEP BY STEP on the rule world (learned rule plans, trunk answers each hop, gate)
     inf_kmc_rulej_ens_gate=0        #   23 Nov kra46 READOUT: CONTRADICTED = margin gate passes AND seeds agree on another answer; UNKNOWN = gate fails

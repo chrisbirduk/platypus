@@ -74,5 +74,32 @@ class SelfwriteGate(unittest.TestCase):
         self.assertEqual(n_rec, 6); self.assertEqual(n_conf, 0); self.assertNotIn('unavailable', out.getvalue())
 
 
+class GraduateOnHarm(unittest.TestCase):
+    def test_resets_only_stale_old_slots(self):
+        import io, torch
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from platypus.inference import residual as Rz, store as St
+        class M(torch.nn.Module):
+            def __init__(s):
+                super().__init__(); s.film_codes = torch.nn.Parameter(torch.ones(3, 4)); s.__dict__['_ngp'] = {k: [torch.nn.Embedding(5, 2)] for k in range(3)}
+        m = M()
+        for k in range(3): torch.nn.init.ones_(m.__dict__['_ngp'][k][0].weight)
+        def fake_bpc(model, get, sl, n=15, skip=0):                             # slot 0 is better with its parts off (stale), slot 1 worse (they help)
+            on = bool(model.film_codes[sl].abs().sum() > 0)
+            return {0: (2.13 if on else 2.01), 1: (1.80 if on else 1.92), 2: (1.90 if on else 1.70)}[sl]
+        b0 = St.bpc; St.bpc = fake_bpc; out = io.StringIO()
+        try:
+            with redirect_stdout(out): Rz.grad_harm(m, SimpleNamespace(inf_grad_harm_m=0.01, brake_eval_skip=15, inf_grad_harm_n=8), {0: None, 1: None, 2: None}, [0, 1, 2], lambda d: d, 2, 'visit 2')
+        finally: St.bpc = b0
+        v = out.getvalue()
+        self.assertTrue(bool((m.film_codes[0] == 0).all())); self.assertEqual(float(m.__dict__['_ngp'][0][0].weight.abs().sum()), 0.0)   # stale: reset
+        self.assertTrue(bool((m.film_codes[1] == 1).all())); self.assertTrue(bool((m.film_codes[2] == 1).all()))   # helpful kept; the current domain never touched
+        self.assertIn('RESET', v); self.assertIn('kept', v); self.assertNotIn('{', v.replace('resets so far {0: 1}', ''))
+        from platypus.config import Config
+        self.assertEqual(int(Config().inf_grad_harm), 0)
+        self.assertIn("grad_harm(model,cfg,vals,sorted(set(seen_d)),_S,t,", open(os.path.join(ROOT, 'platypus', 'runner.py')).read())
+
+
 if __name__ == '__main__':
     unittest.main()
