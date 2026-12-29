@@ -319,6 +319,14 @@ def _delta_q_blocked(k, kw, v, be, lg, q, b, prec):
 _QCHUNK={'mb':1024}                                                      # 14 Dec kra127 GPU OOM: set from cfg.mix_query_chunk_mb by the model
 
 
+def _RESET_M():
+    """the run-start mask of the v7 exact runs (conduit._RESET), or None"""
+    try:
+        from platypus.conduit import _RESET
+        return _RESET['m']
+    except Exception: return None
+
+
 def _delta_core_q_chunked(k, v, bt, la, mh, beta_p, B, T, kern, q):
     """the query path's full T x T solve, run on row groups of the batch so its T x T tensors stay under _QCHUNK['mb'] MB each; with
     gradients each group is checkpointed (its T x T intermediates are recomputed in the backward pass, one group at a time). Same numbers"""
@@ -765,6 +773,7 @@ class DeltaBlock(nn.Module):
             s.Wk2=nn.Linear(s.d_model,s.d_state,bias=False).to(dev); s.Wv2=nn.Linear(s.d_model,s.d_state,bias=False).to(dev)
             s.Wb2=nn.Linear(s.d_model,s.mh).to(dev); s.Wb2.weight.data.zero_(); p2_=0.02/s.bmax; s.Wb2.bias.data.fill_(math.log(p2_/(1-p2_)))
         s.md=bool(getattr(cfg,'mix_decay',False))
+        s.align=bool(getattr(cfg,'mix_align',False)) and bool(s.mq)        # 29 Dec kra198 ALIGNED WRITE (separate-query path only; see the mixer)
         if s.md:
             s.Wa=nn.Linear(s.d_model,s.mh).to(dev); s.Wa.weight.data.zero_(); s.Wa.bias.data.fill_(float(cfg.mix_decay_bias))
         if s.mk>0:
@@ -801,6 +810,11 @@ class DeltaBlock(nn.Module):
         if mk>0:
             k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
             if mq: q=s._conv(q,s.conv_q)
+        if q is not None and getattr(s,'align',False):                          # 29 Dec kra198 ALIGNED WRITE (Falcon, arXiv 2608.27763): the memory is written with the
+            k=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1)                 #   PREFIX-ALIGNED pair (k_{t-1}, v_t) and read after the write with the query, S_t q_t,
+            rm_=_RESET_M()                                                      #   so the fast memory learns the next-step map it is read for. Local toy, the GPU's own
+            if rm_ is not None and tuple(rm_.shape)==(B,T): k=k.masked_fill(rm_[...,None],0.0)   #   setting (separate query), 3 seeds: new fact read in context
+                                                                                #   0.103 / 0.188 / 0.101 -> 0.211 / 0.234 / 0.216 (no key across a run start)
         bt=getattr(s,'bmax',1.0)*torch.sigmoid(_wl(s,'Wb',h)) if mb else None  # (B,T,H)
         if mb and s.training and getattr(s,'bmax',1.0)>1.0:                     # usage of the reflection range (no GPU sync)
             bd=bt.detach()[:getattr(s,'_nstat',None)].float(); st=getattr(s,'_bstat',None)

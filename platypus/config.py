@@ -140,6 +140,8 @@ class Config:
     eval_batch=0                    # >0: evaluation batches are stacked into forwards of up to this many sequences (same text, same result, faster)
     pass_shard_bytes=4_000_000      # with pass_fresh_data: training text per domain per pass (one shard per pass)
     pass_fresh_data=False           # with n_passes > 1: every pass trains on UNSEEN text - each domain's training text is collected n_passes times
+    mix_align=False                 # 29 Dec kra198 MIXER MODEL CHANGE (needs mix_query): PREFIX-ALIGNED WRITE - the memory stores (k_{t-1}, v_t) and is read after the
+                                    #   write with the query (Falcon, arXiv 2608.27763); local toy, separate query, new fact read in context about 2x the same-step write
     mix_decay=False                 # MIXER: per-token, per-head DECAY (Gated DeltaNet): S_t = a_t S_{t-1} + beta_t (v_t - a_t S_{t-1} k_t) k_t^T,
     mix_decay_bias=-8.0             #        log a_t = -softplus(W_a h + b); starts at a ~ 0.9997 (almost no forgetting inside a sequence)
     stat_every=25                   # SPEED: host-side diagnostics (worst dream etc.) only every this many steps
