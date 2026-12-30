@@ -101,3 +101,27 @@ def test_mdl_reset_readout_and_decision():
     m, v = _mdl_run(2)                                                          # MDL decides: the n-grams do not pay and are reset, the FiLM code stays
     assert float(m.__dict__['_ngp'][1][0].weight.abs().sum()) == 0 and bool((m.film_codes[1] == 1).all())
     assert "MDL resets {'0 ngram': 1, '1 ngram': 1}" in v or "'1 ngram': 1" in v
+
+
+def test_transitive_support_rescues_grounded_chains_only():
+    """kra203: a premise that is the model's own note counts through the read premises of the conclusion it records."""
+    from types import SimpleNamespace
+    from platypus.inference.consgate import cons_gate
+    it, rel = [], {}
+    def add(s, k='real'):
+        i = len(it); it.append(dict(s=s.encode(), k=k, d=0))
+        if k != 'inf':
+            w = s.rstrip('.').split(' '); rel.setdefault((w[0].encode(), ' '.join(w[1:-1]).encode()), {}).setdefault(w[-1].encode(), []).append(i)
+        return i
+    p = [add('Xavo is a child of Yuli.') for _ in range(2)]; q = [add('Yuli is a child of Zeno.') for _ in range(2)]
+    r = [add('Zeno is a child of Wira.') for _ in range(2)]; weak = add('Yuli is a child of Moro.'); s2 = [add('Moro is a child of Pell.') for _ in range(2)]
+    c1 = dict(A='Xavo', C='Zeno', src=(p[0], q[0])); n1 = add('So Xavo is connected to Zeno.', k='inf')        # grounded note
+    c3 = dict(A='Xavo', C='Moro', src=(p[0], weak)); n3 = add('So Xavo is connected to Moro.', k='inf')        # note grounded on a premise read once
+    S = dict(it=it, rel=rel, idx={}, conc=[c1, c3])
+    c2 = dict(A='Xavo', C='Wira', src=(n1, r[0])); c4 = dict(A='Xavo', C='Pell', src=(n3, s2[0]))
+    truth = {('Xavo', 'Wira')}
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2), S, [c2, c4], truth)                 # transitive off: both held
+    assert out == [] and 'TRANSITIVE (kra203, readout)' in msg and 'would hold back 1 (0.00)' in msg
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2, inf_cons_gate_transitive=1), S, [c2, c4], truth)
+    assert [(c['A'], c['C']) for c in out] == [('Xavo', 'Wira')] and 'RESCUED by it 1 (probe-true 1.00)' in msg and '{' not in msg
+    assert Config().inf_cons_gate_transitive == 0

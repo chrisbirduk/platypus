@@ -43,19 +43,40 @@ def _premise(S_, i, cache):
     cache[('p', i)] = (sup, con, st); return cache[('p', i)]
 
 
+def _tsup(S_, i, cache, cmap, depth=3, seen=None):
+    """30 Dec kra203 TRANSITIVE SUPPORT: the read support of premise i, where an own note (a conclusion the model wrote back into the store)
+    counts only through what grounds it: the weakest of ITS conclusion's premises, followed down at most `depth` notes (no cycles). A note
+    is never evidence by itself; every count traces back to sentences that were read."""
+    if ('t', i) in cache: return cache[('t', i)]
+    sup, con, st = _premise(S_, i, cache)
+    if st != 'own note': return sup
+    seen = set(seen or ()) | {i}; best = 0
+    if depth > 0:
+        for c in cmap.get(S_['it'][i]['s'], ()):
+            src = [int(j) for j in (c.get('src') or ()) if int(j) not in seen]
+            if src: best = max(best, min(_tsup(S_, j, cache, cmap, depth - 1, seen) for j in src))
+    cache[('t', i)] = best; return best
+
+
 def cons_gate(cfg, S_, pool, truth=None):
     """-> (pool to replay, readout text). A conclusion passes when every premise in its src has support >= k."""
     k = int(getattr(cfg, 'inf_cons_gate_k', 2)); mode = int(getattr(cfg, 'inf_cons_gate', 0)); cache = {}
     rule = str(getattr(cfg, 'inf_cons_gate_rule', 'count') or 'count')     # 30 Dec kra202: 'uncontested' - one live statement passes when no competing object
     ok, no, held_c, held_u, why = [], [], [], [], {}                     #   of a single-valued relation is read (kra201: held back true 0.06 -> 0.32 by visit 6,
+    trn = int(getattr(cfg, 'inf_cons_gate_transitive', 0)); held_t = []; resc = []   # kra203: own notes count through what grounds them
+    cmap = {}
+    for c0 in (S_.get('conc') or []):
+        if not c0.get('freed'): cmap.setdefault(f"So {c0['A']} is connected to {c0['C']}.".encode('latin-1', 'replace'), []).append(c0)
     for c in pool:                                                      #   mostly premises stated once)
         src = c.get('src') or ()
         P = [_premise(S_, int(i), cache) for i in src] if src else []
         sup = [p[0] for p in P]; c['gsup'] = min(sup) if sup else 0
         pc = bool(P) and min(sup) >= k                                   # the count rule
         pu = bool(P) and all(p[0] >= k or (p[0] >= 1 and not p[1] and p[2] == 'live') for p in P)   # the uncontested rule
-        (held_c if not pc else []).append(c); (held_u if not pu else []).append(c)
-        if not (pu if rule == 'uncontested' else pc):
+        pt = bool(src) and min(_tsup(S_, int(i), cache, cmap) for i in src) >= k   # the count rule with transitive support
+        if trn and pt and not pc: resc.append(c)
+        (held_c if not pc else []).append(c); (held_u if not pu else []).append(c); (held_t if not pt else []).append(c)
+        if not ((pu if rule == 'uncontested' else pc) or (trn and pt)):
             no.append(c); w = ('no premise record' if not P else min(((('support 1, contested' if p[1] else 'support 1, uncontested') if p[0] == 1 else
                                 ('premise ' + p[2] if p[2] != 'live' else 'support 0')) for p in P if p[0] < k), default='other'))
             why.setdefault(w, []).append(c)
@@ -66,5 +87,7 @@ def cons_gate(cfg, S_, pool, truth=None):
            f"live read sentences{' or once, uncontested' if rule == 'uncontested' else ''}: PASS {len(ok)} (probe-true {sh(ok)}) | HELD BACK {len(no)} (probe-true {sh(no)}; no premise record "
            f"{sum(1 for c in no if not c.get('src'))}, weakest premise support 1: {sum(1 for c in no if c.get('gsup') == 1)}, 0: {sum(1 for c in no if c.get('src') and c.get('gsup') == 0)})"
            f" || WHY HELD (probe-true): " + (' | '.join(f"{w} {len(L)} ({sh(L)})" for w, L in sorted(why.items(), key=lambda z: -len(z[1]))) or 'none')
-           + f" || BOTH RULES: count rule would hold back {len(held_c)} ({sh(held_c)}), uncontested rule {len(held_u)} ({sh(held_u)})")
+           + f" || BOTH RULES: count rule would hold back {len(held_c)} ({sh(held_c)}), uncontested rule {len(held_u)} ({sh(held_u)})"
+           + f" || TRANSITIVE (kra203, {'ON' if trn else 'readout'}): count rule with own notes counted through their grounds would hold back {len(held_t)} ({sh(held_t)})"
+           + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else ""))
     return (ok if mode == 1 else pool), msg
