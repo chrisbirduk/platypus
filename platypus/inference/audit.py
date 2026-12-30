@@ -138,7 +138,7 @@ def _inf_abstain_sources(S_,cr_,tag):
             ab_=len(set(ix_.get(A_,[]))&set(ix_.get(B_,[]))); bc_=len(set(ix_.get(B_,[]))&set(ix_.get(C_,[])))
             fab_=sum(1 for f_ in S_.get('facts',[]) if {f_['A'],f_['B']}=={A_.decode('latin-1'),B_.decode('latin-1')}); fbc_=sum(1 for f_ in S_.get('facts',[]) if {f_['A'],f_['B']}=={B_.decode('latin-1'),C_.decode('latin-1')})
             fan_=len(set(n_ for i_ in ix_.get(B_,[]) for n_ in _INF_NAME.findall(S_['it'][i_]['s']))-{B_})
-            dd_.append(f"{A_.decode()}-{B_.decode()}-{C_.decode()}: df {df0_.get(A_,0)}/{df0_.get(B_,0)}/{df0_.get(C_,0)}, bridge rare {int(bool(_INF_NAME.fullmatch(B_)))}, sentences A+B {ab_} B+C {bc_}, fact records A-B {fab_} B-C {fbc_}, bridge partners {fan_}, pair tried {int((min(r_[4],r_[6]),max(r_[4],r_[6])) in S_.get('pairs',set()) or (min(A_,C_),max(A_,C_)) in S_.get('pairs',set()))}")
+            dd_.append(f"{A_.decode('latin-1','replace')}-{B_.decode('latin-1','replace')}-{C_.decode('latin-1','replace')}: df {df0_.get(A_,0)}/{df0_.get(B_,0)}/{df0_.get(C_,0)}, bridge rare {int(bool(_INF_NAME.fullmatch(B_)))}, sentences A+B {ab_} B+C {bc_}, fact records A-B {fab_} B-C {fbc_}, bridge partners {fan_}, pair tried {int((min(r_[4],r_[6]),max(r_[4],r_[6])) in S_.get('pairs',set()) or (min(A_,C_),max(A_,C_)) in S_.get('pairs',set()))}")
         if dd_: print(f"  [inference DISCOVERY DETAIL | {tag}] "+" || ".join(dd_),flush=True)
         hp_={c_['names'][0]:bool(c_.get('hot')) for c_ in (_INF.get('probes') or [])}
         if any(hp_.values()):                                                   # FREQUENT ENTITIES: two-hop on chains whose names are frequent vs ordinary

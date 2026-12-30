@@ -84,6 +84,9 @@ def _by_reference(fn):
 
 
 def _mk_fn(code, module, name, qualname, defaults, closure):
+    if module not in sys.modules and str(module).startswith('platypus.'):   # 21 Dec kra163d: a closure from a module the saving run imported on
+        try: importlib.import_module(module)                                   #   demand (epimem's recall) was rebuilt with builtins-only globals in a
+        except Exception: pass                                                 #   resumed process (NameError 'torch' on every recall): import it first
     g_ = sys.modules[module].__dict__ if module in sys.modules else {'__builtins__': __builtins__}
     f_ = types.FunctionType(marshal.loads(code), g_, name, defaults, closure)
     f_.__qualname__ = qualname
@@ -143,6 +146,20 @@ class _Pickler(pickle.Pickler):
                 if isinstance(obj, types.ModuleType): return (_TAG, 'module', obj.__name__)
                 return torch_pid(obj)
         super().__setattr__(name, value)
+
+    def __init_subclass__(cls, **kw):
+        """FIX 18 Dec (torch 2.15): torch.save now defines persistent_id as a METHOD of its own Pickler subclass instead of
+        assigning it, so the __setattr__ hook above never ran: live objects were pickled by value and modules failed
+        ("cannot pickle 'module' object", no checkpoint saved). Wrap the subclass's method with the same reference logic."""
+        super().__init_subclass__(**kw)
+        pid_ = cls.__dict__.get('persistent_id')
+        if callable(pid_):
+            def persistent_id(self, obj, _pid=pid_):
+                k_ = _REFS['save'].get(id(obj))
+                if k_ is not None: return (_TAG,) + k_
+                if isinstance(obj, types.ModuleType): return (_TAG, 'module', obj.__name__)
+                return _pid(self, obj)
+            cls.persistent_id = persistent_id
 
     def reducer_override(self, obj):
         return _ck_reduce(obj)
@@ -484,7 +501,10 @@ def ck_restore(payload, cfg, model):
         c_ = getattr(mods.get(mn_), n_, None)
         if c_ is not None:
             for a_, b_ in d_.items(): setattr(c_, a_, b_)
-    vars(cfg).clear(); vars(cfg).update(payload['cfg'])
+    keep_ = [x_ for x_ in os.environ.get('PLATYPUS_CKPT_KEEP_OPTS', '').split(',') if x_]   # 19 Dec kra154: readout-only options (by prefix) taken from the live run
+    live_ = {k_: v_ for k_, v_ in vars(cfg).items() if any(k_.startswith(x_) for x_ in keep_)}
+    vars(cfg).clear(); vars(cfg).update(payload['cfg']); vars(cfg).update(live_)
+    if live_: print(f"  [checkpoint] kept {len(live_)} live options by prefix {keep_}", flush=True)
     vars(model).clear(); vars(model).update(payload['model'])
     _set_rng(payload['rng'])
 

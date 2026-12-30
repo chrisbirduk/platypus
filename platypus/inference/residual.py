@@ -245,3 +245,46 @@ def pair_judge_readout(model, cfg, slot_of, tag):
               f"(b) MUTUAL COMPRESSION across sentences: {len(mc)} pairs, gold {np.mean([y for y, _ in mc]) if mc else float('nan'):.2f}, AUC {auc(mc):.3f} | 0.5 = no relational signal", flush=True)
     except Exception as e:
         _fail('inference.residual:judge'); print(f"  [inference RELATION JUDGE ON PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+
+
+def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
+    """29 Dec kra200 GRADUATE ON HARM (inf_grad_harm, MODEL CHANGE): GPU kra199_align visit 2 - Gutenberg's slot held out at 2.128 with its
+    private parts, 2.015 with them off (kra197: 2.019, the parts helping by 0.025): the shared trunk kept the domain, the slot's private
+    parts (FiLM code, private n-gram tables), fitted to the trunk of an earlier visit, had gone stale and cost 0.11 bits. For every OLD
+    domain (not the one just read), its slot's FiLM code and private n-gram tables are switched off and its held-out bits measured on
+    batches the reported metrics do not use (brake_eval_skip, as the sleep brake); when that is lower by more than inf_grad_harm_m, the
+    parts are RESET to zero in place (FiLM code zeroed, n-gram rows zeroed): the domain graduates to the shared trunk, and the parts refit
+    from zero if the domain is read again. Private trunk units are left as they are (not reset; reported by the graduation readout)."""
+    from platypus.inference.store import bpc
+    try:
+        m = float(getattr(cfg, 'inf_grad_harm_m', 0.01)); sk = int(getattr(cfg, 'brake_eval_skip', 0)) or 15; nb = int(getattr(cfg, 'inf_grad_harm_n', 8))
+        T = model.__dict__.get('_ngp'); fc = getattr(model, 'film_codes', None); has_f = fc is not None and fc.shape[1] > 0; out = []
+        if not has_f and T is None: return
+        done = model.__dict__.setdefault('_grad_reset', {})
+        cs = int(slot_of(cur_d)) if cur_d is not None else None
+        for d in seen_d:
+            if d == cur_d: continue
+            sl = int(slot_of(d))
+            if sl == cs: continue                                               # a slot the current domain shares is never reset
+            on = bpc(model, vals[d], sl, n=nb, skip=sk)
+            sv = T[sl] if T is not None else None
+            if sv is not None: T[sl] = [_ZeroEmb(E) for E in sv]
+            if has_f:
+                with torch.no_grad(): c0 = fc[sl].clone(); fc[sl].zero_()
+            try: off = bpc(model, vals[d], sl, n=nb, skip=sk)
+            finally:
+                if sv is not None: T[sl] = sv
+                if has_f:
+                    with torch.no_grad(): fc[sl].copy_(c0)
+            reset = off < on - m
+            if reset:
+                with torch.no_grad():
+                    if has_f: fc[sl].zero_()
+                    if sv is not None:
+                        for E in sv: E.weight.zero_()
+                done[sl] = done.get(sl, 0) + 1
+            out.append(f"{PILE_DOMAINS[d][:6]} (slot {sl}) {on:.3f} -> parts off {off:.3f}: {'RESET' if reset else 'kept'}")
+        if out: print(f"  [GRADUATE ON HARM | {tag}] (kra200) old domains, FiLM code and private n-grams off, on batches the reports do not use (margin {m}): " + " | ".join(out)
+                      + f" | resets so far {dict(sorted(done.items()))}", flush=True)
+    except Exception as e:
+        _fail('inference.residual:grad_harm'); print(f"  [GRADUATE ON HARM] unavailable ({type(e).__name__}: {e})"[:240], flush=True)

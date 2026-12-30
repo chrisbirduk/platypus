@@ -56,3 +56,35 @@ def _mem_ledger(model,cfg):
     print("  [inference MEMORY LEDGER] CPU tensors (GB): "+", ".join(f"{k_} {v_:.2f}{dl_('cpu '+k_,v_)}" for k_,v_ in cp_)+f" | host process {rss_:.1f} GB{dl_('host GB',rss_)}",flush=True)
     print("  [inference MEMORY LEDGER] counts: "+", ".join(f"{k_} {v_}{dl_(k_,v_)}" for k_,v_ in cnt_.items()),flush=True)
     model.__dict__['_ledger_prev']=cur_
+
+
+def gpu_census(model, cfg, tag):
+    """30 Dec kra202 READOUT (inf_gpu_census): kra201 visits 1-6 - the GPU memory allocated at the start of a training step grew
+    11.5 -> 17.1 -> 21.8 -> 24.7 -> 27.8 -> 29.7 GB while the ledger's 'untracked (optimiser, buffers)' grew 5.95 -> 22.5 GB: memory no
+    tracked owner holds. Every live CUDA tensor the garbage collector can see, grouped by shape and dtype: count, GB, change since the last
+    census; before and after a full collection (memory freed only by gc.collect() = objects kept alive by reference cycles)."""
+    import gc
+    G_ = 1 / 2 ** 30
+    def scan():
+        import warnings
+        grp = {}
+        with warnings.catch_warnings():
+          warnings.simplefilter('ignore')
+          for o in gc.get_objects():
+            try:
+                if torch.is_tensor(o) and o.is_cuda:
+                    k = (tuple(o.shape), str(o.dtype).replace('torch.', '')); g = grp.setdefault(k, [0, 0]); g[0] += 1; g[1] += o.numel() * o.element_size()
+            except Exception: pass
+        return grp
+    try:
+        a0 = torch.cuda.memory_allocated() * G_; gc.collect(); a1 = torch.cuda.memory_allocated() * G_
+        grp = scan(); prev = model.__dict__.get('_census_prev') or {}
+        top = sorted(grp.items(), key=lambda kv: -kv[1][1])[:10]
+        grow = sorted(((k, v[1] - prev.get(k, [0, 0])[1], v[0] - prev.get(k, [0, 0])[0]) for k, v in grp.items()), key=lambda z: -z[1])[:6]
+        print(f"  [GPU CENSUS | {tag}] (kra202) allocated {a0:.2f} GB, after a full garbage collection {a1:.2f} GB (freed by gc only {a0 - a1:.2f}) | tensors seen "
+              f"{sum(v[0] for v in grp.values())}, {sum(v[1] for v in grp.values()) * G_:.2f} GB || LARGEST GROUPS (shape dtype: count, GB): "
+              + "; ".join(f"{k[0]} {k[1]}: {v[0]}, {v[1] * G_:.2f}" for k, v in top)
+              + (" || GREW MOST SINCE THE LAST CENSUS: " + "; ".join(f"{k[0]} {k[1]}: {dc:+d} tensors, {db * G_:+.2f} GB" for k, db, dc in grow if db > 0) if prev else ""), flush=True)
+        model.__dict__['_census_prev'] = grp
+    except Exception as e:
+        print(f"  [GPU CENSUS | {tag}] unavailable ({type(e).__name__}: {e})"[:240], flush=True)

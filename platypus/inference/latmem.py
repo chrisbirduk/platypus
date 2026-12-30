@@ -48,6 +48,11 @@ def _ws_states(model, bs, sl):
             ix = order[i0:i0 + B_]; ch = [bs[i] for i in ix]; X, _ = _ws_batch(model, ch)
             with torch.no_grad(): _ws_run(model, X, sl)
             h = cap['h'].float()
+            from platypus.inference.closed_form import _vec_on as _vo9
+            if _vo9(model):                                                    # kra179: the same per-row vectors, one copy to the CPU per batch
+                hv9 = torch.stack([torch.cat([h[j, :max(1, min(len(b) - 1, h.shape[1]))].mean(0), h[j, max(1, min(len(b) - 1, h.shape[1])) - 1]]) for j, b in enumerate(ch)]).cpu()
+                for j, i in enumerate(ix): out[i] = hv9[j]
+                continue
             for j, (i, b) in enumerate(zip(ix, ch)):
                 n = max(1, min(len(b) - 1, h.shape[1])); out[i] = torch.cat([h[j, :n].mean(0), h[j, n - 1]]).cpu()
     finally: h9.remove()
@@ -338,21 +343,29 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
         if len(oth) < nn_: return None
         return ([e['ans']] if e['ans'] else []) + [oth[int(i)] for i in rr.choice(len(oth), nn_, replace=False)]
     # ---- training: damaged copies -> sentence; taught statements (never probe / control) -> source, wrong answer as hard negative
-    skip = {id(e) for e in T + C}; pairs = []
+    skip = {id(e) for e in T + C}; pairs = []; pq = []
     for e in facts(ents):
         if id(e) in skip: continue
         cs = cands(e, 2)
         if cs is None: continue
         for j, b in enumerate(MB):
-            if src_ok(b, e): pairs.append((_enc(f"{e['A']} {e['r']} {e['ans']}."), _enc(f"{e['A']} {e['r']} {cs[1]}."), int(S_slot(e['d'])), j)); break
+            if src_ok(b, e): pairs.append((_enc(f"{e['A']} {e['r']} {e['ans']}."), _enc(f"{e['A']} {e['r']} {cs[1]}."), int(S_slot(e['d'])), j)); pq.append(_enc(f"{e['A']} {e['r']} ")); break
         if len(pairs) >= 2000: break
     dmg = rs.sample(range(len(MB)), min(3000, len(MB))); Hd = _states(model, [(_corrupt(MB[j], seed + j), MS[j]) for j in dmg])
     Hp = _states(model, [(a, s) for a, _, s, _ in pairs]) if pairs else None; Hn = _states(model, [(b, s) for _, b, s, _ in pairs]) if pairs else None
+    QT = int(getattr(cfg, 'inf_cverify_qtrain', 0)) and bool(pairs)          # 12 Dec kra119 QUERY TRAINING: the QUESTION ('A r ', no answer) -> its source sentence
+    Hq = _states(model, [(q, s) for q, (_, _, s, _) in zip(pq, pairs)]) if QT else None   #   (kra118 G4: memory queried with the question retrieved the source 0.37)
+    CZ = int(getattr(cfg, 'inf_cverify_cloze', 0) or 0); cz = []              # 12 Dec kra122 CLOZE PAIRS (label-free; GPU kra121: real-text questions retrieved
+    if CZ > 0:                                                                #   nothing - the code was trained on rule-world and probe statements only): a
+        cz = _cloze_pairs(MB, CZ, seed)                                        #   stored real sentence's PREFIX up to a name unit -> the sentence itself
+    Hc = _states(model, [(MB[j][:c], MS[j]) for j, c in cz]) if cz else None
     Hm0, Hd0, Hp0, Hn0 = Hm, Hd, Hp, Hn; WF = lambda H: H                     # kra103f: WHITEN the trunk's states on the store's mean and
     if int(getattr(cfg, 'inf_cverify_white', 0)):                               #   covariance before any code is trained (the states use ~3 of
         mu_ = Hm.mean(0); C_ = torch.cov((Hm - mu_).T) + 1e-4 * torch.eye(Hm.shape[1]); ev_, U_ = torch.linalg.eigh(C_)   # their dimensions;
         W_ = U_ @ torch.diag(ev_.clamp(min=1e-6) ** -0.5) @ U_.T; WF = lambda H: (H - mu_) @ W_                         # offline s6 v3: 1% cap
         Hm, Hd = WF(Hm), WF(Hd); Hp = WF(Hp) if Hp is not None else None; Hn = WF(Hn) if Hn is not None else None     # .24 -> .40)
+        Hq = WF(Hq) if Hq is not None else None
+        Hc = WF(Hc) if Hc is not None else None
     D = Hm.shape[1]; enc = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128)); opt = torch.optim.Adam(enc.parameters(), lr=1e-3)
     pk = torch.tensor([j for *_, j in pairs]) if pairs else None; dk = torch.tensor(dmg); E = lambda H: F.normalize(enc(H), dim=-1)
     for _ in range(int(getattr(cfg, 'inf_cverify_steps', 1500))):
@@ -361,6 +374,10 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
             i = torch.randint(0, len(pairs), (min(256, len(pairs)),)); kq = E(Hm[pk[i]]); qp = E(Hp[i]); qn = E(Hn[i])
             loss = loss + F.cross_entropy(qp @ kq.t() / 0.1, torch.arange(len(i))) \
                         + F.cross_entropy(torch.stack([(qp * kq).sum(-1), (qn * kq).sum(-1)], 1) / 0.1, torch.zeros(len(i), dtype=torch.long))
+            if Hq is not None: loss = loss + F.cross_entropy(E(Hq[i]) @ kq.t() / 0.1, torch.arange(len(i)))   # kra119: question -> source
+        if Hc is not None:                                                     # kra122: cloze prefix -> its own sentence
+            i = torch.randint(0, len(cz), (min(256, len(cz)),)); ck = torch.tensor([cz[int(t)][0] for t in i])
+            loss = loss + F.cross_entropy(E(Hc[i]) @ E(Hm[ck]).t() / 0.1, torch.arange(len(i)))
         opt.zero_grad(); loss.backward(); opt.step()
     enc.eval()
     with torch.no_grad(): K = E(Hm)
@@ -479,9 +496,17 @@ def _cverify(model, cfg, S_, S_slot, probe, hprobe, ents, vis):
     if ex8 and int(getattr(cfg, 'inf_cverify_rag', 0)):                         # kra118: candidates PROPOSED BY MEMORY (read from retrieved sentences)
         try: _cverify_rag(model, cfg, vis, rows, E, K, WF, MB)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY PROPOSES | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if ex8 and int(getattr(cfg, 'inf_rt_eval', 0)):                             # kra121: REAL-TEXT EVALUATION of the system (whole store, Re-DocRED gold)
+        try:
+            from platypus.inference.rteval import rt_eval_readout
+            rt_eval_readout(model, cfg, S_, S_slot, vis)
+        except Exception as e_: print(f"  [REAL-TEXT SYSTEM EVALUATION | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if ex8 and int(getattr(cfg, 'inf_cverify_mdl', 0)):                         # kra117: the memory's DESCRIPTION LENGTH and redundancy pruning
         try: _cverify_mdl(model, vis, rows, stm, Hs, E, K, WF, MB, MS)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, MEMORY DESCRIPTION LENGTH | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
+    if int(getattr(cfg, 'inf_index_readout', 0)):                              # 14 Dec MERGE READOUTS: one index with two keys, storage by surprise
+        try: _index_readout(model, cfg, vis, rows, SUP, E, K, WF, MB, MS, JA=JA)
+        except Exception as e_: print(f"  [ONE INDEX | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
     if int(getattr(cfg, 'inf_cverify_vouch', 0)):                               # kra107: the trunk picks, memory vouches
         try: _cverify_vouch(vis, rows, SUP)
         except Exception as e_: print(f"  [COMPLETE THEN VERIFY, TRUNK PICKS | visit {vis + 1}] unavailable: {type(e_).__name__}: {e_}", flush=True)
@@ -621,6 +646,37 @@ def _open_cands(model, A, r, sl, m):
     return cs
 
 
+def _open_cands_many(model, items, m, vis=None):
+    """12 Dec kra119 SPEED: _open_cands for many questions at once - first bytes from one pass per chunk of 256 prompts, then every
+    (question, first byte) continued greedily together (kra118 G4: one question at a time made 33,280 trunk passes, 216 s, in one sleep).
+    items: (A, r, slot). Results are cached for the sleep (both open-question readouts ask the same questions)."""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    from platypus.inference.realchain import _greedy_batch
+    C9 = model.__dict__.setdefault('_ocache', {})
+    if C9.get('vis') != vis: C9.clear(); C9['vis'] = vis
+    out = [None] * len(items); by = collections.defaultdict(list)
+    for i, (A, r, sl) in enumerate(items):
+        k = (A, r, int(sl), m)
+        if k in C9: out[i] = C9[k]
+        else: by[int(sl)].append(i)
+    for sl, ix in by.items():
+        pbs = {i: _enc(f"It is on record that {items[i][0]} {items[i][1]} ") for i in ix}; jobs = []
+        for c0 in range(0, len(ix), 256):
+            ch = ix[c0:c0 + 256]; X, _ = _ws_batch(model, [pbs[i] + b' ' for i in ch])
+            with torch.no_grad(): lg = _ws_run(model, X, sl).float()
+            for r_, i in enumerate(ch):
+                p = min(len(pbs[i]) - 1, lg.shape[1] - 1)
+                for b in [int(t) for t in torch.topk(lg[r_, p], m).indices if int(t) not in (10, 46, 32)]: jobs.append((i, b))
+        outs = [o for c0 in range(0, len(jobs), 256) for o in _greedy_batch(model, [pbs[i] + bytes([b]) for i, b in jobs[c0:c0 + 256]], sl, 30)]
+        res = collections.defaultdict(list)
+        for (i, b), o in zip(jobs, outs):
+            c = (bytes([b]).decode('latin-1') + o).strip().rstrip('.').strip()
+            if c and c not in res[i]: res[i].append(c)
+        for i in ix:
+            out[i] = res[i]; C9[(items[i][0], items[i][1], int(items[i][2]), m)] = res[i]
+    return out
+
+
 def _cverify_open(model, cfg, vis, rows, E, K, WF):
     """12 Dec kra104a COMPLETE, THEN VERIFY WITH THE TRUNK'S OWN CANDIDATES (gap 3: the readout so far picks among 20 names it is given).
     For each question the trunk proposes up to inf_cverify_open answers (top first bytes, each continued greedily); each statement 'A r C.'
@@ -633,8 +689,10 @@ def _cverify_open(model, cfg, vis, rows, E, K, WF):
     sel = [ri for g in ('taught', 'control, source stored', 'control, source removed', 'fresh') for ri in by[g][:nmax]]
     known = {c for r in rows for c in r['cs']}
     C, St = [], []
-    for ri in sel:
-        r = rows[ri]; cs = _open_cands(model, r['e']['A'], r['e']['r'], r['sl'], m); C.append(cs)
+    CL = _open_cands_many(model, [(rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl']) for ri in sel], m, vis) if int(getattr(cfg, 'inf_lean2', 0)) >= 3 \
+        else [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]   # kra119: batched (lean 3)
+    for ri, cs in zip(sel, CL):
+        r = rows[ri]; C.append(cs)
         for c in cs: St.append((ri, c, _enc(f"{r['e']['A']} {r['e']['r']} {c}."), r['sl']))
     if not St: print(f"  [COMPLETE THEN VERIFY, OPEN | visit {vis + 1}] no candidates: skipped", flush=True); return
     Hs = _states(model, [(b, s) for *_, b, s in St])
@@ -725,6 +783,158 @@ def _cverify_chain(model, cfg, vis, F_, MB, E, K, WF, src_ok, byr, alla, rels, S
     print(f"  [COMPLETE THEN VERIFY, TWO STEPS | visit {vis + 1}] kra105 (readout) A -r1-> ? -r2-> ? from facts read (the answer never stated): each step the "
           f"trunk's top {M} of 20 names, each looked up with the whitened contrastive code, 2 bridges kept; belief = the weaker step's support (chance "
           f"answer 0.050) || {look_} || all chains, by belief: {_belief_lines(bel, rt, cal)} || {time.time() - t0:.0f}s", flush=True)
+
+
+def _surprise_bpb(model, bs, sl):
+    """mean surprisal (bits a byte) of each byte string under the trunk through slot sl (first byte excluded)"""
+    from platypus.inference.closed_form import _ws_batch, _ws_run
+    out = [float('nan')] * len(bs); order = sorted(range(len(bs)), key=lambda i: len(bs[i])); B_ = max(1, int(WS_BS))
+    for i0 in range(0, len(order), B_):
+        ix = order[i0:i0 + B_]; ch = [bs[i] for i in ix]; X, M_ = _ws_batch(model, ch)
+        with torch.no_grad(): lg = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+        T_ = lg.shape[1]; nll = -lg.gather(-1, X[:, 1:T_ + 1, None].to(lg.device)).squeeze(-1) / np.log(2)
+        from platypus.inference.closed_form import _vec_on, _vals
+        if _vec_on(model):                                                     # kra179: the same per-row means, one copy per batch
+            v9 = _vals([nll[j, :max(1, min(len(b) - 1, T_))].mean() for j, b in enumerate(ch)])
+            for j, i in enumerate(ix): out[i] = float(v9[j])
+            continue
+        for j, (i, b) in enumerate(zip(ix, ch)):
+            n = max(1, min(len(b) - 1, T_)); out[i] = float(nll[j, :n].mean())
+    return out
+
+
+def _index_readout(model, cfg, vis, rows, SUP, E, K, WF, MB, MS, JA=None):
+    """14 Dec MERGE READOUTS (one episodic index; storage by surprise; one familiarity + recollection judgement), on the complete-then-verify
+    questions (same candidates, same groups). Arms: TRUNK first; CODE (whitened learned key) verified first; BYTE IDENTITY index (stored
+    sentences holding the subject's bytes: a candidate is supported when one also holds its bytes; ties by the trunk); TWO-KEY index (byte
+    support, then code support). Judgement: familiarity (trunk margin) + recollection (two-key support), answered most-trusted first, right at
+    1/2/5% false. Storage by SURPRISE: the store's sentences ranked by the trunk's bits a byte; the byte index rebuilt from the most surprising
+    half vs a random half - how many sources each keeps, and the byte arm's answers with each."""
+    t0 = time.time(); sel = list(range(len(rows))); m_ = lambda xs: float(np.mean(xs)) if len(xs) else float('nan')
+    subj = sorted({rows[ri]['e']['A'] for ri in sel}); sb = {a: _enc(a) for a in subj}
+    hold = {a: [j for j, b in enumerate(MB) if sb[a] in b] for a in subj}                          # byte identity: sentences holding the subject
+    def bsup(ri, c, keep=None):
+        cb = _enc(c); return any(cb in MB[j] for j in hold[rows[ri]['e']['A']] if keep is None or j in keep)
+    ex = collections.defaultdict(dict)                                                              # code support for byte-held candidates not yet scored
+    need = [(ri, c) for ri in sel for c in rows[ri]['cs'] if c not in SUP[ri] and bsup(ri, c)]
+    if need:
+        Hn = _states(model, [(_enc(f"{rows[ri]['e']['A']} {rows[ri]['e']['r']} {c}."), rows[ri]['sl']) for ri, c in need])
+        with torch.no_grad(): sv = torch.cat([(E(WF(Hn[i:i + 512])) @ K.t()).max(1).values for i in range(0, len(Hn), 512)]).numpy()
+        for (ri, c), v in zip(need, sv): ex[ri][c] = float(v)
+    cs_ = lambda ri, c: SUP[ri].get(c, ex[ri].get(c, -1.0))
+    trunk_rank = lambda ri: [rows[ri]['cs'][int(i)] for i in np.argsort(-rows[ri]['sc'])]
+    arms = collections.defaultdict(lambda: collections.defaultdict(list)); jud = dict(sp=[], rt=[], cal=[]); fam = dict(sp=[], rt=[], cal=[])
+    for ri in sel:
+        r = rows[ri]; ans = r['e']['ans']; g = r['grp']; tr = trunk_rank(ri); top = r['topx']
+        picks = {'TRUNK first': tr[0], 'CODE verified first': max(top, key=lambda c: cs_(ri, c))}
+        bh = [c for c in tr if bsup(ri, c)]; picks['BYTE INDEX'] = bh[0] if bh else None
+        cand = list(dict.fromkeys(top + bh)); picks['TWO-KEY INDEX'] = max(cand, key=lambda c: (2.0 if bsup(ri, c) else 0.0) + cs_(ri, c))
+        for k_, pk in picks.items():
+            arms[k_][g].append(pk is not None and ans is not None and pk == ans); arms[k_][g + ' wrong'].append(pk is not None and pk != ans)
+        p2 = picks['TWO-KEY INDEX']; cal = zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|ix')) % 2 == 0
+        jud['sp'].append((2.0 if bsup(ri, p2) else 0.0) + cs_(ri, p2) + 0.1 * float(np.clip(r['mg'], -10, 10))); jud['rt'].append(bool(ans and p2 == ans)); jud['cal'].append(cal)
+        fam['sp'].append(float(np.clip(r['mg'], -10, 10))); fam['rt'].append(bool(ans and tr[0] == ans)); fam['cal'].append(cal)
+    G = ('taught', 'control, source stored', 'control, source removed', 'fresh')
+    ln = " || ".join(f"{k_}: " + " | ".join(f"{g} right {m_(arms[k_][g]):.2f} wrong {m_(arms[k_][g + ' wrong']):.2f}" for g in G if arms[k_][g]) for k_ in arms)
+    l3 = ''
+    if JA:                                                                                          # 15 Dec kra130: THREE KEYS (bytes + whitened code + JEPA code)
+        try: l3 = _three_key(model, vis, rows, sel, JA, E, K, WF, MB, bsup, cs_, trunk_rank, arms, G, m_)
+        except Exception as e_: l3 = f" || THREE KEYS unavailable: {type(e_).__name__}: {e_}"[:300]
+    # storage by surprise
+    bpb = np.array(_surprise_bpb_sl(model, MB, MS)); ok = np.isfinite(bpb); n2 = int(ok.sum()) // 2
+    hi = set(np.argsort(-np.where(ok, bpb, -1e9))[:n2].tolist()); rnd = set(random.Random(vis + 17).sample([j for j in range(len(MB)) if ok[j]], n2))
+    oo = np.argsort(np.where(ok, bpb, np.inf)); nv = int(ok.sum()); mid = set(oo[nv // 4: nv // 4 + n2].tolist())   # 14 Dec: GOLDILOCKS band (Kidd et al.
+    st = []                                                                                                     #   2012): the middle half of surprise
+    arms_st = [('SURPRISING half', hi), ('MIDDLE half (Goldilocks)', mid), ('RANDOM half', rnd)]
+    nov_note = ''
+    try:                                                                                        # 15 Dec kra142 LATENT NOVELTY (Goldilocks on meaning, not spelling):
+        jx = [j for j in range(len(MB)) if ok[j]]                                               #   1 - the highest cosine of a stored sentence's whitened code
+        Hs = _states(model, [(MB[j], MS[j]) for j in jx])                                       #   to any OTHER stored sentence's (near-duplicates score low)
+        with torch.no_grad():
+            Zs = torch.cat([F.normalize(E(WF(Hs[i:i + 512])), dim=-1) for i in range(0, len(Hs), 512)])
+            mxl = []
+            for i in range(0, len(Zs), 512):
+                S_ = Zs[i:i + 512] @ Zs.t(); r_ = torch.arange(S_.shape[0]); S_[r_, i + r_] = -1.0; mxl.append(S_.max(1).values)
+            mx = torch.cat(mxl).cpu().numpy()
+        nov = np.full(len(MB), np.nan); nov[jx] = 1.0 - mx; okn = np.isfinite(nov); nn = int(okn.sum()); h2 = nn // 2
+        on = np.argsort(np.where(okn, -nov, np.inf)); arms_st.append(('LATENT-NOVEL half', set(on[:h2].tolist())))
+        om = np.argsort(np.where(okn, nov, np.inf)); arms_st.append(('LATENT MIDDLE half (Goldilocks on meaning)', set(om[nn // 4: nn // 4 + h2].tolist())))
+        nov_note = f" | latent novelty median {np.nanmedian(nov):.3f}"
+    except Exception as e_: nov_note = f" | LATENT NOVELTY unavailable ({type(e_).__name__}: {e_})"[:160]
+    for nm, keep in arms_st:
+        kept = collections.defaultdict(list); rt = collections.defaultdict(list)
+        for ri in sel:
+            r = rows[ri]; ans = r['e']['ans']; g = r['grp']
+            if not ans or g == 'control, source removed': continue
+            kept[g].append(bsup(ri, ans, keep)); bh = [c for c in trunk_rank(ri) if bsup(ri, c, keep)]; rt[g].append(bool(bh) and bh[0] == ans)
+        st.append(f"{nm}: source kept " + ", ".join(f"{g} {m_(kept[g]):.2f}" for g in kept) + "; byte index right " + ", ".join(f"{g} {m_(rt[g]):.2f}" for g in rt))
+    print(f"  [ONE INDEX | visit {vis + 1}] (readout, inf_index_readout; {len(sel)} questions, {len(MB)} stored sentences) || {ln} || JUDGEMENT, familiarity (trunk margin) "
+          f"+ recollection (two-key support): {_belief_lines(jud['sp'], jud['rt'], jud['cal'])} | familiarity alone: {_belief_lines(fam['sp'], fam['rt'], fam['cal'])} || "
+          f"STORAGE BY SURPRISE (bits a byte, median {np.nanmedian(bpb):.2f}{nov_note}): " + " || ".join(st) + f" || {time.time() - t0:.0f}s", flush=True)
+    if l3: print(f"  [ONE INDEX, THREE KEYS | visit {vis + 1}] (readout, inf_index_readout with inf_cverify_jepa){l3}", flush=True)
+
+
+def _fit_rank(X, y, cal):
+    """logistic weights fitted on the calibration half (standardised on it); returns scores for every row and the weights"""
+    X = np.asarray(X, float); cal = np.asarray(cal, bool); mu = X[cal].mean(0); sd = X[cal].std(0) + 1e-6; Z = (X - mu) / sd
+    w = torch.zeros(Z.shape[1], requires_grad=True); b0 = torch.zeros(1, requires_grad=True); ob = torch.optim.Adam([w, b0], lr=0.05)
+    Xt = torch.tensor(Z[cal], dtype=torch.float32); yt = torch.tensor(np.asarray(y, float)[cal], dtype=torch.float32)
+    for _ in range(300):
+        l = F.binary_cross_entropy_with_logits(Xt @ w + b0, yt); ob.zero_grad(); l.backward(); ob.step()
+    wd = w.detach().numpy(); return Z @ wd, wd
+
+
+def _three_key(model, vis, rows, sel, JA, E, K, WF, MB, bsup, cs_, trunk_rank, arms, G, m_):
+    """15 Dec kra130 THREE-KEY INDEX (readout): the two-key index (byte identity, whitened contrastive code) plus the JEPA memory code (kra103,
+    predictive, no negatives) as a third key. Candidates = the trunk's top + byte-held names; JEPA support = cosine of the statement's prediction
+    to its nearest stored key. Arms: JEPA verified first; THREE-KEY (byte + z(code) + z(JEPA)). CODES AGREE = the whitened and JEPA codes' nearest
+    stored sentence is the same. Judgements fitted on the calibration half (weights printed): TWO-KEY (byte, code, margin) vs THREE-KEY (byte,
+    code, JEPA, agree, margin), right at 1/2/5% false; byte identity ranks first (as in the two-key arm). SOURCE FOUND: for true statements whose source is stored, does each code's nearest stored
+    sentence hold the subject and the answer (whitened, JEPA, either)."""
+    pick = [a for a in JA if 'vicreg' in a[2]] or JA; JQ, JK, tg = pick[0]
+    items = list(dict.fromkeys((ri, c) for ri in sel for c in list(rows[ri]['topx']) + [c for c in rows[ri]['cs'] if bsup(ri, c)] + ([rows[ri]['e']['ans']] if rows[ri]['e']['ans'] else [])))
+    Hn = _states(model, [(_enc(f"{rows[ri]['e']['A']} {rows[ri]['e']['r']} {c}."), rows[ri]['sl']) for ri, c in items])
+    js, jn, wn, wv = {}, {}, {}, {}
+    with torch.no_grad():
+        for i0 in range(0, len(Hn), 512):
+            h = WF(Hn[i0:i0 + 512]); sj = JQ(h) @ JK.t(); sw = E(h) @ K.t()
+            for (key, a, b, c2, d) in zip(items[i0:i0 + 512], sj.max(1).values.tolist(), sj.argmax(1).tolist(), sw.argmax(1).tolist(), sw.max(1).values.tolist()):
+                js[key] = a; jn[key] = b; wn[key] = c2; wv[key] = d
+    allj = np.array(list(js.values())); allc = np.array([cs_(ri, c) for ri, c in items])
+    zj = lambda v: (v - allj.mean()) / (allj.std() + 1e-6); zc = lambda v: (v - allc.mean()) / (allc.std() + 1e-6)
+    F2, F3, rt2, rt3, cal = [], [], [], [], []; agree_r = collections.defaultdict(list); found = collections.defaultdict(lambda: collections.defaultdict(list))
+    for ri in sel:
+        r = rows[ri]; ans = r['e']['ans']; g = r['grp']; top = r['topx']; tr = trunk_rank(ri); bh = [c for c in tr if bsup(ri, c)]
+        cand = list(dict.fromkeys(top + bh)); mg = float(np.clip(r['mg'], -10, 10))
+        pj = max(top, key=lambda c: js[(ri, c)])
+        sc3 = lambda c: (10.0 if bsup(ri, c) else 0.0) + zc(cs_(ri, c)) + zj(js[(ri, c)]); p3 = max(cand, key=sc3)   # byte identity first, as in the two-key arm
+        p2 = max(cand, key=lambda c: (2.0 if bsup(ri, c) else 0.0) + cs_(ri, c))
+        for k_, pk in (('JEPA verified first', pj), ('THREE-KEY INDEX', p3)):
+            arms[k_][g].append(bool(ans and pk == ans)); arms[k_][g + ' wrong'].append(pk != ans)
+        ag = float(wn[(ri, p3)] == jn[(ri, p3)]); agree_r[g].append(ag)
+        F2.append([float(bsup(ri, p2)), cs_(ri, p2), mg]); rt2.append(bool(ans and p2 == ans))
+        F3.append([float(bsup(ri, p3)), cs_(ri, p3), js[(ri, p3)], ag, mg]); rt3.append(bool(ans and p3 == ans))
+        cal.append(zlib.crc32(_enc(r['e']['A'] + '|' + r['e']['r'] + '|ix')) % 2 == 0)
+        if ans and g in ('taught', 'control, source stored'):
+            sa, sn = _enc(r['e']['A']), _enc(ans); hw = sa in MB[wn[(ri, ans)]] and sn in MB[wn[(ri, ans)]]; hj = sa in MB[jn[(ri, ans)]] and sn in MB[jn[(ri, ans)]]
+            found[g]['w'].append(hw); found[g]['j'].append(hj); found[g]['e'].append(hw or hj)
+    s2, w2 = _fit_rank(F2, rt2, cal); s3, w3 = _fit_rank(F3, rt3, cal)
+    k3 = ('JEPA verified first', 'THREE-KEY INDEX')
+    ln = " || ".join(f"{k_}: " + " | ".join(f"{g} right {m_(arms[k_][g]):.2f} wrong {m_(arms[k_][g + ' wrong']):.2f}" for g in G if arms[k_][g]) for k_ in k3)
+    fl = " | ".join(f"{g}: whitened {m_(found[g]['w']):.2f}, JEPA {m_(found[g]['j']):.2f}, either {m_(found[g]['e']):.2f}" for g in found)
+    return (f" JEPA key{tg} || {ln} || CODES AGREE on the pick's nearest stored sentence: " + ", ".join(f"{g} {m_(agree_r[g]):.2f}" for g in G if agree_r[g]) +
+            f" || JUDGEMENT fitted on the calibration half - TWO-KEY (byte {w2[0]:.2f}, code {w2[1]:.2f}, margin {w2[2]:.2f}): {_belief_lines(s2, rt2, cal)} | "
+            f"THREE-KEY (byte {w3[0]:.2f}, code {w3[1]:.2f}, JEPA {w3[2]:.2f}, agree {w3[3]:.2f}, margin {w3[4]:.2f}): {_belief_lines(s3, rt3, cal)} || "
+            f"SOURCE FOUND (nearest stored sentence holds subject and answer, true statements): {fl}")
+
+
+def _surprise_bpb_sl(model, bs, sls):
+    by = collections.defaultdict(list)
+    for i, sl in enumerate(sls): by[int(sl)].append(i)
+    out = [float('nan')] * len(bs)
+    for sl, ix in by.items():
+        for i, v in zip(ix, _surprise_bpb(model, [bs[i] for i in ix], sl)): out[i] = v
+    return out
 
 
 def _cverify_vouch(vis, rows, SUP):
@@ -840,6 +1050,29 @@ def _cverify_update(model, vis, rows, stm, Hs, E, K, WF, MB, MS, src_ok, n):
           f"{m_(N['sam right']):.3f} (trunk's first {m_(N['trunk right']):.3f}), false conflict {m_(N['sam conflict']):.3f}", flush=True)
 
 
+def _cloze_pairs(MB, n, seed):
+    """12 Dec kra122: (sentence index, cut) pairs - each a stored sentence cut where a NAME unit of the byte reader begins (at least 8 bytes in,
+    at least 3 bytes before the end), so the prefix asks for the name; before the byte reader's first lexicon (or with no name), a cut at a
+    random byte between 40% and 85% of the sentence (no word rule either way)"""
+    rr = random.Random(seed + 911); ix = list(range(len(MB))); rr.shuffle(ix); out = []
+    try:
+        from platypus.inference.bytenames import ByName, _BY
+        byn = ByName() if (_BY.get('on') and _BY.get('C') is not None) else None
+    except Exception: byn = None
+    for j in ix:
+        b = bytes(MB[j]); cut = None
+        if len(b) < 24: continue
+        if byn is not None:
+            try:
+                st = [m.start() for m in byn.finditer(b) if 8 <= m.start() <= len(b) - 3]
+                if st: cut = st[rr.randrange(len(st))]
+            except Exception: cut = None
+        if cut is None: cut = int(len(b) * (0.4 + 0.45 * rr.random()))
+        out.append((j, cut))
+        if len(out) >= n: break
+    return out
+
+
 def cv_support(model, items, vis=None):
     """12 Dec kra108: support of each statement (bytes, slot) in THIS sleep's whitened contrastive memory (best cosine to a stored sentence);
     None when the complete-then-verify readout has not built one this sleep"""
@@ -908,7 +1141,8 @@ def _cverify_rag(model, cfg, vis, rows, E, K, WF, MB):
         for (qi, _), o in zip(L, outs):
             c = o.strip().rstrip('.').strip()
             if c and c not in CM[qi]: CM[qi].append(c)
-    CO = [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]
+    CO = _open_cands_many(model, [(rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl']) for ri in sel], m, vis) if int(getattr(cfg, 'inf_lean2', 0)) >= 3 \
+        else [_open_cands(model, rows[ri]['e']['A'], rows[ri]['e']['r'], rows[ri]['sl'], m) for ri in sel]   # kra119: batched, shared with the OPEN readout
     St = []
     for qi, ri in enumerate(sel):
         r = rows[ri]

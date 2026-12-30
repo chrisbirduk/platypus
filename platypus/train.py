@@ -16,11 +16,17 @@ from platypus.gating import (
     _RAMP,
 )
 from platypus.protection import (
+    _HJ,
     _KF,
     _STF,
     _kl_topk,
     aff_weights,
     head_center_,
+    hj_collect,
+    hj_det_reset,
+    hj_detect_report,
+    hj_detect_step,
+    hj_fit,
     kf_build,
     kf_live_warmup,
     kf_main_on,
@@ -191,6 +197,18 @@ def _cdet_report(model,cfg):
           f"loss jump {sw[1]/LOG2:+.3f} bits (z {z[1]:.1f}, {sh[1]:.1%}) || {len(H_)} switches so far, flagged with no false alarm in the visit "
           f"(no step at or above): representation {int((H_[:,2]==0).sum())}, loss {int((H_[:,3]==0).sum())} | median z: representation {np.median(H_[:,0]):.1f}, loss {np.median(H_[:,1]):.1f}")
 
+def _tvc_w(model,cfg):
+    """27 Dec kra190: the trunk variance/covariance weight this visit - inf_trunk_vc in visit 1, then inf_trunk_vc_after if >= 0 (a CRITICAL
+    PERIOD: local visits test, A B A B, seeds 2-3 - the manifold reshapes once, then holds at a small weight)"""
+    w_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0); a_=float(getattr(cfg,'inf_trunk_vc_after',-1.0))
+    return a_ if (a_>=0 and int(getattr(model,'_visit',0) or 0)>=1) else w_
+
+def _tsj_w(model,cfg):
+    """28 Dec kra195: the Stage 1 span JEPA weight this visit - inf_trunk_span in visit 1, then inf_trunk_span_after if >= 0 (a critical period,
+    as for the anti-collapse term: GPU kra193 at 0.3 throughout - span margin 0.35, Gutenberg forgetting +0.238 against +0.177 without it)"""
+    w_=float(getattr(cfg,'inf_trunk_span',0.0) or 0.0); a_=float(getattr(cfg,'inf_trunk_span_after',-1.0))
+    return a_ if (a_>=0 and int(getattr(model,'_visit',0) or 0)>=1) else w_
+
 def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     _t_dom=time.perf_counter(); model.__dict__['_tm']={'last':None,'acc':{},'n':0,'dc0':model.__dict__.get('_dcount',0)}; model.__dict__['_tm_dream']=0.0
     # OLD DOMAINS = every domain seen so far except the current one, ordered from least to most recently visited (single pass:
@@ -251,13 +269,16 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         if step==0:
             _XDG['cur']=dom_id
             model.__dict__['_dmom']={}
-            P_=_ema_params(model); model.__dict__['_ema']=(P_,[p_.detach().clone() for p_ in P_],1.0-1.0/max(2.0,cfg.ema_tail*((_L))))
+            model.__dict__['_ema_t0']=0; model.__dict__['_ema_hlog']=[]; model.__dict__['_ema_restarts']=[]
+            P_=_ema_params(model,getattr(cfg,'ema_scope','all')); model.__dict__['_ema']=(P_,[p_.detach().clone() for p_ in P_],1.0-1.0/max(2.0,cfg.ema_tail*((_L))))
             model.__dict__['_selh']=[]; model.__dict__['_selk']=0
             model.__dict__.pop('_gcache',None); model.__dict__['_vstart']=None; model.__dict__.pop('_lwfG',None)   # fresh per visit
             object.__setattr__(model,'_live_dom',dom_id)
             object.__setattr__(model,'_xcur',None)
         if step==0:                                     # PERFORMANCE: frozen teachers + stacked old heads for this visit
             object.__setattr__(model,'_teach',None); object.__setattr__(model,'_hstk',None); model.__dict__.pop('_klacc',None)
+            if int(getattr(cfg,'mem_gc',0)) and torch.cuda.is_available():  # 30 Dec kra202: the last visit's frozen teachers, stacked heads and
+                import gc as _gc9; _gc9.collect(); torch.cuda.empty_cache()   #   any cycle-held tensors released before this visit's are built
             if n_old>0 and not cfg.topic_mode and cfg.shunt and (cfg.fast_teacher or cfg.fast_dreams):
                 if (cfg.block_extra and cfg.block_extra_mode == 'fresh') or (getattr(model, '_spec', None)):
                     print("    [fast] frozen teachers off for this config (growing / fresh units / specific shunts / dream filter)")
@@ -294,8 +315,33 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             _ds_on=bool(cfg.dstep and n_old>0 and cfg.dream_bank and (not cfg.dstep_pass1 or float(model.__dict__.get('_real_w',1.0))>0))
             model.__dict__['_dsm']=1.0; _ds_t=0.0
             if _ds_on: xh_,yh_=get(); model.__dict__['_dsH']=(xh_,yh_); model.__dict__['_dsS']=[]; model.__dict__['_dsM']=[]; model.__dict__['_dsJ']=[]
+        if _HJ['on']:
+            _HJ['step']=step
+            if _HJ.get('det_on'):                                                         # KEY SWITCH DETECTOR: the previous step's key
+                if step==0: hj_det_reset(0)
+                else:
+                    nd0_=len(_HJ.get('det',[])); hj_detect_step(model,cfg,step-1)
+                    if int(getattr(cfg,'ema_adapt',0) or 0) and len(_HJ.get('det',[]))>nd0_ and model.__dict__.get('_ema') is not None:   # ADAPTIVE TAIL:
+                        with torch.no_grad():                                      #   a detected switch restarts the average at the current weights
+                            P9_,E9_,_=model._ema
+                            for p9_,e9_ in zip(P9_,E9_):
+                                if p9_.shape==e9_.shape: e9_.copy_(p9_.detach())
+                        model.__dict__['_ema_t0']=step; model.__dict__.setdefault('_ema_restarts',[]).append(step)
         x,y=get()
+        if _HJ['on'] and _HJ.get('det_on'): _HJ['want']=int(x.shape[0])                   # KEY SWITCH DETECTOR: capture the main forward's real rows
+        if _HJ['on']:                                                                     # HIERARCHICAL KEY: reservoir of real windows; first fit
+            hj_collect(model,cfg,x,dom_id)
+            if step==int(cfg.hj_warm) and _HJ['fits']==0: hj_fit(model,cfg,f" | visit {int(getattr(model,'_visit',0) or 0)+1} step {step}")
         if cfg.inf_on and (float(model.__dict__.get('_real_w',1.0))>0 or int(getattr(cfg,'cd_store_text',0))): inf_store_add(model,cfg,x,int(model.__dict__.get('_cur_dom',dom_id)))   # cg20 store (cg26z cd_store_text: the store - the hippocampus - also reads the text in closed-loop passes; the trunk still learns only from verified replays)
+        if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:                       # 15 Dec kra138 CONSISTENT RENAMING (after the store write: the store keeps the original)
+            from platypus.inference.rtread import rt_rename
+            x,y=rt_rename(model,cfg,x,y)
+        _ws9=str(getattr(cfg,'inf_win_sched','') or '')
+        if _ws9 and int(getattr(model,'_visit',0) or 0)==0:                     # 15 Dec kra140 STARTING SMALL (Elman 1993; infants' short memory): in the first
+            _wl9=[int(a_) for a_ in _ws9.split(',') if a_.strip()]                #   visit the training windows are cut to these lengths, one stage each
+            _ph9=int(step*(len(_wl9)+1)/max(1,int(cfg.steps_per_task)))           #   (equal shares of the steps, the last share at full length)
+            if _ph9<len(_wl9) and _wl9[_ph9]<x.shape[1]:
+                x,y=x[:,:_wl9[_ph9]],y[:,:_wl9[_ph9]]; model.__dict__.setdefault('_winsched',{}).setdefault(_wl9[_ph9],0); model.__dict__['_winsched'][_wl9[_ph9]]+=1
         if step==0 or (cfg.ctx_carry and getattr(get,'fresh',False)): _CARRY['st']={}          # CONTINUOUS CONTEXT: empty memory at a visit start / lane restart
         if cfg.slot_mem and step==0: _CARRY['slot']=dom_id; _CARRY['sm']=model.__dict__.setdefault('_smem',{})   # SLOT MEMORY of this visit's slot
         model.__dict__.pop('_pairA',None)
@@ -478,6 +524,21 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 from platypus.inference.carry import carry_loss,carry_disarm
                 if locals().get('_cs_'): loss=loss+_iar('carry',float(cfg.inf_carry)*carry_loss(model,cfg,x))
                 carry_disarm()
+            _tvc_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)                       # 27 Dec kra190 TRUNK VARIANCE/COVARIANCE (word-free anti-collapse on the
+            if _tvc_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:   #   real rows' byte spans; inference.trunk_vc)
+                from platypus.inference.trunk_vc import span_vc
+                _vc_=span_vc(h_[:x.shape[0]],cfg,step)
+                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
+            _tsj_=float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)                   # 28 Dec kra192 STAGE 1: SPAN JEPA in the trunk (inference.trunk_vc)
+            if _tsj_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
+                from platypus.inference.trunk_vc import span_jepa
+                _sj_=span_jepa(model,x,h_[:x.shape[0]],cfg,step)
+                if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
+            _trf_=float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)                    # 29 Dec kra197: REFERENT JEPA in the trunk (inference.trunk_vc; off by default)
+            if _trf_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
+                from platypus.inference.trunk_vc import ref_jepa
+                _rj_=ref_jepa(model,x,h_[:x.shape[0]],cfg,step)
+                if _rj_ is not None: loss=loss+_iar('trunk referent JEPA',_trf_*_rj_)
             _dw_=float(getattr(cfg,'inf_distill_wake',0.0))>0 and _rw_>0         # 10 Nov INTERLEAVED DISTILLATION: its rows run AFTER this step's backward (below)
             klm=0.0
             fk_=bool(cfg.fast_kl and getattr(model,'_hstk',None) is not None and cfg.shunt_kl_mode=='fixed')
@@ -698,9 +759,30 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         else:
             if _kfm_: kf_main_on(model,cfg,x.shape[0])                         # Fisher factors of the first domain too (observation only)
             _carry_on(cfg,x.shape[0])                                          # CONTINUOUS CONTEXT on the first domain too
+            _tvc1_=float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)>0 and float(model.__dict__.get('_real_w',1.0))>0; _tvh_={}
+            if _tvc1_:                                                         # kra190: the trunk states of this forward, for the trunk variance/covariance term
+                _f0_=model.features                                            #   (first domain of a pass, before old memories exist)
+                def _fcap_(*a_,**k_):
+                    o_=_f0_(*a_,**k_); _tvh_.setdefault('h',o_); return o_
+                model.__dict__['features']=_fcap_
             try: loss=_iar('next byte',F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1)))
-            finally: _carry_off(cfg)
+            finally:
+                _carry_off(cfg)
+                if _tvc1_: model.__dict__.pop('features',None)
             _KF['on']=False
+            if _tvc1_ and torch.is_tensor(_tvh_.get('h')) and _tvh_['h'].requires_grad and _tvh_['h'].dim()==3:
+                from platypus.inference.trunk_vc import span_vc
+                _vc_=span_vc(_tvh_['h'][:x.shape[0]],cfg,step)
+                if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
+                if float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)>0:              # kra192 STAGE 1 on the first domain too
+                    from platypus.inference.trunk_vc import span_jepa
+                    _sj_=span_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
+                    if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
+                if float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)>0:               # kra197 referent JEPA on the first domain too
+                    from platypus.inference.trunk_vc import ref_jepa
+                    _rj_=ref_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
+                    if _rj_ is not None: loss=loss+_iar('trunk referent JEPA',float(cfg.inf_trunk_ref)*_rj_)
+            _tvh_=None
         if cfg.recon_w>0 and float(model.__dict__.get('_real_w',1.0))>0:             # REPLAY TRAINING (only with real-text gradient on)
             loss=loss+_iar('reconstruction',cfg.recon_w*(recon_loss_mark(model,cfg,x,dom_id) if cfg.recon_mark else recon_loss(model,cfg,x,y,dom_id)))
             if step==_L-1 and model.__dict__.get('_rc_stat'):
@@ -823,6 +905,18 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             distill_wake_step(model,cfg,olds=olds,dream=locals().get('_dws_',False),dk=locals().get('_dk_',1),dkl=((locals().get('_dwk_') if locals().get('_dwk_') is not None else locals().get('kraw_t')) if (locals().get('_dws_') and float(getattr(cfg,'inf_gate_beta',0.0))>0) else None))                                             #   real forward and its backward changed a tensor in place: autograd error); the
                                                                                      #   gradients add up before the optimiser step and its whitening (11 Nov: options
                                                                                      #   inf_distill_wake_params / inf_distill_wake_proj, see distill_wake_step)
+        if float(getattr(cfg,'inf_copy_protect',0.0) or 0.0)>0 and model.__dict__.get('_copy_prot'):   # 15 Dec kra141 CLOSE THE SENSITIVE PERIOD
+            try:
+                from platypus.inference.distill import copy_protect_step
+                copy_protect_step(model,cfg)
+            except Exception as e_cp:
+                if not model.__dict__.get('_cp_err'): model.__dict__['_cp_err']=1; print(f"  [COPY PROTECT] a step failed ({type(e_cp).__name__}: {e_cp})"[:240],flush=True)
+        if float(getattr(cfg,'inf_copy_keep',0.0) or 0.0)>0:                       # 15 Dec kra131 COPY KEEP: copy rows' gradient added to every k-th step
+            try:
+                from platypus.inference.distill import copy_keep_step
+                copy_keep_step(model,cfg,dom_id,x=locals().get('x'))
+            except Exception as e_ck:
+                if not model.__dict__.get('_ck_err'): model.__dict__['_ck_err']=1; print(f"  [COPY KEEP] a step failed ({type(e_ck).__name__}: {e_ck})"[:240],flush=True)
         _ia_dist(model)
         if _pg is not None:
             with torch.no_grad():
@@ -935,6 +1029,18 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         if cfg.ema_tail>0 and model.__dict__.get('_ema') is not None and ((step+1)%_ek_==0 or step==_L-1):
             with torch.no_grad():
                 P_,E_,d_=model._ema
+                _ea_=int(getattr(cfg,'ema_adapt',0) or 0)
+                if _ea_:                                                           # kra151 ADAPTIVE TAIL: the horizon follows the time since the last
+                    _cap_=max(2.0,cfg.ema_tail*_L); _hm_=float(cfg.ema_adapt_min)  #   context change (visit start or a key-detected switch)
+                    _ts_=max(0,step-int(model.__dict__.get('_ema_t0',0)))
+                    _sp_=float(cfg.ema_adapt_span)*(float(_HJ.get('szsc',1.0) or 1.0) if (int(getattr(cfg,'ema_adapt_size',0) or 0) and _ea_ in (1,2)) else 1.0)
+                    _fr_=min(1.0,_ts_/max(1.0,_sp_*_L))                         #   kra152: the span scaled by the size of the change (ema_adapt_size)
+                    _h_=(_hm_+(_cap_-_hm_)*_fr_) if _ea_==1 else (_cap_-(_cap_-_hm_)*_fr_)   # 1 grow: plastic first; 2 shrink: protective first
+                    if _ea_==3:                                                    # 3 SURPRISE-GATED: the key's smoothed distance from the context's running
+                        ds_=_HJ.get('dsm')                                         #   reference (detector): surprising text -> long horizon (protect),
+                        _g_=1.0 if ds_ is None else min(1.0,max(0.0,(ds_-float(cfg.ema_adapt_dlo))/max(1e-6,float(cfg.ema_adapt_dhi)-float(cfg.ema_adapt_dlo))))
+                        _h_=_hm_+(_cap_-_hm_)*_g_                                  #   familiar text -> short (plastic); no reference yet -> the cap
+                    d_=1.0-1.0/max(2.0,_h_); _al_=model.__dict__.setdefault('_ema_hlog',[]); _al_.append(_h_)
                 pw_=((1.0-d_)/cfg.ema_pull_rel) if cfg.ema_pull_rel>0 else 0.0     # v9i: <= 0 -> tail averaging without the pull
                 if _ek_>1: d_=d_**_ek_; pw_=1.0-(1.0-pw_)**_ek_                 # k steps at once: same decay horizon
                 try: torch._foreach_lerp_(E_,[p_.detach() for p_ in P_],1.0-d_)      # one fused update (GPU: few kernels)
@@ -964,6 +1070,8 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                           getattr(model,'_og_out',None),
                           (None))   # threshold x meta write strength, applied to the UPDATE
         _tmark(model,cfg,step,'optimiser+gates')
+        if int(getattr(cfg,'wake_mem_every',0) or 0):
+            from platypus.audit import wm_mark; wm_mark('after optimiser step')
         if cfg.shunt and cfg.shunt_mode=='all' and (n_old>0):     # FAST STORE: all new learning tracked in the shunt
             Sd=model.__dict__.setdefault('_shunt',{})
             if model.__dict__.get('_vstart') is None: model.__dict__['_vstart']={id(p_):(p_,old_.clone()) for p_,old_,_,_ in snaps}
@@ -1009,11 +1117,19 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             print(msg)
         if orth_edge and step+1<_L: orth.begin(model, prior_buffer, (x,y), dom_id)
         _tmark(model,cfg,step,'rest')
+    if int(getattr(cfg,'ema_adapt',0) or 0) and model.__dict__.get('_ema_hlog'):
+        hl_=model.__dict__['_ema_hlog']; q_=lambda f: hl_[min(len(hl_)-1,int(f*len(hl_)))]
+        print(f"  [ADAPTIVE TAIL | visit {int(getattr(model,'_visit',0) or 0)+1}] mode {({1:'grow (plastic first)',2:'shrink (protective first)',3:'surprise-gated by the key'}).get(int(cfg.ema_adapt),'?')} | horizon (steps) at 0/25/50/75/100% of the visit: "
+              f"{q_(0):.0f} / {q_(0.25):.0f} / {q_(0.5):.0f} / {q_(0.75):.0f} / {hl_[-1]:.0f} (cap {cfg.ema_tail*_L:.0f}) | restarts at detected switches {model.__dict__.get('_ema_restarts',[])}"
+              +((" | SWITCH-SIZED SPAN: "+("; ".join(f"{s_} (step {t_}) size {z_:.2f} vs ref {r_:.2f} -> span x{c_:.2f}" for s_,t_,z_,r_,c_ in _HJ.get('szlog',[])) or "no size measured (span x1)"))
+                if int(getattr(cfg,'ema_adapt_size',0) or 0) else ""),flush=True)
     if cfg.ema_tail>0 and model.__dict__.get('_ema') is not None:     # TAIL AVERAGING: the visit ends on the averaged weights
         with torch.no_grad():
             P_,E_,_=model.__dict__.pop('_ema')
             for p_,e_ in zip(P_,E_):
                 if p_.shape==e_.shape: p_.copy_(e_)
+    if _HJ['on'] and _HJ.get('det_on'): hj_detect_report(model,cfg,int(getattr(model,'_visit',0) or 0))
+    if _HJ['on']: hj_fit(model,cfg,f" | end of visit {int(getattr(model,'_visit',0) or 0)+1}")   # HIERARCHICAL KEY: refit on the visit's final weights
     if getattr(model,'_ng_cur',None) is not None:                     # ROW PROTECTION: this domain's usage shares join the old usage
         for c_,o_ in zip(model._ng_cur,model._ng_old):
             if float(c_.sum())>0: o_+=c_/c_.sum()
@@ -1059,6 +1175,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
     if int(getattr(cfg,'audit_interf',0)):
         from platypus.audit import ia_report
         ia_report(f'domain {dom_id}, this visit')
+    if int(getattr(cfg,'wake_mem_every',0) or 0):                                  # 27 Dec kra190 WAKE MEMORY PROFILE (readout)
+        from platypus.audit import wm_report, _wm_fold
+        _wm_fold(); wm_report(f"visit {int(getattr(model,'_visit',0) or 0)+1}, {_lab(cfg,dom_id)}")
     if cfg.timing and model.__dict__.get('_tm',{}).get('n'):
         T_=model._tm; n_=T_['n']; ph=['prep','forward+backward','optimiser+gates','rest']; tot=sum(T_['acc'].get(k,0.0) for k in ph)/n_
         wall=time.perf_counter()-_t_dom
@@ -1105,6 +1224,20 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         with torch.no_grad():
             for (o_,nm),b0 in zip(_imp_bufs(model),imp_base):
                 cur=getattr(o_,nm); setattr(o_,nm,torch.cat([b0,torch.zeros(cur.numel()-b0.numel(),device=cur.device)]))
+    if float(getattr(cfg,'inf_trunk_vc',0.0) or 0.0)>0:
+        from platypus.inference.trunk_vc import tvc_report
+        tvc_report(int(getattr(model,'_visit',0) or 0)+1,_tvc_w(model,cfg))
+    if float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)>0:
+        from platypus.inference.trunk_vc import span_report
+        span_report(int(getattr(model,'_visit',0) or 0)+1,_tsj_w(model,cfg))
+    if float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)>0:
+        from platypus.inference.trunk_vc import ref_report
+        ref_report(int(getattr(model,'_visit',0) or 0)+1,float(cfg.inf_trunk_ref))
+    if int(getattr(cfg,'inf_trunk_ref_behave',0) or 0):                       # 29 Dec kra197 READOUT: is who is meant USED by the trunk's predictions (minimal pairs)?
+        try:
+            from platypus.inference.trunk_vc import ref_behave_report
+            ref_behave_report(model,cfg,dom_id,int(getattr(model,'_visit',0) or 0)+1)
+        except Exception as e9: _fail('train:ref_behave'); print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS] unavailable ({type(e9).__name__}: {str(e9)[:160]})",flush=True)
     return opt
 
 @torch.no_grad()

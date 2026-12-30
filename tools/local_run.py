@@ -27,4 +27,26 @@ os.environ['LAB_OVR'] = json.dumps(ovr)
 for k, v in dict(PLATYPUS_CLEAN='1', PLATYPUS_HINTS='1', PLATYPUS_CF='1', PLATYPUS_SLEEP='adaptive', PLATYPUS_DREAMS='jepa', PLATYPUS_RULEFREE='1',
                  PLATYPUS_ROUTEFIX='1', PLATYPUS_PASSES='1', PLATYPUS_FNTIME='0').items(): os.environ.setdefault(k, v)
 os.environ.setdefault('PRESET_SEED', os.environ.get('LR_SEED', '4'))
+if os.environ.get('LR_DUMP_STATES'):                            # 17 Dec: LR_DUMP_STATES=<file.npz> saves the trained trunk's states on held-out
+    import numpy as np, torch                                   #   windows (100 a domain, 256 bytes, domain slot 0 for all: no label) when the
+    import platypus.model as PM                                 #   run ends (it ends with os._exit), for the past-future CCA analysis
+    _MI = []; _init0 = PM.Model.__init__
+    def _init1(s, *a, **k): _init0(s, *a, **k); _MI.append(s)
+    PM.Model.__init__ = _init1; _exit0 = os._exit
+    def _dump_exit(code):
+        try:
+            m = _MI[0]; m.eval(); rs = np.random.RandomState(0); H, X, Dm, L = [], [], [], []
+            with torch.no_grad():
+                for d, f in enumerate(['prose', 'wiki', 'arxiv', 'pubmed']):
+                    a = np.frombuffer(open(os.path.join(DATA, f + '.bin'), 'rb').read()[-VAL_BYTES:], dtype=np.uint8)
+                    for _ in range(100):
+                        i = rs.randint(len(a) - 258); x = torch.from_numpy(a[i:i + 257].astype(np.int64))[None]
+                        m.__dict__['_s0_dom'] = 0; h = m.features(x[:, :-1]); lo = m.heads[0](h)
+                        L.append(torch.nn.functional.cross_entropy(lo[0], x[0, 1:]).item() / np.log(2))
+                        H.append(h[0].float().numpy()); X.append(x[0, :-1].numpy()); Dm.append(d)
+            np.savez(os.environ['LR_DUMP_STATES'], H=np.stack(H), X=np.stack(X), D=np.array(Dm), L=np.array(L))
+            print(f"  [dump] {len(H)} held-out windows' states saved to {os.environ['LR_DUMP_STATES']} (loss {np.mean(L):.3f} bits a byte, slot 0)", flush=True)
+        except Exception as e: print(f"  [dump] failed: {e!r}", flush=True)
+        _exit0(code)
+    os._exit = _dump_exit
 runpy.run_module('platypus', run_name='__main__')

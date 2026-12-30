@@ -1,0 +1,70 @@
+"""29 Dec kra200 GATED FACT REPLAY (inf_cons_gate): the trunk's sleep replay takes in a conclusion only when BOTH its premises have
+INDEPENDENT EVIDENCE in the store - each premise's (subject, relation, object) stated by at least inf_cons_gate_k live sentences that were
+READ (not derived: the model's own notes never count as evidence; not superseded or uncertain after the grounding audit).
+
+Local toy (structure_consol_test, two seeds; families with 15 pct of children given one unconfirmed false record): replaying inferred
+facts from ALL records brought held-back composites in (0.85-0.93) but planted false memories (false grandparent preferred 0.45-0.47
+against 0.32-0.35 with no replay); the same replay from CONFIRMED records only kept them (0.86-1.00) and removed the false ones (0.00-0.01).
+Replaying relational structure alone brought nothing in (0.00). The neuroscience reading (CLS / Go-CLS): consolidate what is predictable.
+
+inf_cons_gate 1 filters the replay pool; 2 only reports what the gate would do (the pool unchanged). The probe truth scores the readout only.
+kra88 is unchanged: real-text inferences are never in this pool (they are kept as beliefs)."""
+from platypus.inference.units import _INF_TRIP
+
+
+def _support(S_, i, cache):
+    """live READ sentences stating sentence i's (subject, relation, object); exact repeats if it holds no triple"""
+    if i in cache: return cache[i]
+    it = S_['it']
+    if not (0 <= i < len(it)): cache[i] = 0; return 0
+    s = it[i]['s']; m = _INF_TRIP.search(s); R = S_.get('rel') or {}
+    live = lambda j: 0 <= j < len(it) and it[j].get('k') != 'inf' and not it[j].get('sup') and not it[j].get('unc') and not it[j].get('gone')
+    if m is not None and (m.group(1), m.group(2)) in R:
+        ids = (R[(m.group(1), m.group(2))] or {}).get(m.group(3)) or []; n = sum(1 for j in set(ids) if live(j))
+    else:
+        nm = s.split(b' ')[0]; ids = (S_.get('idx') or {}).get(nm.decode('latin-1', 'replace'), []) or (S_.get('idx') or {}).get(nm, [])
+        n = sum(1 for j in set(ids) if live(j) and it[j]['s'] == s)
+    cache[i] = n; return n
+
+
+def _premise(S_, i, cache):
+    """30 Dec kra202: (support, contested, status) of premise sentence i. status: live | uncertain | superseded | evicted | own note |
+    missing. contested: another object of the same (subject, relation) has live read support and the relation was learned single-valued
+    (the grounding audit's S_['_func']; any live competitor when it has not run)."""
+    if ('p', i) in cache: return cache[('p', i)]
+    it = S_['it']
+    if not (0 <= i < len(it)): cache[('p', i)] = (0, False, 'missing'); return cache[('p', i)]
+    x = it[i]; st = ('evicted' if x.get('gone') else 'superseded' if x.get('sup') else 'uncertain' if x.get('unc') else 'own note' if x.get('k') == 'inf' else 'live')
+    sup = _support(S_, i, cache); m = _INF_TRIP.search(x['s']); R = S_.get('rel') or {}; con = False
+    if m is not None and (m.group(1), m.group(2)) in R:
+        live = lambda j: 0 <= j < len(it) and it[j].get('k') != 'inf' and not it[j].get('sup') and not it[j].get('unc') and not it[j].get('gone')
+        F_ = S_.get('_func'); single = (F_ or {}).get(m.group(2), True) if F_ is not None else True
+        con = single and any(o != m.group(3) and any(live(j) for j in set(ids)) for o, ids in (R[(m.group(1), m.group(2))] or {}).items())
+    cache[('p', i)] = (sup, con, st); return cache[('p', i)]
+
+
+def cons_gate(cfg, S_, pool, truth=None):
+    """-> (pool to replay, readout text). A conclusion passes when every premise in its src has support >= k."""
+    k = int(getattr(cfg, 'inf_cons_gate_k', 2)); mode = int(getattr(cfg, 'inf_cons_gate', 0)); cache = {}
+    rule = str(getattr(cfg, 'inf_cons_gate_rule', 'count') or 'count')     # 30 Dec kra202: 'uncontested' - one live statement passes when no competing object
+    ok, no, held_c, held_u, why = [], [], [], [], {}                     #   of a single-valued relation is read (kra201: held back true 0.06 -> 0.32 by visit 6,
+    for c in pool:                                                      #   mostly premises stated once)
+        src = c.get('src') or ()
+        P = [_premise(S_, int(i), cache) for i in src] if src else []
+        sup = [p[0] for p in P]; c['gsup'] = min(sup) if sup else 0
+        pc = bool(P) and min(sup) >= k                                   # the count rule
+        pu = bool(P) and all(p[0] >= k or (p[0] >= 1 and not p[1] and p[2] == 'live') for p in P)   # the uncontested rule
+        (held_c if not pc else []).append(c); (held_u if not pu else []).append(c)
+        if not (pu if rule == 'uncontested' else pc):
+            no.append(c); w = ('no premise record' if not P else min(((('support 1, contested' if p[1] else 'support 1, uncontested') if p[0] == 1 else
+                                ('premise ' + p[2] if p[2] != 'live' else 'support 0')) for p in P if p[0] < k), default='other'))
+            why.setdefault(w, []).append(c)
+        else: ok.append(c)
+    tr = (lambda c: (c['A'], c['C']) in truth) if truth is not None else None
+    sh = lambda L: (f"{sum(map(tr, L)) / len(L):.2f}" if (tr and L) else 'n/a')
+    msg = (f"  [inference CONCLUSION REPLAY GATE] (kra200/202, inf_cons_gate {mode}: {'FILTERS' if mode == 1 else 'REPORT ONLY'}, rule {rule}) premises stated by >= {k} "
+           f"live read sentences{' or once, uncontested' if rule == 'uncontested' else ''}: PASS {len(ok)} (probe-true {sh(ok)}) | HELD BACK {len(no)} (probe-true {sh(no)}; no premise record "
+           f"{sum(1 for c in no if not c.get('src'))}, weakest premise support 1: {sum(1 for c in no if c.get('gsup') == 1)}, 0: {sum(1 for c in no if c.get('src') and c.get('gsup') == 0)})"
+           f" || WHY HELD (probe-true): " + (' | '.join(f"{w} {len(L)} ({sh(L)})" for w, L in sorted(why.items(), key=lambda z: -len(z[1]))) or 'none')
+           + f" || BOTH RULES: count rule would hold back {len(held_c)} ({sh(held_c)}), uncontested rule {len(held_u)} ({sh(held_u)})")
+    return (ok if mode == 1 else pool), msg

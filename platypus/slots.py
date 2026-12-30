@@ -1,4 +1,5 @@
 """Replay and stream sources, slot scoring and slot (domain) inference."""
+import re
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -15,6 +16,18 @@ def _slot_bpc(model,xs,ys,s):
     was=model.training; model.eval(); fs=model.feat_scale.clone()
     v=float(np.mean([float(F.cross_entropy(model(x_,s).reshape(-1,256),y_.reshape(-1))) for x_,y_ in zip(xs,ys)]))/LOG2
     model.feat_scale.copy_(fs); model.train(was); return v
+class _SwitchGet:
+    """kra150 UNANNOUNCED SWITCH (hj_switch_frac): the first n batches come from the previous visit's stream, then the visit's own; the
+    step of the first new batch is recorded for the switch-detector readout (the model is not told)."""
+    def __init__(s,old,new,n,lab_from,lab_to): s._o=old; s._n=new; s._k=int(n); s._c=0; s._lf=lab_from; s._lt=lab_to
+    def __call__(s):
+        s._c+=1
+        if s._c<=s._k: return s._o()
+        if s._c==s._k+1:
+            from platypus.protection import _HJ
+            _HJ['true_sw']=int(_HJ.get('step',0)); _HJ['sw_from']=s._lf; _HJ['sw_to']=s._lt
+        return s._n()
+    def __getattr__(s,k): return getattr(s._n,k)
 class _ReplayGet:
     """Wraps a visit's batch stream: the batches already drawn to identify the context are trained on first (no text is skipped, so
     the stream is the same as with labels), and the last n batches are kept (the slot's reference BPC is measured on them)."""
@@ -98,6 +111,11 @@ def infer_slot_rep(model,cfg,get,t_true,vi):
         #   apart but 0.69 bits worse -> wrong); replayed on cg9 GPU routing: 10/10 slots-full revisits right (was 8/10), CPU 5/5 (was 4/5)
         kind='revisit (slots full, '+('prototype clear' if clear_ else 'prototype tie-break' if close_ else 'lowest BPC')+')'
         if s_!=cand: gap=sc[s_]-R.get(s_,sc[s_])
+    elif float(getattr(cfg,'infer_contrast',0.0) or 0.0)>0 and len(sc)>1:   # 19 Dec kra156 CONTRAST RULE (slots free): revisit the lowest-BPC slot when it beats the
+        lo3_=sorted(sc.values()); lead_=lo3_[1]-lo3_[0]                       #   next best by at least infer_contrast bits, else a new slot. No prototype veto (the
+        if lead_>=float(cfg.infer_contrast): s_=cand; kind=f'revisit (contrast lead {lead_:.2f} bits)'   #   newest slot's prototype is nearest to any text) and no gap to
+        else: s_=len(S); S.append(s_); kind=f'new (contrast lead {lead_:.2f} bits)'                       #   the slot's own reference (forgetting raises it). Stress test:
+                                                                              #   revisits led by 0.34-0.94 bits, a new domain by 0.04
     elif bg9_>=2 and G9_:                                                   # BYTE-PAIR RULE (no cap needed): revisit the slot whose profile saves the most bits over
         gb9_=max(G9_,key=G9_.get)                                             #   the pooled profile, if it saves at least infer_bigram_tau bits per pair; else a new slot
         if G9_[gb9_]>=float(getattr(cfg,'infer_bigram_tau',0.3)): s_=gb9_; kind=f'revisit (byte-pair profile, {G9_[gb9_]:.2f} bits)'
@@ -134,8 +152,15 @@ def slot_ref(model,cfg,b_,s):
         bp_,m_=_slot_score(model,[a for a,_ in b_],[c for _,c in b_],s)
         model.__dict__.setdefault('_slot_ref',{})[s]=bp_; model.__dict__.setdefault('_slot_proto',{})[s]=m_.detach(); return
     model.__dict__.setdefault('_slot_ref',{})[s]=_slot_bpc(model,[a for a,_ in b_],[c for _,c in b_],s)
-def _ema_params(model):
-    P=list(model.parameters())
+_EMA_MIX=re.compile(r'^blocks\.\d+\.(Wk|Wv|Wout|gate|beta)\b')
+def _ema_params(model,scope='all'):
+    """Weights the tail average covers. scope 'all' (default): every weight and the private n-gram tables; 'mix': only the
+    sequence-mixing (reading) weights of the blocks (Wk, Wv, Wout, gate, beta), the path in-context copying runs through;
+    'nomix': everything except those (the control)."""
+    if scope in ('mix','nomix'):
+        P=[p_ for n_,p_ in model.named_parameters() if bool(_EMA_MIX.match(n_))==(scope=='mix')]
+        if scope=='mix': return P
+    else: P=list(model.parameters())
     for k_ in ('_ngp','_ngpi'):
         T=model.__dict__.get(k_)
         if T: P+=[E.weight for d in sorted(T) for E in T[d]]

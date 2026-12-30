@@ -43,8 +43,12 @@ def _load_distant(cfg):
         print(f"  [PREMISES AT SCALE] distant set not found at {p}: benchmark documents only (the notebook downloads it)", flush=True); return
     t0 = time.time(); D = json.load(gzip.open(p, 'rt') if p.endswith('.gz') else open(p)); R = []; TY = collections.defaultdict(collections.Counter); LAB = set(); PRD = {}
     cx9 = {} if int(getattr(cfg, 'inf_premises_seed_ctx', 0)) else None        # 20 Nov kra14: 3 words of context each side, keyed by the record (seeded reader)
+    XC = _xc_new(cfg) if int(getattr(cfg, 'inf_xc_readout', 0)) else None       # 27 Dec kra186: cross-sentence training counts (readout only)
     for di in range(len(D)):
         d = D[di]; D[di] = None
+        if XC is not None and di < int(getattr(cfg, 'inf_xc_docs', 100000)):
+            try: _xc_add(XC, d)
+            except Exception: _fail('inference.premises:xc_add'); XC = None
         cn = [collections.Counter(m['name'] for m in vs).most_common(1)[0][0] for vs in d['vertexSet']]
         lab = {(l['h'], l['t']) for l in d['labels']} | {(l['t'], l['h']) for l in d['labels']}
         for l in d['labels']: LAB.add(frozenset((cn[l['h']], cn[l['t']]))); PRD.setdefault((cn[l['h']], cn[l['t']]), set()).add(l['r'])   # PRD: ordered relations (evaluation only)
@@ -83,7 +87,7 @@ def _load_distant(cfg):
                         if eb == sub9 or cn[eb] == cn[sub9] or b0 > 15: continue
                         mw = ['<pron>'] + [w.lower() for w in S9[si][1:b0]]
                         R.append((di, cn[sub9], cn[eb], ' '.join(mw), mw[-1], 13 + len(mw), (sub9, eb) in lab, f"{cn[sub9]} <pron> {cn[eb]}"))
-    _PM.update(R=R, TY={n: c.most_common(1)[0][0] for n, c in TY.items()}, LAB=LAB, ND=di + 1, PRD=PRD, CTX=cx9 or {})
+    _PM.update(R=R, TY={n: c.most_common(1)[0][0] for n, c in TY.items()}, LAB=LAB, ND=di + 1, PRD=PRD, CTX=cx9 or {}, XC=XC)
     print(f"  [PREMISES AT SCALE] distant set read: {_PM['ND']} documents, {len(R)} records ({time.time() - t0:.0f} s)", flush=True)
 
 
@@ -125,6 +129,484 @@ def _bench_records(cfg, seen):
                                     (tp.get(str(gid.get(iv, -1)), 'X'), tp.get(str(gid.get(jv, -1)), 'X')), gid.get(iv, -1), gid.get(jv, -1)))
     _PM['bmap'] = nmap
     return out
+
+
+
+def _kp_readout(cfg, RD, RB, vis, key=None, TYL=None):
+    """26 Dec kra184 READOUT - KNOWN PAIRS TEACH WORDINGS, ON REAL PROSE (offline, MQuAKE wordings: 0.98-0.999 precision with the answer check; here the first
+    test on Wikipedia prose). MEMORY stand-in: the distant set's facts read so far (Wikidata labels of the distant records' name pairs - an oracle record, so
+    this measures the WORDING step, not the reader). A wording (the words between two names, sentence-close records) joins relation p when >= kmin of its
+    pairs are known under p and >= purity of its known pairs are p's. Then the BENCHMARK records (new text) in a learned wording propose (A, p, B); the ANSWER
+    CHECK keeps a proposal only if B is already a known answer of p. Scored against the benchmark's gold relations; MERGED: an unlearned benchmark wording
+    takes the nearest learned wording by byte trigrams (Jaccard >= inf_kp_tb). Nothing is written."""
+    if key is None:                                                            # the wording key: the whole span between the names, or only its LAST n BYTES (shorter keys
+        for kb_ in [x.strip() for x in str(getattr(cfg, 'inf_kp_keys', '0,12')).split(',') if x.strip()]:   #   recur more often in prose; 0 = the whole span; 'tw' = the NAME
+            if kb_ == 'cw' and not TYL: continue
+            _kp_readout(cfg, RD, RB, vis, key=kb_ if kb_ in ('tw', 'cw') else int(kb_), TYL=TYL)   #   TYPES of both names + the last word (26 Dec diagnosis: on prose the relation is carried
+        return                                                                 #   by the types and the word next to the name - ',' between two places, '(' person-date)
+    TYd = _PM.get('TY') or {}
+    if key == 'tw':                                                            # types: the distant set's automatic types for memory records, the benchmark's for new text
+        kd = lambda r: (TYd.get(r[1], 'X'), r[4], TYd.get(r[2], 'X')); kb = lambda r: (r[10][0], r[4], r[10][1])
+    elif key == 'cw':                                                          # 27 Dec kra185: LEARNED name classes (the premises block model, label-free) for both sides
+        kd = lambda r: (TYL.get(r[1], -1), r[4], TYL.get(r[2], -1)); kb = lambda r: (TYL.get(r[1], -1), r[4], TYL.get(r[2], -1))
+    else:
+        kd = kb = (lambda r: r[3]) if key == 0 else (lambda r: r[3][-key:])
+    kf = None
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8)); tb = float(getattr(cfg, 'inf_kp_tb', 0.5))
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    W = collections.defaultdict(collections.Counter); ANS = collections.defaultdict(set); nk = 0
+    for r in RD:
+        if r[5] > 8 or not r[6]: continue                                      # sentence-close records (1-8 words between) whose pair the distant set labels
+        ls = lab(r[1], r[2])
+        if not ls: continue
+        nk += 1
+        for p_ in ls: W[kd(r)][p_] += 1; ANS[p_].add(r[2])
+    L = {}
+    for w_, c_ in W.items():
+        p_, n_ = c_.most_common(1)[0]
+        if n_ >= km and n_ / sum(c_.values()) >= pu: L[w_] = p_
+    def tri(x): x = f" {x} " if isinstance(x, str) else ' ' + ' '.join(map(str, x)) + ' '; return {x[i:i + 3] for i in range(len(x) - 2)}
+    LT = {w_: tri(w_) for w_ in L}; INV = collections.defaultdict(list)
+    for w_, ts_ in LT.items():
+        for g_ in ts_: INV[g_].append(w_)
+    def near(w_):
+        ts_ = tri(w_); cn_ = collections.Counter(x for g_ in ts_ for x in INV.get(g_, ()))
+        best_ = max(cn_, key=lambda x: len(ts_ & LT[x]) / max(1, len(ts_ | LT[x])), default=None) if cn_ else None
+        return best_ if best_ is not None and len(ts_ & LT[best_]) / max(1, len(ts_ | LT[best_])) >= tb else None
+    from platypus.inference.probes import _bench
+    ng = len({(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in _bench(cfg)['rel']})
+    ceil = {(min(r[11], r[12]), max(r[11], r[12])) for r in RB if r[9] and r[11] >= 0 and r[12] >= 0}
+    out = []
+    for mode in ('exact wording', 'merged by bytes'):
+        for chk in (False, True):
+            cand = {}
+            for r in RB:
+                if r[11] < 0 or r[12] < 0: continue
+                w_ = kb(r); w_ = w_ if w_ in L else (near(w_) if (mode != 'exact wording' and key not in ('tw', 'cw')) else None)
+                if w_ is None: continue
+                p_ = L[w_]
+                if chk and r[2] not in ANS[p_]: continue
+                k_ = (r[11], p_, r[12]); cand[k_] = cand.get(k_, False) or (p_ in r[9])
+            ok_ = [v for v in cand.values()]; cov_ = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
+            out.append(f"{mode}{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(ok_) if ok_ else float('nan'):.2f}, gold relations covered {len(cov_)} of {ng} "
+                       f"({len(cov_) / max(1, ng):.3f}; {len(cov_) / max(1, len(ceil)):.2f} of the {len(ceil)} gold pairs named in one sentence)")
+    print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE | visit {vis + 1}] (kra184 readout; memory stand-in = the distant set's labelled facts read so far, {nk} records; wording key {'NAME TYPES + the last word' if key == 'tw' else 'LEARNED NAME CLASSES + the last word' if key == 'cw' else ('the whole span' if key == 0 else 'its last ' + str(key) + ' bytes')}) "
+          f"wordings learned {len(L)} (kmin {km}, purity {pu}) from {len(W)} labelled wordings || " + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
+
+def _st_readout(cfg, RD, RB, vis, TYL=None):
+    """27 Dec kra185 READOUT - SELF-TRAINED EXTRACTOR ON REAL PROSE (offline, MQuAKE wordings over 10 sleeps: recall 0.36 against 0.29 for rules alone, learned
+    precision 0.94-0.99 when the classifier trains only on rule-confirmed facts, 0.89 drifting when it feeds on its own writes; spot check 0.97). Here: a
+    naive Bayes relation classifier over byte trigrams of the words between the names, the last word and both names' LEARNED classes (label-free), with a NONE
+    class from distant records whose pair has no label. MEMORY stand-in: the distant set's labelled sentence-close records (10% of pairs held out: spot
+    check). The benchmark documents arrive in inf_st_rounds chunks (sleeps). Each round: RULES (known pairs teach wordings, exact span and learned classes +
+    last word, kmin / purity, answer check) write; the classifier writes a fact when p >= inf_st_tau and the answer check passes. Arms: GUARDED (retrains only
+    on rule-confirmed facts) and SELF-FEEDING (also on its own writes). Scored against gold. Nothing is written to memory."""
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8))
+    tau = float(getattr(cfg, 'inf_st_tau', 0.95)); NR = max(1, int(getattr(cfg, 'inf_st_rounds', 3))); cap = int(getattr(cfg, 'inf_st_cap', 200000)); TYL = TYL or {}
+    import zlib, math
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    def feats(mid, lw, A, B):
+        x = f" {mid} "; return [x[i:i + 3] for i in range(len(x) - 2)] + [f"\x01{lw}", f"\x02{TYL.get(A, -1)}", f"\x03{TYL.get(B, -1)}", f"\x04{TYL.get(A, -1)}|{TYL.get(B, -1)}"]
+    held = lambda A, B: zlib.crc32(f"{min(A, B)}\x00{max(A, B)}".encode()) % 10 == 0
+    MEM, HELD, NONE = [], [], []; rsm = np.random.RandomState(int(getattr(cfg, 'seed', 0)) + 31 + vis)
+    for r in RD:
+        if r[5] > 8: continue
+        ls = lab(r[1], r[2]) if r[6] else set()
+        if ls: (HELD if held(r[1], r[2]) else MEM).append((r, ls))
+        elif not r[6]: NONE.append(r)
+    if len(MEM) > cap: MEM = [MEM[i] for i in rsm.choice(len(MEM), cap, replace=False)]
+    if len(NONE) > len(MEM): NONE = [NONE[i] for i in rsm.choice(len(NONE), len(MEM), replace=False)]   # NONE no larger than the labelled memory
+    ANS0 = collections.defaultdict(set)
+    for r, ls in MEM:
+        for p_ in ls: ANS0[p_].add(r[2])
+    from platypus.inference.probes import _bench
+    ng = len({(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in _bench(cfg)['rel']})
+    RBk = [r for r in RB if r[11] >= 0 and r[12] >= 0]
+    ceil = {(min(r[11], r[12]), max(r[11], r[12])) for r in RBk if r[9]}
+    docs = sorted({r[0] for r in RBk}, key=lambda d: zlib.crc32(d.encode())); dch = {d: i * NR // max(1, len(docs)) for i, d in enumerate(docs)}
+    class NB:                                                                  # multinomial naive Bayes, numpy scoring
+        def __init__(s): s.c = collections.defaultdict(collections.Counter); s.n = collections.Counter()
+        def add(s, f, y): s.c[y].update(f); s.n[y] += 1
+        def done(s):
+            s.Y = sorted(s.n); V = {f for y in s.Y for f in s.c[y]}; s.ix = {f: i for i, f in enumerate(V)}; M_ = np.full((len(s.Y), len(V) + 1), 0.1)
+            for j, y in enumerate(s.Y):
+                for f, k in s.c[y].items(): M_[j, s.ix[f]] += k
+            s.L = np.log(M_ / M_.sum(1, keepdims=True)); s.pr = np.log(np.array([s.n[y] for y in s.Y], float) / sum(s.n.values())); return s
+        def post(s, f):
+            ii = [s.ix.get(x, len(s.ix)) for x in f]; lp = s.pr + s.L[:, ii].sum(1); lp -= lp.max(); p = np.exp(lp); p /= p.sum(); j = int(p.argmax()); return s.Y[j], float(p[j])
+    base = NB()
+    for r, ls in MEM:
+        f = feats(r[3], r[4], r[1], r[2])
+        for p_ in ls: base.add(f, p_)
+    for r in NONE: base.add(feats(r[3], r[4], r[1], r[2]), '\x00none')
+    nb0 = NB(); nb0.c = collections.defaultdict(collections.Counter, {y: collections.Counter(c) for y, c in base.c.items()}); nb0.n = collections.Counter(base.n); nb0.done()
+    hc = [nb0.post(feats(r[3], r[4], r[1], r[2]))[0] in ls for r, ls in HELD]
+    WK = {}                                                                    # rules: wordings learned from the memory (exact span and learned classes + last word)
+    for kf_ in ((lambda r: ('s', r[3])), (lambda r: ('c', TYL.get(r[1], -1), r[4], TYL.get(r[2], -1)))):
+        W = collections.defaultdict(collections.Counter)
+        for r, ls in MEM:
+            for p_ in ls: W[kf_(r)][p_] += 1
+        for w_, c_ in W.items():
+            p_, n_ = c_.most_common(1)[0]
+            if n_ >= km and n_ / sum(c_.values()) >= pu: WK[w_] = p_
+    keys = lambda r: (('s', r[3]), ('c', TYL.get(r[1], -1), r[4], TYL.get(r[2], -1)))
+    res = []
+    for arm in ('rules only', 'GUARDED (trains on rule-confirmed facts)', 'SELF-FEEDING (trains on its own writes too)'):
+        nb = base if arm.startswith('rules') else NB(); written = {}; ANS = collections.defaultdict(set, {p_: set(v) for p_, v in ANS0.items()}); rows = []; trained = set()
+        if not arm.startswith('rules'): nb.c = collections.defaultdict(collections.Counter, {y: collections.Counter(c) for y, c in base.c.items()}); nb.n = collections.Counter(base.n)
+        for rd in range(NR):
+            seen_ = [r for r in RBk if dch[r[0]] <= rd]
+            for r in seen_:                                                    # RULES
+                p_ = next((WK[k_] for k_ in keys(r) if k_ in WK), None)
+                if p_ is not None and r[2] in ANS[p_]: written.setdefault((r[11], p_, r[12]), ('rule', p_ in r[9]))
+            if not arm.startswith('rules'):
+                nb.done()
+                for r in seen_:                                                # LEARNED
+                    y, pv = nb.post(feats(r[3], r[4], r[1], r[2]))
+                    if y != '\x00none' and pv >= tau and r[2] in ANS[y]: written.setdefault((r[11], y, r[12]), ('learned', y in r[9]))
+                byp = collections.defaultdict(list)                            # retrain for the next sleep: guarded = rule facts only
+                for (a_, p_, b_), (src, _) in written.items():
+                    if src == 'rule' or arm.startswith('SELF'): byp[(a_, b_)].append(p_)
+                for i_, r in enumerate(seen_):
+                    for p_ in byp.get((r[11], r[12]), ()):
+                        if (id(r), p_) not in trained: trained.add((id(r), p_)); nb.add(feats(r[3], r[4], r[1], r[2]), p_)
+            for (a_, p_, b_), (src, ok) in written.items():
+                if src == 'rule': ANS[p_].add(b_)
+            ok_ = [v[1] for v in written.values()]; L_ = [v[1] for v in written.values() if v[0] == 'learned']
+            cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in written.items() if v[1]}
+            rows.append(f"r{rd + 1} {len(written)} written prec {np.mean(ok_) if ok_ else float('nan'):.2f}" + (f" (learned {len(L_)} prec {np.mean(L_) if L_ else float('nan'):.2f})" if not arm.startswith('rules') else '')
+                        + f" gold {len(cov)} ({len(cov) / max(1, ng):.3f}; {len(cov) / max(1, len(ceil)):.2f} of in-sentence)")
+        res.append(f"{arm}: " + ' | '.join(rows))
+    print(f"  [SELF-TRAINED EXTRACTOR, REAL PROSE | visit {vis + 1}] (kra185 readout; memory stand-in {len(MEM)} labelled records + {len(NONE)} NONE; {len(WK)} rule wordings; "
+          f"tau {tau}, {NR} rounds; SPOT CHECK on {len(HELD)} held-out labelled records {np.mean(hc) if hc else float('nan'):.2f}) || " + " || ".join(res) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
+def _tv_readout(cfg, RD, RB, vis):
+    """27 Dec kra185 READOUT - TWO-VIEW RELATION ENCODER ON REAL PROSE (offline, structured worlds: two views alone 0.92-1.00 against 0.58-0.67 without; robust
+    to 30% wrong pairs; at 30-60% 'same pair, other relation' noise 0.75-1.00 against 0.67-0.75 for shared pairs given the same restated facts). Label-free
+    training: the distant set's name pairs met in two or more different wordings (sentence-close records) give two views of one relation; a byte-trigram bag
+    encoder (hashed, inf_tv_dim) is trained with symmetric InfoNCE to pull the two views together. Then every benchmark record takes the k nearest MEMORY
+    wordings (distant records: labelled pairs carry their labels, unlabelled pairs vote NONE) in the learned space, against the same vote in raw trigram
+    space. Matched coverage: precision of the N most confident proposals of each, with and without the answer check. Nothing is written."""
+    import torch, torch.nn.functional as F, zlib
+    from scipy.sparse import csr_matrix
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; D = int(getattr(cfg, 'inf_tv_dim', 1 << 15)); st = int(getattr(cfg, 'inf_tv_steps', 400)); kn = 5
+    rs = np.random.RandomState(int(getattr(cfg, 'seed', 0)) + 57 + vis); g = torch.Generator().manual_seed(int(getattr(cfg, 'seed', 0)) + 57 + vis)
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    def hf(mid, lw):
+        x = f" {mid} "; return sorted({zlib.crc32(x[i:i + 3].encode()) % D for i in range(len(x) - 2)} | {zlib.crc32(('\x01' + lw).encode()) % D})
+    R0 = [r for r in RD if r[5] <= 8]
+    byp = collections.defaultdict(set)
+    for r in R0: byp[(r[1], r[2])].add((r[3], r[4]))
+    V = [sorted(ws) for ws in byp.values() if len(ws) >= 2]                    # repeated pairs: two or more different wordings
+    VP = []
+    for ws in V:
+        i, j = rs.choice(len(ws), 2, replace=False); VP.append((ws[i], ws[j]))
+        if len(VP) >= 100000: break
+    if len(VP) < 64:
+        print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE | visit {vis + 1}] too few repeated pairs ({len(VP)})", flush=True); return
+    base = torch.nn.EmbeddingBag(D, 128, mode='mean'); torch.nn.init.normal_(base.weight, generator=g); base.weight.requires_grad_(False)   # FROZEN random projection of the
+    emb = torch.nn.EmbeddingBag(D, 128, mode='mean'); torch.nn.init.zeros_(emb.weight); opt = torch.optim.Adam(emb.parameters(), 3e-3)          #   trigram bag (keeps raw byte
+    # similarity) + a LEARNED offset from zero: byte trigrams the views never taught stay at the raw projection (local, no leakage: a random-init encoder put
+    # untaught trigrams of new text at random and fell below raw trigrams, 0.08 against 0.70)
+    def enc(items):
+        fs = [hf(m, l) for m, l in items]; off = torch.tensor([0] + [len(f) for f in fs[:-1]]).cumsum(0); ix = torch.tensor([x for f in fs for x in f])
+        return F.normalize(base(ix, off) + emb(ix, off), dim=-1)
+    ls_ = []
+    for s in range(st):
+        bi = torch.randint(len(VP), (256,), generator=g).tolist(); z1 = enc([VP[i][0] for i in bi]); z2 = enc([VP[i][1] for i in bi])
+        lg = z1 @ z2.t() / 0.1; ar = torch.arange(len(bi)); loss = 0.5 * (F.cross_entropy(lg, ar) + F.cross_entropy(lg.t(), ar))
+        opt.zero_grad(); loss.backward(); opt.step(); ls_.append(float(loss.detach()))
+    MEM = []
+    for r in R0:
+        y = lab(r[1], r[2]) if r[6] else set()
+        if y or not r[6]: MEM.append((r[3], r[4], frozenset(y), r[2]))
+    MEM = sorted(set(MEM), key=lambda m: (m[0], m[1], sorted(m[2]), m[3]))
+    if len(MEM) > 100000: MEM = [MEM[i] for i in sorted(rs.choice(len(MEM), 100000, replace=False))]
+    ANS = collections.defaultdict(set)
+    for m in MEM:
+        for p_ in m[2]: ANS[p_].add(m[3])
+    RBk = [r for r in RB if r[11] >= 0 and r[12] >= 0]
+    from platypus.inference.probes import _bench
+    ng = len({(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in _bench(cfg)['rel']})
+    def raw(items):
+        rows, cols = [], []
+        for i, (m, l) in enumerate(items):
+            f = hf(m, l); rows += [i] * len(f); cols += f
+        X = csr_matrix((np.ones(len(rows), np.float32), (rows, cols)), shape=(len(items), D)); n = np.sqrt(np.asarray(X.multiply(X).sum(1)).ravel()) + 1e-6
+        return csr_matrix(X.multiply(1 / n[:, None]))
+    with torch.no_grad():
+        EM = torch.cat([enc([(m[0], m[1]) for m in MEM[i:i + 4096]]) for i in range(0, len(MEM), 4096)]); EB = enc([(r[3], r[4]) for r in RBk])
+    XM = raw([(m[0], m[1]) for m in MEM]); XB = raw([(r[3], r[4]) for r in RBk])
+    TOP3 = {}                                                                  # kra186: per record, the raw vote's 3 best relations (NONE included)
+    def vote(space):
+        props = []                                                             # (confidence, record, relation)
+        for i0 in range(0, len(RBk), 256):
+            if space == 'learned': S_ = (EB[i0:i0 + 256] @ EM.t()).numpy()
+            else: S_ = (XB[i0:i0 + 256] @ XM.T).toarray()
+            nn_ = np.argpartition(-S_, kn, axis=1)[:, :kn]
+            for a_, row in enumerate(nn_):
+                c_ = collections.Counter()
+                for j in row:
+                    for p_ in (MEM[j][2] or ('\x00none',)): c_[p_] += float(S_[a_, j])
+                p_, v_ = c_.most_common(1)[0]
+                if space == 'raw trigrams': TOP3[i0 + a_] = {x for x, _ in c_.most_common(3)}
+                if p_ != '\x00none': props.append((v_ / max(1e-6, sum(c_.values())) * float(S_[a_, row].mean()), i0 + a_, p_))
+        return sorted(props, reverse=True)
+    out = []; PV = {sp: vote(sp) for sp in ('raw trigrams', 'learned')}
+    if int(getattr(cfg, 'inf_tv_gate', 0)):                                    # kra186 GATE, NOT VOTE (offline, 6 seeds: JEPA alone 0.875, raw top-3 gate 0.95 at 73% kept)
+        PV['learned, raw top-3 gate'] = [x for x in PV['learned'] if x[2] in TOP3.get(x[1], ())]
+    for chk in (False, True):
+        for N_ in (50, 200, 1000):
+            seg = []
+            for sp, pr in PV.items():
+                cand = {}
+                for cf, i, p_ in pr:
+                    r = RBk[i]
+                    if chk and r[2] not in ANS[p_]: continue
+                    k_ = (r[11], p_, r[12]); cand[k_] = cand.get(k_, False) or (p_ in r[9])
+                    if len(cand) >= N_: break
+                cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
+                seg.append(f"{sp} {np.mean(list(cand.values())) if cand else float('nan'):.2f} ({len(cov)} gold)")
+            out.append(f"top {N_}{' ANSWER CHECK' if chk else ''}: " + ' vs '.join(seg))
+    print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE | visit {vis + 1}] (kra185 readout; label-free views = {len(V)} name pairs in 2+ wordings, {len(VP)} view pairs; InfoNCE {st} steps "
+          f"loss {np.mean(ls_[:20]):.2f} -> {np.mean(ls_[-20:]):.2f}; memory {len(MEM)} wordings (labelled + NONE), k {kn}; {len(RBk)} benchmark records, {ng} gold relations) || precision of the N most confident: "
+          + " | ".join(out) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
+_XC_TYPES = ('PER', 'ORG', 'LOC', 'TIME', 'NUM', 'MISC')
+
+
+def _xc_new(cfg):
+    """27 Dec kra186: training counts for the cross-sentence readout, filled while the distant set is read (one pass, readout only)."""
+    import random
+    return dict(N=collections.Counter(), H=collections.Counter(), R=collections.defaultdict(collections.Counter), cls=collections.Counter(),
+                fc=collections.defaultdict(collections.Counter), nlab=0, nnone=0, ndoc=0, cap=int(getattr(cfg, 'inf_xc_cap', 300000)),
+                rs=random.Random(int(getattr(cfg, 'seed', 0)) + 186))
+
+
+def _xc_pairs(ents, labf):
+    """Entity pairs never named in one sentence; a = the earlier entity. ents: (id, sentence set, type, own words, first (sentence, position), mentions).
+    Yields (context key, a, b, gap, a is the article subject, b is, directed relations)."""
+    if len(ents) < 2: return
+    focus = min(ents, key=lambda e: e[4])[0]
+    for a in ents:
+        for b in ents:
+            if a[0] == b[0] or (a[1] & b[1]) or a[4] > b[4]: continue
+            gap = min(abs(i - j) for i in a[1] for j in b[1]); fa, fb = a[0] == focus, b[0] == focus
+            yield (a[2], b[2], fa, fb, min(gap, 4), min(a[5], 3) + min(b[5], 3) >= 4), a, b, gap, fa, fb, labf(a[0], b[0])
+
+
+def _xc_feats(a, b, gap, fa, fb):
+    return [f'T{a[2]}>{b[2]}', f'S{fa}{fb}', f'G{min(gap, 4)}'] + ['a:' + w for w in a[3]] + ['b:' + w for w in b[3]]
+
+
+def _xc_add(XC, d):
+    """One distant (DocRED-format) document: context counts for every cross-sentence pair; structure counts (naive Bayes) for labelled pairs and a
+    25% sample of unlabelled ones (NONE), up to the cap each."""
+    lab = collections.defaultdict(set)
+    for l in d['labels']: lab[(l['h'], l['t'])].add(l['r'])
+    ents = []
+    for ei, ms in enumerate(d['vertexSet']):
+        if not ms: continue
+        ty = collections.Counter(m.get('type', 'MISC') for m in ms).most_common(1)[0][0]; W = set()
+        for m in ms:
+            tk = d['sents'][m['sent_id']]; a0, a1 = m['pos']
+            for t_ in tk[max(0, a0 - 4):a0] + tk[a1:a1 + 4]: W.update(re.findall(r"[a-z]+", t_.lower()))
+        ents.append((ei, {m['sent_id'] for m in ms}, ty if ty in _XC_TYPES else 'MISC', W, min((m['sent_id'], m['pos'][0]) for m in ms), len(ms)))
+    labf = lambda x, y: set(lab.get((x, y), ())) | {r + '^-1' for r in lab.get((y, x), ())}
+    for ctx, a, b, gap, fa, fb, L in _xc_pairs(ents, labf):
+        XC['N'][ctx] += 1
+        if L:
+            XC['H'][ctx] += 1
+            for y in L: XC['R'][ctx][y] += 1
+            if XC['nlab'] < XC['cap']:
+                f_ = _xc_feats(a, b, gap, fa, fb); XC['nlab'] += 1
+                for y in L: XC['cls'][y] += 1; XC['fc'][y].update(f_)
+        elif XC['nnone'] < XC['cap'] and XC['rs'].random() < 0.25:
+            XC['cls']['NONE'] += 1; XC['fc']['NONE'].update(_xc_feats(a, b, gap, fa, fb)); XC['nnone'] += 1
+    XC['ndoc'] += 1
+
+
+def _xc_bench_docs(cfg, seen):
+    """The benchmark documents read, as (entities, directed gold relations) in the form _xc_pairs takes (gold mentions mapped to gold entities)."""
+    from platypus.inference.probes import _bench
+    from platypus.inference.compress import _BENCH_MENT
+    import zlib, base64
+    G = _bench(cfg); MT = json.loads(zlib.decompress(base64.b85decode(_BENCH_MENT)).decode('utf-8')); tp = G.get('ent_type', {})
+    RT = collections.defaultdict(set); inv = collections.defaultdict(set); adj = collections.defaultdict(set)
+    for h, t, fl, ps in G['rel']: RT[(int(h), int(t))] |= set(ps); adj[int(h)].add(int(t)); adj[int(t)].add(int(h))
+    for e, n in G['ent_name'].items(): inv[n].add(int(e))
+    labf = lambda x, y: set(RT.get((x, y), ())) | {r + '^-1' for r in RT.get((y, x), ())}
+    out = []
+    for d in seen:
+        for di, t in enumerate(G['docs'].get(str(d), [])):
+            ms = sorted(MT.get(str(d), [])[di] if di < len(MT.get(str(d), [])) else []); tx = collections.defaultdict(list)
+            for ma, mb, mv in ms: tx[mv].append(t[ma:mb])
+            cand = {v: set().union(*[inv.get(x, set()) for x in set(xs)]) for v, xs in tx.items()}; allc = set().union(*cand.values()) if cand else set()
+            gid = {v: max(sorted(cs), key=lambda g: len(adj[g] & (allc - {g}))) for v, cs in cand.items() if cs}
+            sents = [(m.start(), m.end()) for m in _SENT.finditer(t)]
+            def sid(pos):
+                for k, (a, b) in enumerate(sents):
+                    if a <= pos < b: return k
+                return -1
+            E = {}
+            for ma, mb, mv in ms:
+                if mv not in gid: continue
+                g = gid[mv]; k = sid(ma); W = set(re.findall(r"[a-z]+", t[max(0, ma - 40):ma].lower())[-4:]) | set(re.findall(r"[a-z]+", t[mb:mb + 40].lower())[:4])
+                if g not in E: E[g] = [g, set(), tp.get(str(g), 'MISC') if tp.get(str(g), 'MISC') in _XC_TYPES else 'MISC', set(), (k, ma), 0]
+                E[g][1].add(k); E[g][3] |= W; E[g][4] = min(E[g][4], (k, ma)); E[g][5] += 1
+            out.append(([tuple(e) for e in E.values()], labf))
+    return out
+
+
+def _xc_readout(cfg, seen, vis):
+    """27 Dec kra186 READOUT - CROSS-SENTENCE PAIRS ON REAL PROSE, CONTEXT x STRUCTURE (local, embedded benchmark, labels from 131 documents: context alone says
+    WHETHER two entities in different sentences are related at precision 0.43-0.48, not WHICH relation, 0.12-0.13; adding a structure guess from the types and
+    each entity's own wording gave 0.06-0.15 - data-starved). Here both levels are trained on the DISTANT set (Wikidata labels, noisy): context = P(related)
+    of the pair's group (types, article subject, sentence distance, mention counts); structure = naive Bayes over relations + NONE from the types and the
+    words within 4 of each entity's mentions. Scored on the benchmark documents read: precision of the relation written and gold cross-sentence pairs found.
+    Nothing is written."""
+    t0 = time.time(); XC = _PM.get('XC')
+    if not XC or not XC['nlab']:
+        print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE | visit {vis + 1}] no distant training counts (distant set missing or inf_xc_readout off at load)", flush=True); return
+    Y = list(XC['cls']); ny = sum(XC['cls'].values()); C = len(Y)
+    if 'NONE' not in XC['cls']: print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE | visit {vis + 1}] no NONE pairs sampled", flush=True); return
+    tot = np.array([sum(XC['fc'][y].values()) for y in Y], float); Vn = len(set().union(*[XC['fc'][y].keys() for y in Y]))
+    prior = np.log(np.array([XC['cls'][y] for y in Y], float) / ny)
+    rows = []
+    for ents, labf in _xc_bench_docs(cfg, seen):
+        for ctx, a, b, gap, fa, fb, L in _xc_pairs(ents, labf):
+            n_ = XC['N'].get(ctx, 0)
+            if n_ < 5: continue
+            top_c = XC['R'][ctx].most_common(1)[0][0] if XC['R'].get(ctx) else None
+            rows.append((XC['H'][ctx] / n_, top_c, _xc_feats(a, b, gap, fa, fb), L))
+    if not rows: print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE | visit {vis + 1}] no scorable benchmark pairs", flush=True); return
+    FV = {}
+    for r in rows:
+        for f in r[2]: FV.setdefault(f, len(FV))
+    LL = np.zeros((len(FV), C))
+    for f, i in FV.items(): LL[i] = np.log((np.array([XC['fc'][y].get(f, 0) for y in Y], float) + 0.5) / (tot + 0.5 * Vn))
+    iN = Y.index('NONE'); T = []
+    for pc, top_c, fs, L in rows:
+        lp = prior + LL[[FV[f] for f in fs]].sum(0); lp -= lp.max(); p = np.exp(lp); p /= p.sum()
+        o = [j for j in np.argsort(-p) if j != iN][0]
+        T.append((pc, float(p[o]), float(p[iN]), bool(L), Y[o] in L, bool(top_c) and top_c in L))
+    T = np.array(T, float); gold = max(1.0, T[:, 3].sum()); res = []
+    for qc in (0.5, 0.3, 0.2):
+        m = T[:, 0] >= qc
+        seg = [f"context only (its group's commonest relation) {int(m.sum())} written, right {T[m, 5].mean() if m.any() else float('nan'):.2f}, found {int(T[m, 5].sum())} ({T[m, 5].sum() / gold:.1%})"]
+        for qt in (0.0, 0.5, 0.7):
+            mm = m & (T[:, 1] >= qt) & (T[:, 2] < 0.5)
+            if mm.any(): seg.append(f"+ structure (conf >= {qt}) {int(mm.sum())}, right {T[mm, 4].mean():.2f}, found {int(T[mm, 4].sum())} ({T[mm, 4].sum() / gold:.1%})")
+        res.append(f"CONTEXT >= {qc}: " + '; '.join(seg))
+    seg = []
+    for qt in (0.5, 0.7, 0.9):
+        mm = (T[:, 1] >= qt) & (T[:, 2] < 0.5)
+        if mm.any(): seg.append(f"conf >= {qt} {int(mm.sum())}, right {T[mm, 4].mean():.2f}, found {int(T[mm, 4].sum())} ({T[mm, 4].sum() / gold:.1%})")
+    res.append("STRUCTURE ONLY: " + '; '.join(seg))
+    print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE, REAL PROSE | visit {vis + 1}] (kra186 readout; trained on {XC['ndoc']} distant documents: {len(XC['N'])} context groups, "
+          f"{XC['nlab']} labelled pairs + {XC['nnone']} NONE, {C - 1} relations; local with 131 labelled documents: context 0.43-0.48 related, relation 0.12-0.13, "
+          f"+ structure 0.06-0.15) || benchmark cross-sentence pairs scored {len(T)}, gold-related {int(T[:, 3].sum())} || " + " || ".join(res) + f"  ({time.time() - t0:.0f} s)", flush=True)
+
+
+_XS_PRON = ('he', 'she', 'it', 'they', 'his', 'her', 'its', 'their')
+
+
+def _bench_xs_records(cfg, seen):
+    """27 Dec kra185: CROSS-SENTENCE records of the benchmark documents read (gold mentions): 'subj' = the article subject (its first mentioned entity) x an
+    entity in a later sentence; 'pron' = the same when that sentence begins with a pronoun; 'next' = an entity near the end of a sentence x one near the start of
+    the next. Each: (doc, kind, A name, B name, gid A, gid B, the word before B, type A, type B, gold relations of (A, B) with direction)"""
+    from platypus.inference.probes import _bench
+    from platypus.inference.compress import _BENCH_MENT
+    import zlib, base64
+    G = _bench(cfg); MT = json.loads(zlib.decompress(base64.b85decode(_BENCH_MENT)).decode('utf-8')); tp = G.get('ent_type', {})
+    RT = collections.defaultdict(set); inv = collections.defaultdict(set); adj = collections.defaultdict(set)
+    for h, t, fl, ps in G['rel']:
+        RT[(int(h), int(t))] |= set(ps); RT[(int(t), int(h))] |= {p + '^-1' for p in ps}; adj[int(h)].add(int(t)); adj[int(t)].add(int(h))
+    for e, n in G['ent_name'].items(): inv[n].add(int(e))
+    out = []
+    for d in seen:
+        for di, t in enumerate(G['docs'].get(str(d), [])):
+            ms = sorted(MT.get(str(d), [])[di] if di < len(MT.get(str(d), [])) else []); tx = collections.defaultdict(list)
+            for ma, mb, mv in ms: tx[mv].append(t[ma:mb])
+            cn = {v: collections.Counter(xs).most_common(1)[0][0] for v, xs in tx.items()}
+            cand = {v: set().union(*[inv.get(x, set()) for x in set(xs)]) for v, xs in tx.items()}; allc = set().union(*cand.values()) if cand else set()
+            gid = {v: max(sorted(cs), key=lambda g: len(adj[g] & (allc - {g}))) for v, cs in cand.items() if cs}
+            sents = [(m.start(), m.end()) for m in _SENT.finditer(t)]
+            def sid(pos):
+                for k, (a, b) in enumerate(sents):
+                    if a <= pos < b: return k
+                return -1
+            M = [(sid(a), a, b, v) for a, b, v in ms if v in gid]
+            if not M: continue
+            subv = M[0][3]; s0 = M[0][0]
+            def prev_word(a, s_):
+                w_ = re.findall(r"\w+|[^\w\s]", t[sents[s_][0]:a]); return w_[-1].lower() if w_ else '<start>'
+            def rec(kind, va, vb, a_b, s_b):
+                ga, gb = gid[va], gid[vb]
+                if ga == gb: return
+                out.append((f'b{d}.{di}', kind, cn[va], cn[vb], ga, gb, prev_word(a_b, s_b), tp.get(str(ga), 'X'), tp.get(str(gb), 'X'), RT.get((ga, gb), set())))
+            by = collections.defaultdict(list)
+            for s_, a, b, v in M: by[s_].append((a, b, v))
+            for s_, L in sorted(by.items()):
+                if s_ <= s0: continue
+                fw = re.findall(r"\w+", t[sents[s_][0]:sents[s_][1]])[:1]
+                kind = 'pron' if fw and fw[0].lower() in _XS_PRON else 'subj'
+                for a, b, v in L[:4]:
+                    if v != subv: rec(kind, subv, v, a, s_)
+                if s_ + 1 in by:
+                    for a, b, v in L[-3:]:
+                        for a2, b2, v2 in by[s_ + 1][:3]: rec('next', v, v2, a2, s_ + 1)
+    return out
+
+
+def _xs_readout(cfg, RD, seen, vis, TYL=None):
+    """27 Dec kra185 READOUT - CROSS-SENTENCE READING (71% of the benchmark gold pairs are never named in one sentence; local, gold mentions: the article subject
+    x every other entity is gold 0.39 of the time - twice the rate of same-sentence records - and reaches 26% of that gold; adjacent sentences 31% at 0.19).
+    RAW: each kind's candidates against gold. KNOWN PAIRS: the distant set's own wide records ('<pron>' = article subject x an entity of a pronoun-led sentence,
+    '<s>' = adjacent sentences; Wikidata labels as the memory stand-in) teach keys (type A, kind, the word before B, type B) with >= kmin known pairs and
+    purity; the benchmark's cross-sentence records in a learned key are proposed, with and without the answer check. Nothing is written."""
+    t0 = time.time(); PRD = _PM.get('PRD') or {}; TYd = _PM.get('TY') or {}; km = int(getattr(cfg, 'inf_kp_kmin', 5)); pu = float(getattr(cfg, 'inf_kp_pur', 0.8))
+    from platypus.inference.probes import _bench
+    G = _bench(cfg); gold = {(min(int(h), int(t)), max(int(h), int(t))) for h, t, _, _ in G['rel']}
+    XB = _bench_xs_records(cfg, seen); ins = {(min(r[11], r[12]), max(r[11], r[12])) for r in _bench_records(cfg, seen) if r[11] >= 0 and r[12] >= 0}
+    xg = gold - ins; msg = []
+    for kind in ('subj', 'pron', 'next'):
+        P_ = {(min(r[4], r[5]), max(r[4], r[5])) for r in XB if r[1] == kind}
+        msg.append(f"RAW '{kind}': {len(P_)} pairs, gold {len(P_ & gold) / max(1, len(P_)):.2f}, cross-sentence gold reached {len((P_ & gold) - ins)} of {len(xg)}")
+    def lab(A, B): return set(PRD.get((A, B), ())) | {p_ + '^-1' for p_ in PRD.get((B, A), ())}
+    W = collections.defaultdict(collections.Counter); ANS = collections.defaultdict(set); nk = 0
+    for r in RD:
+        if r[5] < 13 or not r[6]: continue                                     # the wide records (length field 13+) whose pair the distant set labels
+        kind = 'pron' if '<pron>' in r[7] else ('next' if '<s>' in r[7] else None)
+        if kind is None: continue
+        ls = lab(r[1], r[2])
+        if not ls: continue
+        nk += 1
+        for tl_ in ((0, 1) if TYL else (0,)):                                   # kra185: keys on annotated types (0) and on LEARNED name classes (1)
+            k_ = (tl_, TYL.get(r[1], -1), kind, r[4], TYL.get(r[2], -1)) if tl_ else (0, TYd.get(r[1], 'X'), kind, r[4], TYd.get(r[2], 'X'))
+            for p_ in ls: W[k_][p_] += 1; ANS[p_].add(r[2])
+    L = {}
+    for k_, c_ in W.items():
+        p_, n_ = c_.most_common(1)[0]
+        if n_ >= km and n_ / sum(c_.values()) >= pu: L[k_] = p_
+    for tl_, chk in [(t_, c_) for t_ in ((0, 1) if TYL else (0,)) for c_ in (False, True)]:
+        cand = {}
+        for r in XB:
+            kind = 'pron' if r[1] == 'pron' else ('next' if r[1] == 'next' else None)
+            if kind is None: continue
+            cue = '<s>' if (kind == 'next' and r[6] == '<start>') else ('<pron>' if (kind == 'pron' and r[6] in _XS_PRON) else r[6])   # the distant records' markers
+            k_ = (1, TYL.get(r[2], -1), kind, cue, TYL.get(r[3], -1)) if tl_ else (0, r[7], kind, cue, r[8])
+            if k_ not in L or (chk and r[3] not in ANS[L[k_]]): continue
+            kk = (r[4], L[k_], r[5]); cand[kk] = cand.get(kk, False) or (L[k_] in r[9])
+        cov = {(min(a_, b_), max(a_, b_)) for (a_, p_, b_), v in cand.items() if v}
+        msg.append(f"KNOWN-PAIR KEYS on {'LEARNED NAME CLASSES' if tl_ else 'annotated types'}{', ANSWER CHECK' if chk else ''}: {len(cand)} proposed, precision {np.mean(list(cand.values())) if cand else float('nan'):.2f}, "
+                   f"cross-sentence gold covered {len(cov - ins)} of {len(xg)}")
+    print(f"  [CROSS-SENTENCE READING | visit {vis + 1}] (kra185 readout; gold mentions; memory stand-in = {nk} labelled wide records of the distant set, keys learned {sum(1 for k_ in L if k_[0] == 0)} on types and {sum(1 for k_ in L if k_[0] == 1)} on learned classes "
+          f"(kmin {km}, purity {pu})) || " + " | ".join(msg) + f"  ({time.time() - t0:.0f} s)", flush=True)
 
 
 def _fit(a, b, w, NN, NW, K, M, gn, gw, iters=15, al=0.1):
@@ -213,9 +695,21 @@ def premises_readout(model, cfg, S_slot, vis):
     newb = [i for i, r in enumerate(RB) if (r[0], r[1], r[2], r[7]) not in SB]
     was = model.training; model.eval(); t1 = time.time()
     try:
-        if newd:
+        nsr9 = int(getattr(cfg, 'inf_premises_score_readout', 0))
+        if newd and nsr9 > 0 and str(getattr(cfg, 'inf_rti_policy', 'surprise')) == 'random' and len(newd) > nsr9:
+            # 27 Dec kra187 SPEED (GPU kra182 visit 2: 403k trunk passes, 181 s): under the random policy the real-text writes rank the scored pool by
+            #   scd['random'] only, so every new record joins the pool as before (same selection, same rs draws -> identical writes) but only a sample
+            #   of nsr9 is scored by the trunk, for the surprise readout (its own generator); unscored records carry the sample median
+            rr9 = np.random.RandomState(int(cfg.seed) + 4242 + vis); pick9 = sorted(rr9.choice(len(newd), nsr9, replace=False).tolist())
+            sc9 = [newd[k] for k in pick9]; SS9 = _PM.setdefault('sd_scored', set())
+            for i, v in zip(sc9, _cg_bits(model, wsl, [(RD[i][7].encode('utf-8', 'replace'), 1, len(RD[i][7].encode('utf-8', 'replace'))) for i in sc9], bs=256)):
+                SD[i] = float(v) / max(1, len(RD[i][7].encode('utf-8', 'replace')) - 1); SS9.add(i)
+            med9 = float(np.median([SD[i] for i in sc9])) if sc9 else 0.0
+            for i in newd:
+                if i not in SD: SD[i] = med9
+        elif newd:
             for i, v in zip(newd, _cg_bits(model, wsl, [(RD[i][7].encode('utf-8', 'replace'), 1, len(RD[i][7].encode('utf-8', 'replace'))) for i in newd], bs=256)):
-                SD[i] = float(v) / max(1, len(RD[i][7].encode('utf-8', 'replace')) - 1)
+                SD[i] = float(v) / max(1, len(RD[i][7].encode('utf-8', 'replace')) - 1); _PM.setdefault('sd_scored', set()).add(i)
         bysl = collections.defaultdict(list)
         for i in newb: bysl[int(S_slot(RB[i][8]))].append(i)
         for sl, ix in bysl.items():
@@ -238,6 +732,13 @@ def premises_readout(model, cfg, S_slot, vis):
     ixd = np.array(sorted(i for i in SD if i < nD), int); sd = np.array([SD[i] for i in ixd]); scd = None
     if len(ixd) >= 100:
         scd, txt = pol(ixd, y[ixd], sd)
+        SS9 = _PM.get('sd_scored', set())
+        if len(SS9) < len(ixd):                                                # kra187: surprise measured on the scored sample only (readout; own generator)
+            ixs = np.array(sorted(i for i in SS9 if i < nD), int); rq9 = np.random.RandomState(int(cfg.seed) + 4343 + vis)
+            if len(ixs) >= 100:
+                ss9 = np.array([SD[i] for i in ixs]); yy9 = y[ixs]; o9 = np.argsort(-ss9 + 1e-9 * rq9.rand(len(ss9)))
+                txt = (f"(pool of {len(ixd)}; SURPRISE on its scored sample of {len(ixs)}: top 5%/10%/25% {yy9[o9[:max(1, len(o9) // 20)]].mean():.2f}/{yy9[o9[:max(1, len(o9) // 10)]].mean():.2f}/"
+                       f"{yy9[o9[:max(1, len(o9) // 4)]].mean():.2f} AUC {_cg_auc(ss9[yy9], ss9[~yy9]):.3f}; the pool's surprise columns below are not meaningful) " + txt)
         msg.append(f"PREMISES, distant records scored {len(ixd)} (labelled {y[ixd].mean():.3f}) - related share kept at top 5%/10%/25%: {txt}")
     ixb = np.arange(nD, nD + len(RB)); sbv = np.array([SB.get((r[0], r[1], r[2], r[7]), np.nan) for r in RB])
     if len(RB) >= 100 and np.isfinite(sbv).all():
@@ -467,6 +968,27 @@ def premises_readout(model, cfg, S_slot, vis):
             msg.append("INFERENCE A-C (distant labels; offline threshold: 0.13 at premises 0.38, 0.31 at 0.70): " + " | ".join(res))
         except Exception as e: _fail('inference.premises:infer'); msg.append(f"INFERENCE unavailable ({type(e).__name__}: {e})"[:160])
     print(f"  [PREMISES AT SCALE | visit {vis + 1}] " + " || ".join(msg) + f"  (trunk scoring {len(newd) + len(newb)} records {tsc:.0f} s; total {time.time() - t0:.0f} s)", flush=True)
+    TYL9 = {n: int(c) for n, c in zip(NAMES, gn)} if (int(getattr(cfg, 'inf_xs_readout', 0)) or int(getattr(cfg, 'inf_kp_readout', 0))) else None   # kra185 learned classes
+    if int(getattr(cfg, 'inf_xs_readout', 0)):
+        try: _xs_readout(cfg, RD, seen, vis, TYL=TYL9)
+        except Exception as e: _fail('inference.premises:xs'); print(f"  [CROSS-SENTENCE READING] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_kp_readout', 0)):
+        try: _kp_readout(cfg, RD, RB, vis, TYL=TYL9)
+        except Exception as e: _fail('inference.premises:kp'); print(f"  [KNOWN PAIRS TEACH WORDINGS, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_st_readout', 0)):
+        try: _st_readout(cfg, RD, RB, vis, TYL=TYL9 if TYL9 is not None else {n: int(c) for n, c in zip(NAMES, gn)})
+        except Exception as e: _fail('inference.premises:st'); print(f"  [SELF-TRAINED EXTRACTOR, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_tv_readout', 0)):
+        try: _tv_readout(cfg, RD, RB, vis)
+        except Exception as e: _fail('inference.premises:tv'); print(f"  [TWO-VIEW RELATION ENCODER, REAL PROSE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_xc_readout', 0)):
+        try: _xc_readout(cfg, seen, vis)
+        except Exception as e: _fail('inference.premises:xc'); print(f"  [CROSS-SENTENCE CONTEXT x STRUCTURE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_tp_readout', 0)):                                 # kra187: what the trunk's states carry (pronoun class, gender, entity type)
+        try:
+            from platypus.inference.tprobe import tp_readout
+            tp_readout(model, cfg, vis)
+        except Exception as e: _fail('inference.premises:tp'); print(f"  [WHAT THE TRUNK CARRIES] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
     if int(getattr(cfg, 'inf_premises_typed', 0)):
         try: _typed_readout(cfg, RD, RB, a, b, w, NN, NW, NAMES, WK, gn, y, rs, vis)
         except Exception as e: _fail('inference.premises:typed'); print(f"  [TYPED INFERENCE] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
@@ -946,6 +1468,261 @@ def _rcode_step(model, cfg, S_slot, seen, RD, vis):
           f"{len(co)} documents, and every record pairing two names of one of them) -> CODES {k} dims ({t1:.0f} s) | candidates never stated together {len(ks)} "
           f"(labelled {yy.mean():.3f}) || " + " || ".join([line(np.ones(len(sub), bool), 'ALL'), line(cn_ > 0, 'WITH A BRIDGE'), line(cn_ == 0, 'NO BRIDGE')])
           + selmsg + f" || WROTE the top {len(wr)} by {sel_}{(' among |log degree ratio| > %g' % float(getattr(cfg, 'inf_rcode_asym', 0.0))) if float(getattr(cfg, 'inf_rcode_asym', 0.0)) > 0 else ''}: right {np.mean(wr) if wr else float('nan'):.3f} ({len(W)} in all) ({time.time() - t0:.0f} s)", flush=True)
+    if int(getattr(cfg, 'inf_rti_belief', 0)):                                # 28 Dec kra193 READOUT: real-text inferences answered from the latent traces (kra88 design kept:
+        try: _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W)                 #   nothing taught to the trunk)
+        except Exception as e9:
+            _fail('inference.premises:rti_belief'); print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+
+
+def _rti_belief(cfg, vis, U, NI, G, LAB, RD, HD, W):
+    """28 Dec kra193 READOUT, THE REAL-TEXT BELIEF PATH (the kra88 design: real-text inferences are never taught to the trunk; belief lives in the
+    latent traces). The trace is the compressed fact table: a code per name from the store's record graph (no labels). A question 'A is connected
+    to ?' is answered from it: the name with the most similar code, among names never recorded with A (so the answer is never one the store
+    read), at energy 1 - cosine. ON RECORD is not used here (every candidate is unrecorded by construction); PROBABLY when the energy lies at or
+    below a LABEL-FREE cut, else NO ANSWER. The cut is calibrated on the system's OWN RECORDS: in the held-out documents (whose records left the
+    graph) the reader's relational records (a short relational wording, not a list) are the system's own truth; the cut is the largest energy
+    at which the top answers of their subjects stay at or above inf_rti_belief_prec against them. The distant labels score the answers
+    (evaluation only). Groups: subjects of WRITTEN inferences (held back, none taught; right / wrong by the labels), CALIBRATION subjects, and
+    NULL subjects (in the graph, but in no held-out document, so every partner they have was read and excluded: a PROBABLY answer there is a
+    belief with nothing behind it; labelled at the base rate)."""
+    t0 = time.time(); FP = float(getattr(cfg, 'inf_rti_belief_prec', 0.5) or 0.5); NS = int(getattr(cfg, 'inf_rti_belief_n', 400) or 400)
+    rs = np.random.RandomState(int(cfg.seed) + 7193 + vis); INV = {i: n for n, i in NI.items()}; G = G.tocsr()
+    HR = set(); hsub = collections.Counter()
+    for i in np.where(HD)[0]:
+        r = RD[i]
+        if r[1] == r[2] or not (1 <= r[5] <= 8) or _rret_listlike(r) or r[1] not in NI or r[2] not in NI: continue
+        HR.add(frozenset((r[1], r[2]))); hsub[r[1]] += 1; hsub[r[2]] += 1
+    AC = {}
+    def ans_many(As):                                                          # batched: one (names x 64) product per chunk
+        As = [A for A in As if A not in AC]
+        for s0 in range(0, len(As), 64):
+            ch = As[s0:s0 + 64]; ix = np.array([NI[A] for A in ch]); SV = U @ U[ix].T
+            for c, (A, a) in enumerate(zip(ch, ix)):
+                sv = SV[:, c].copy(); sv[a] = -9.0; sv[G[a].indices] = -9.0; j = int(np.argmax(sv)); AC[A] = (INV[j], 1.0 - float(sv[j]))
+    def ans(A):
+        if A not in AC: ans_many([A])
+        return AC[A]
+    cal_s = sorted(hsub)[:]; rs.shuffle(cal_s); cal = []; ans_many(cal_s[:NS])
+    for A in cal_s[:NS]:
+        b, e = ans(A); cal.append((e, frozenset((A, b)) in HR, frozenset((A, b)) in LAB))
+    cal.sort(key=lambda x: x[0]); th = None; h = 0; cov = 0
+    for j, (e, o, l) in enumerate(cal, 1):
+        h += o
+        if j >= 10 and h / j >= FP: th = e; cov = j
+    wr = [(k, w) for k, w in W.items() if w.get('vis') == vis and k[0] in NI and k[1] in NI][:NS]
+    hs = set(hsub); nul_s = [n for n in sorted(NI) if n not in hs and G[NI[n]].nnz >= 2]; rs.shuffle(nul_s)
+    G_ = {'WRITTEN, right': [(A, C) for (A, C), w in wr if w.get('truth')], 'WRITTEN, WRONG': [(A, C) for (A, C), w in wr if not w.get('truth')],
+          'NULL subjects (nothing unread behind them)': [(A, None) for A in nul_s[:NS]]}
+    if int(getattr(cfg, 'inf_mdl_keep', 0)):                                   # kra194: beliefs by their compression state (kra92 keep rule: kept when the link
+        for st_, nm_ in (('confirmed', 'BELIEFS KEPT BY BITS'), ('faded', 'BELIEFS FADED BY BITS OR AGE')):   #   shortens the text read since its write)
+            L_ = [(k, w) for k, w in W.items() if w.get('state') == st_ and k[0] in NI and k[1] in NI][:NS]
+            G_[f"{nm_}, stored trace right by the labels {np.mean([bool(w.get('truth')) for k, w in L_]) if L_ else float('nan'):.2f} ({len(L_)})"] = [(A, C) for (A, C), w in L_]
+    NQ = float(getattr(cfg, 'inf_rti_belief_nullq', 0) or 0); ndesc = ''
+    if NQ > 0:                                                                 # kra194 NULL CUT (GPU kra193 visit 2: the own-record cut found no band - top answers
+        nl_ = nul_s[:NS]; ans_many(nl_); ne_ = [ans(A)[1] for A in nl_]       #   on own record 0.01 - yet the labels put written subjects' top answers at 0.13
+        if len(ne_) >= 10:                                                     #   against 0.01 for null subjects): the cut is the NQ quantile of the null subjects'
+            thn = float(np.quantile(ne_, NQ)); ndesc = f" | NULL CUT (kra194): the {NQ:.0%} quantile of {len(ne_)} null subjects' energies {thn:.3f}, used as the cut"
+            th = thn                                                           #   best energies (label-free: they have nothing unread behind them)
+    def line(g, L):
+        if not L: return f"{g}: none"
+        rows = []; ans_many([A for A, C in L])
+        for A, C in L:
+            b, e = ans(A); rows.append((e, b, frozenset((A, b)) in LAB, C is not None and b == C))
+        pr = [r for r in rows if th is not None and r[0] <= th]
+        return (f"{g} n {len(rows)}: PROBABLY {len(pr) / len(rows):.2f}" + (f" (right by the labels {np.mean([r[2] for r in pr]):.2f})" if pr else '')
+                + f" | NO ANSWER {1 - len(pr) / len(rows):.2f} | top answer right by the labels, no cut {np.mean([r[2] for r in rows]):.2f}"
+                + (f" | top answer = the written partner {np.mean([r[3] for r in rows]):.2f}" if C is not None else ''))
+    base = np.mean([frozenset(c) in LAB for c in [(INV[int(a)], INV[int(b)]) for a, b in rs.randint(0, len(NI), (2000, 2))]])
+    ok_c = [o for e, o, l in cal]; lab_c = [l for e, o, l in cal]; inb = [c for c in cal if th is not None and c[0] <= th]
+    crv = " | by energy, the most confident 10 / 25 / 50%: on own record " + " / ".join(f"{np.mean(ok_c[:max(1, len(cal) * q // 100)]):.2f}" for q in (10, 25, 50)) + \
+          ", by the labels " + " / ".join(f"{np.mean(lab_c[:max(1, len(cal) * q // 100)]):.2f}" for q in (10, 25, 50)) if cal else ''
+    print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}] (kra193 readout; kra88 kept: no real-text inference is taught) answers 'A is connected to ?' from the "
+          f"compressed fact table (codes of {len(NI)} names), never a partner the store recorded with A | LABEL-FREE CUT on own records ({len(HR)} relational records "
+          f"of the held-out documents): calibration subjects {len(cal)}, top answer on own record {np.mean(ok_c) if ok_c else float('nan'):.2f} (by the labels "
+          f"{np.mean(lab_c) if lab_c else float('nan'):.2f}); precision >= {FP:.2f} up to energy {th if th is None else round(th, 3)} (covers {cov / max(1, len(cal)):.2f}; "
+          f"by the labels in the band {np.mean([c[2] for c in inb]) if inb else float('nan'):.2f}){crv}{ndesc} | random name pair labelled {base:.3f} ({time.time() - t0:.0f} s)", flush=True)
+    for g, L in G_.items(): print(f"  [REAL-TEXT BELIEF PATH | visit {vis + 1}]   " + line(g, L), flush=True)
+    if int(getattr(cfg, 'inf_rti_belief_cand', 0)):                            # 28 Dec kra196 READOUT: the question as the local tests (embedded Re-DocRED, 3 splits)
+        try: _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS)       #   say it should be asked
+        except Exception as e9:
+            _fail('inference.premises:rti_belief_cand'); print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+    if int(getattr(cfg, 'inf_rti_loop', 0)):                                   # 29 Dec kra197 READOUT: the closed loop (local distant-set test, 101,873 documents)
+        try: _rti_loop(cfg, vis, NI, G, LAB, RD)
+        except Exception as e9:
+            _fail('inference.premises:rti_loop'); print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
+
+
+def _rti_belief_cand(cfg, vis, NI, G, LAB, RD, HD, W, U, rs, NS):
+    """28 Dec kra196 READOUT. Local tests (embedded Re-DocRED, three held-out splits): asked among ALL names the code's energy did not rank
+    correctness (GPU kra193: most confident 10% right 0.00); asked among the names the subject appeared with in documents READ but never
+    recorded as a pair, the top answer is right 0.25-0.38 and resource allocation ranks it (AUC 0.67-0.76; most confident tenth 0.47-0.69).
+    Confirmation by reading elsewhere was the strongest signal (right 0.59, 5x base). Here, for each subject: candidates = the names it
+    co-occurs with in held-out documents (read; their pairs left the graph); ON RECORD when the store has a relational record of the pair
+    in another document (confirmed by reading); else PROBABLY for the candidate with the highest resource allocation (shared partners
+    weighted 1 / their degree) when that is in the top quarter of all subjects' best scores (label-free), else NO ANSWER. Labels score only."""
+    t0 = time.time(); INV = {i: n for n, i in NI.items()}
+    coN = collections.defaultdict(set); dn = collections.defaultdict(set)
+    for i in np.where(HD)[0]: dn[RD[i][0]].update((RD[i][1], RD[i][2]))
+    for ns in dn.values():
+        ns = [n for n in ns if n in NI]
+        if len(ns) > 60: ns = sorted(ns)[:60]
+        for n in ns: coN[n].update(x for x in ns if x != n)
+    REC = set()
+    for i in np.where(~HD)[0]:
+        r = RD[i]
+        if r[1] != r[2] and 1 <= r[5] <= 8 and not _rret_listlike(r): REC.add(frozenset((r[1], r[2])))
+    deg = np.asarray(G.sum(1)).ravel(); iw = (1.0 / np.maximum(deg, 1)).astype(np.float32)
+    def best(A):
+        a = NI[A]; part = set(G[a].indices.tolist()); cs = [c for c in coN.get(A, ()) if NI[c] not in part]
+        if not cs: return None
+        rec = [c for c in cs if frozenset((A, c)) in REC]
+        if rec: return ('R', rec[0], 9.0)
+        ix = np.array([NI[c] for c in cs]); ra = np.asarray(G[ix].multiply(G[a].toarray()).multiply(iw[None, :]).sum(1)).ravel()
+        j = int(np.argmax(ra)); return ('S', cs[j], float(ra[j]))
+    subs = sorted(coN); rs.shuffle(subs); pool = [best(A) for A in subs[:2000]]
+    sv = [x[2] for x in pool if x is not None and x[0] == 'S' and x[2] > 0]; th = float(np.quantile(sv, 0.75)) if len(sv) >= 10 else None
+    wr = [(k, w) for k, w in W.items() if w.get('vis') == vis and k[0] in NI][:NS]
+    GR = {'subjects of WRITTEN inferences, right': [k[0] for k, w in wr if w.get('truth')], 'subjects of WRITTEN inferences, WRONG': [k[0] for k, w in wr if not w.get('truth')],
+          'random subjects with candidates': subs[:NS]}
+    print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}] (kra196 readout) answers among the names a subject appeared with in documents read but never recorded "
+          f"as a pair ({len(coN)} subjects) | ON RECORD = a relational record of the pair in another document ({len(REC)} pairs on record) | else PROBABLY = the top "
+          f"resource allocation, at or above the top quarter of all subjects' best ({th if th is None else round(th, 4)}), else NO ANSWER ({time.time() - t0:.0f} s)", flush=True)
+    for g, L in GR.items():
+        R = [(A, best(A)) for A in L]; R = [(A, b) for A, b in R if b is not None]
+        if not R: print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}]   {g}: none with candidates", flush=True); continue
+        on = [(A, b) for A, b in R if b[0] == 'R']; pr = [(A, b) for A, b in R if b[0] == 'S' and th is not None and b[2] >= th]
+        ok = lambda L_: f"{np.mean([frozenset((A, b[1])) in LAB for A, b in L_]):.2f}" if L_ else 'nan'
+        print(f"  [REAL-TEXT BELIEF PATH, CANDIDATES | visit {vis + 1}]   {g} n {len(R)}: ON RECORD {len(on) / len(R):.2f} (right {ok(on)}) | PROBABLY {len(pr) / len(R):.2f} "
+              f"(right {ok(pr)}) | NO ANSWER {1 - (len(on) + len(pr)) / len(R):.2f} || top answer right by the labels, no cut {ok(R)}", flush=True)
+
+
+
+def _rti_loop(cfg, vis, NI, G, LAB, RD):
+    """29 Dec kra197 READOUT, THE CLOSED LOOP on the store's own reading (nothing written, nothing taught; kra88 kept). Local test on DocRED's
+    distant set (101,873 documents, cca/distant_*): generators -> scorer -> TENTATIVE tier (top quarter of each document's proposals) ->
+    FACT tier only on INDEPENDENT evidence (the pair named together in ANOTHER document; own notes never count for the store). A ranker
+    SELF-TRAINED on confirmed outcomes (and, as pseudo-labels for the ranker only, its own notes from other documents) closed a third of the
+    gap to a supervised ceiling (AUC 0.579 -> 0.627 vs 0.724) with the store as clean as the guarded arm; letting own notes count as store
+    evidence poisoned it (813k facts at 0.162). Fact tier 2 = confirmed AND two-hop resource allocation in the top 1% (0.46-0.48, 4x base).
+    Here: documents in reading order, inf_rti_loop_sleeps sleeps; arms NO LEARNING, GUARDED (confirmed labels only), SELF-TRAIN, SELF-TRAIN +
+    DIVERSITY GUARD (label-free: a new ranker is blended 50/50 with the old when it keeps fewer confirmed candidates alive, or fewer names
+    keeping 2+ confirmed partners). Promotions to tier 2 are bounded per sleep (inf_rti_loop_promote). Features are label-free (record shape,
+    name rarity so far, evidence so far); the distant labels and the entity types score only (DIVERSITY: correct kept, 2+ correct partners
+    kept, kinds of correct facts by type pair, spread of belief over a document's correct candidates)."""
+    import torch
+    t0 = time.time(); K = max(2, int(getattr(cfg, 'inf_rti_loop_sleeps', 5))); Q = 0.25; PROM = int(getattr(cfg, 'inf_rti_loop_promote', 1000))
+    MX = int(getattr(cfg, 'inf_rti_loop_max', 400000)); TY = _PM.get('TY') or {}; G = G.tocsr(); deg = np.asarray(G.sum(1)).ravel(); iw = (1.0 / np.maximum(deg, 1)).astype(np.float32)
+    P = {}
+    for r in RD:                                                               # one proposal per (document, name pair): its shortest record
+        if r[1] == r[2] or r[1] not in NI or r[2] not in NI: continue
+        k = (int(r[0]), r[1], r[2]) if r[1] < r[2] else (int(r[0]), r[2], r[1])
+        v = P.get(k)
+        if v is None or r[5] < v[0]: P[k] = (int(r[5]), bool(_rret_listlike(r)))
+    if len(P) < 200: print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] too few proposals ({len(P)})", flush=True); return
+    keys = sorted(P); dv = np.array([k[0] for k in keys], np.int64)
+    ai = np.array([NI[k[1]] for k in keys], np.int64); ci = np.array([NI[k[2]] for k in keys], np.int64); NN = len(NI)
+    gap = np.array([P[k][0] for k in keys], np.float32); lst = np.array([P[k][1] for k in keys], np.float32); del P
+    lab = np.array([frozenset((k[1], k[2])) in LAB for k in keys]); pk = ai * NN + ci; _, pix = np.unique(pk, return_inverse=True)
+    M = int(dv.max()) + 2; ins = gap <= 12                                   # EVIDENCE = the pair named in ONE SENTENCE of a document (as the local test); proposals also
+    OCC = np.unique(pix[ins].astype(np.int64) * M + dv[ins])                  #   come from the wider generators (inf_premises_wide), whose notes count only as pseudo-labels
+    def cnt(px, t):                                                            # documents before t naming the pair
+        base = px.astype(np.int64) * M; return np.searchsorted(OCC, base + np.asarray(t)) - np.searchsorted(OCC, base)
+    OWN = set((pix[ins].astype(np.int64) * M + dv[ins]).tolist())
+    def ev_ind(rows, t):                                                       # INDEPENDENT evidence: other documents before t (the row's own document excluded)
+        own = np.array([int(p) * M + int(d) in OWN for p, d in zip(pix[rows], dv[rows])]) & (dv[rows] < t)
+        return cnt(pix[rows], t) - own.astype(np.int64)
+    NO = np.unique(np.concatenate([ai * M + dv, ci * M + dv]))              # (name, document) occurrences, for rarity so far
+    def ndf(nx, t): base = nx.astype(np.int64) * M; return np.searchsorted(NO, base + t) - np.searchsorted(NO, base)
+    ra = np.zeros(len(keys), np.float32)                                       # two-hop resource allocation in the store graph (shared partners, 1 / degree)
+    for s0 in range(0, len(keys), 20000):
+        sl = slice(s0, s0 + 20000); ra[sl] = np.asarray(G[ai[sl]].multiply(G[ci[sl]]) @ iw).ravel()
+    ud = np.unique(dv); rsd = np.random.RandomState(int(cfg.seed) + 9197 + vis)
+    evald = set(ud.tolist()) if len(keys) <= MX else set(rsd.choice(ud, max(50, int(len(ud) * MX / len(keys))), replace=False).tolist())   # scored documents (evidence uses all)
+    EV = np.array([d in evald for d in dv]); cuts = [int(ud[min(len(ud) - 1, int(len(ud) * c / K))]) for c in range(1, K)] + [int(ud[-1]) + 1]
+    def feats(rows, t):
+        da, dc = ndf(ai[rows], t), ndf(ci[rows], t); rel = ((gap[rows] >= 1) & (gap[rows] <= 8) & (lst[rows] == 0)).astype(np.float32)
+        return np.stack([rel, np.log1p(gap[rows]), lst[rows], np.log1p(np.minimum(da, dc)), np.log1p(np.maximum(da, dc)), np.log1p(cnt(pix[rows], dv[rows]))], 1).astype(np.float32)
+    def fit(X, y):
+        X = torch.tensor(X); y = torch.tensor(y, dtype=torch.float32); mu, sd = X.mean(0), X.std(0) + 1e-6; Xn = (X - mu) / sd
+        w = torch.zeros(X.shape[1], requires_grad=True); b = torch.zeros(1, requires_grad=True); opt = torch.optim.Adam([w, b], 0.05); pw = (1 - y.mean()) / y.mean().clamp(min=1e-4)
+        with torch.enable_grad():
+            for _ in range(200):
+                opt.zero_grad(); lo = torch.nn.functional.binary_cross_entropy_with_logits(Xn @ w + b, y, pos_weight=pw) + 1e-4 * (w ** 2).sum(); lo.backward(); opt.step()
+        w_ = w.detach(); return lambda Z_: ((torch.tensor(Z_) - mu) / sd @ w_).numpy()
+    def auc(sv, y):
+        y = np.asarray(y, bool)
+        if y.all() or not y.any(): return float('nan')
+        r = sv.argsort().argsort(); return float((r[y].mean() - (y.sum() - 1) / 2) / (~y).sum())
+    def topq(sv, rows):
+        o = np.lexsort((-sv, dv[rows])); rr = rows[o]; d_ = dv[rr]; st = np.r_[0, np.flatnonzero(np.diff(d_)) + 1]; n_ = np.diff(np.r_[st, len(rr)])
+        rank = np.arange(len(rr)) - np.repeat(st, n_); return rr[rank < np.maximum(1, np.round(Q * np.repeat(n_, n_)))]
+    def effn(v):
+        if not len(v): return float('nan')
+        _, c_ = np.unique(v, return_counts=True); q = c_ / c_.sum(); return float(np.exp(-(q * np.log(q)).sum()))
+    def multi(rows, ok, acc):                                                  # a name with 2+ ok partners in a document keeps 2+ of them
+        A = np.isin(rows, acc)[ok]; r_ = rows[ok]
+        if not len(r_): return float('nan')
+        kk = np.concatenate([dv[r_] * NN + ai[r_], dv[r_] * NN + ci[r_]]); aa = np.concatenate([A, A])
+        u, ix, n_ = np.unique(kk, return_inverse=True, return_counts=True); na = np.bincount(ix, aa.astype(int), len(u)); m2 = n_ >= 2
+        return float((na[m2] >= 2).mean()) if m2.any() else float('nan')
+    INV = {i: n for n, i in NI.items()}
+    def kinds(rows): return effn(np.array(['|'.join(sorted((str(TY.get(INV[int(ai[j])], 'X')), str(TY.get(INV[int(ci[j])], 'X'))))) for j in rows]))
+    def spread(rows, sv):
+        z = (sv - sv.mean()) / (sv.std() + 1e-9); g = lab[rows]; d = dv[rows]; ee = []; o = np.argsort(d, kind='stable'); d2, z2, g2 = d[o], z[o], g[o]
+        st = np.r_[0, np.flatnonzero(np.diff(d2)) + 1, len(d2)]
+        for i in range(0, len(st) - 1, max(1, (len(st) - 1) // 3000)):
+            zz = z2[st[i]:st[i + 1]][g2[st[i]:st[i + 1]]]
+            if len(zz) >= 2: q = np.exp(zz - zz.max()); q /= q.sum(); ee.append(np.exp(-(q * np.log(q + 1e-12)).sum()) / len(zz))
+        return float(np.mean(ee)) if ee else float('nan')
+    print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] (kra197 readout; nothing written or taught) {len(keys)} proposals (document x name pair) in {len(ud)} documents "
+          f"({len(evald)} scored), labelled {lab.mean():.3f} | {K} sleeps | TIER 1 = tentative + named together in another document; TIER 2 = tier 1 + two-hop resource "
+          f"allocation in the top 1%, at most {PROM} promotions a sleep | labels and entity types score only ({time.time() - t0:.0f} s to build)", flush=True)
+    MDL = int(getattr(cfg, 'inf_rti_loop_mdl', 0))                          # 29 Dec kra199: MDL tiers (local distant set: fixed MDL threshold grows tier 2 x15 at 0.45,
+    ARMS = (('NO LEARNING',) if MDL else ()) + ('LEARN ONCE', 'GUARDED', 'SELF-TRAIN', 'SELF-TRAIN + DIVERSITY GUARD')   #   twice tier 1; MDL + two-hop 0.57-0.82)
+    for arm in ARMS:
+        scorer = None; acc_all = np.zeros(0, np.int64); tier2 = set(); pend = 0; nbl = 0; lo_ = -1; NT = np.zeros(0, np.int64); thG = thR = None; tm2 = set(); tm3 = set()
+        for c, t in enumerate(cuts):
+            rows = np.flatnonzero((dv >= lo_) & (dv < t) & EV); lo_ = t
+            if not len(rows): continue
+            X = feats(rows, t); sv = scorer(X) if scorer is not None else 2 * X[:, 0] - X[:, 3]
+            acc = topq(sv, rows); acc_all = np.concatenate([acc_all, acc]); NT = np.unique(np.concatenate([NT, pix[acc].astype(np.int64) * M + dv[acc]]))
+            e1 = ev_ind(acc_all, t) >= 1; t1 = acc_all[e1]; p1 = np.unique(pix[t1]); lp = {}
+            for j in acc_all: lp[int(pix[j])] = lp.get(int(pix[j]), False) or bool(lab[j])
+            thr = np.quantile(ra[acc_all], 0.99) if len(acc_all) else np.inf
+            cand = sorted(set(np.unique(pix[t1[(ra[t1] >= thr) & (ra[t1] > 0)]]).tolist()) - tier2); new = cand[:PROM]; pend = len(cand) - len(new); tier2 |= set(new)
+            g = lab[rows]; A = np.isin(rows, acc)
+            if MDL and len(t1):                                                 # causal MDL gain of each tier-1 row: independent evidence n_ab, documents naming
+                nab = ev_ind(t1, t).astype(np.float64); na_ = np.maximum(ndf(ai[t1], t), 1); nb_ = np.maximum(ndf(ci[t1], t), 1)   #   each name, N documents read
+                N_ = max(1, int(np.searchsorted(ud, t))); gn = np.where(nab > 0, nab * np.log2(np.maximum(nab, 1) * N_ / (na_ * nb_)) - 0.1 * 2 * np.log2(max(NN, 2)), -np.inf)
+                if thG is None: thG = float(np.quantile(gn, 0.99)); pr_ = ra[t1][ra[t1] > 0]; thR = float(np.quantile(pr_, 0.99)) if len(pr_) else np.inf   # fixed at the first sleep
+                m2 = gn >= thG; tm2 |= set(np.unique(pix[t1[m2]]).tolist()); tm3 |= set(np.unique(pix[t1[m2 & (ra[t1] >= thR) & (ra[t1] > 0)]]).tolist())
+            def _mdl_tiers():
+                f_ = lambda S: f"{len(S)} @ {np.mean([lp.get(p, False) for p in S]) if S else float('nan'):.3f}"
+                return f" | MDL TIER 2 (fixed MDL threshold) {f_(tm2)} | TIER 3 (MDL + two-hop, fixed) {f_(tm3)}"
+            print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}]   {arm:28s} sleep {c + 1}/{K} | scorer AUC on new {auc(sv, g):.3f} | tentative right {lab[acc].mean():.3f} | "
+                  f"TIER 1 {len(p1)} @ {np.mean([lp[int(p)] for p in p1]) if len(p1) else float('nan'):.3f} | TIER 2 {len(tier2)} @ "
+                  f"{np.mean([lp.get(p, False) for p in tier2]) if tier2 else float('nan'):.3f} ({pend} waiting) | DIVERSITY: correct kept {A[g].mean() if g.any() else float('nan'):.3f}, "
+                  f"2+ correct partners kept {multi(rows, g, acc):.3f}, kinds of correct facts {kinds(rows[A & g]):.1f}, spread over correct {spread(rows, sv):.3f}"
+                  + (f" | blended sleeps {nbl}" if 'GUARD' in arm else '') + (_mdl_tiers() if MDL else ''), flush=True)
+            if arm == 'NO LEARNING' or (arm == 'LEARN ONCE' and scorer is not None): continue
+            seen = np.flatnonzero((dv < t) & EV); seen = seen if len(seen) <= 200000 else rsd.choice(seen, 200000, replace=False)
+            y = ev_ind(seen, t)
+            if arm.startswith('SELF-TRAIN'):                                    # the ranker's pseudo-labels also count its own notes from OTHER documents (never the store's)
+                base = pix[seen].astype(np.int64) * M; own = np.searchsorted(NT, base + t) - np.searchsorted(NT, base)
+                y = y + own - np.isin(pix[seen].astype(np.int64) * M + dv[seen], NT).astype(np.int64)
+            y = y > 0
+            if y.sum() < 20 or y.all(): continue
+            new_s = fit(feats(seen, t), y)
+            if arm.endswith('GUARD') and scorer is not None:                   # LABEL-FREE guard on this sleep's documents (confirmed stands in for correct)
+                cf = ev_ind(rows, t) > 0
+                def ds(s_):
+                    a_ = topq(s_, rows); return (np.isin(rows, a_)[cf].mean() if cf.any() else 0.0), multi(rows, cf, a_)
+                so, sn = scorer(X), new_s(X); (r0, m0), (r1, m1) = ds(so), ds(sn)
+                if r1 < 0.98 * r0 or (np.isfinite(m0) and np.isfinite(m1) and m1 < 0.98 * m0):
+                    old = scorer; mo, so_, mn, sn_ = so.mean(), so.std() + 1e-9, sn.mean(), sn.std() + 1e-9
+                    new_s = (lambda o_, n_, a1, b1, a2, b2: (lambda Z_: 0.5 * (o_(Z_) - a1) / b1 + 0.5 * (n_(Z_) - a2) / b2))(old, new_s, mo, so_, mn, sn_); nbl += 1
+            scorer = new_s
+    print(f"  [REAL-TEXT CLOSED LOOP | visit {vis + 1}] done ({time.time() - t0:.0f} s)", flush=True)
 
 
 def _rret_key_held(cfg, A_, C_, tag):

@@ -90,15 +90,23 @@ def _kf_hook(mod,inp,out):
         if shc_ is not None:
             e0_=shc_.get((id(inp[0]),tag_))
             if e0_ is not None and e0_[0]() is inp[0]: return e0_[1]
-        a0_=rows_.detach().reshape(-1,inp[0].shape[-1]).float(); c0_=(a0_.t()@a0_) if a0_.shape[1]<=md_ else (a0_*a0_).sum(0)
+        r0_=rows_.detach().reshape(-1,inp[0].shape[-1]); ck_=int(_KF.get('chunk',0) or 0)
+        if ck_>0 and r0_.shape[0]>ck_:                                    # 27 Dec kra190 (kf_chunk): the fp32 copy made a chunk of rows at a time, so
+            c0_=None                                                       #   the hook never holds a whole fp32 copy of a wide input (GPU kra188 visit 5
+            for i0_ in range(0,r0_.shape[0],ck_):                          #   OOM: a 1.59 GiB square of the 13056-wide input); same sums, other order
+                a0_=r0_[i0_:i0_+ck_].float(); t0_=(a0_.t()@a0_) if a0_.shape[1]<=md_ else a0_.pow(2).sum(0)
+                c0_=t0_ if c0_ is None else c0_.add_(t0_)
+        else:
+            a0_=r0_.float(); c0_=(a0_.t()@a0_) if a0_.shape[1]<=md_ else (a0_*a0_).sum(0)
         if shc_ is not None: shc_[(id(inp[0]),tag_)]=(_weakref.ref(inp[0]),c0_)
         return c0_
     if _KF.get('dream') and nr_ and inp[0].shape[0]>nr_:                   # LIVE OLD-DOMAIN KEYS: input factor of the dream rows (current network)
-        ad_=inp[0][nr_:].detach().reshape(-1,inp[0].shape[-1]).float()
+        nd_=(inp[0].shape[0]-nr_)*(inp[0].numel()//(inp[0].shape[0]*inp[0].shape[-1]))   # kra190: the row count only (was a whole fp32 copy of the dream rows)
         sd_=_cov(inp[0][nr_:],'d')
-        D_=_KF['dacc'].setdefault(k_,{'A':None,'n':0}); D_['A']=sd_ if D_['A'] is None else D_['A']+sd_; D_['n']+=ad_.shape[0]
+        D_=_KF['dacc'].setdefault(k_,{'A':None,'n':0}); D_['A']=sd_ if D_['A'] is None else D_['A']+sd_; D_['n']+=nd_
     if _KF.get('real_off'): return
-    a_=(inp[0][:nr_] if nr_ else inp[0]).detach().reshape(-1,inp[0].shape[-1]).float()
+    ck_=int(_KF.get('chunk',0) or 0); rr_=(inp[0][:nr_] if nr_ else inp[0]).detach().reshape(-1,inp[0].shape[-1])
+    a_=rr_.float() if (ck_<=0 or getattr(mod,'_kf_last',False)) else rr_    # kra190 (kf_chunk): no whole fp32 copy unless kept (lasta); bf16 -> fp32 is exact
     e_=A_.setdefault(k_,{'A':None,'nA':0,'G':None,'nG':0,'sA':None})
     if not _KF.get('no_a'):                                               # v9.8 (g3): stored input factors unused at kf_dream 1 -> not collected
         s_=_cov(inp[0][:nr_] if nr_ else inp[0],'r')
@@ -109,16 +117,23 @@ def _kf_hook(mod,inp,out):
         if Om_ is None:
             g_=torch.Generator(device='cpu'); g_.manual_seed(7919+a_.shape[1])
             Om_=OM_[ky_]=torch.randn(a_.shape[1],r_,generator=g_).to(torch.bfloat16).float().to(a_.device)   # bf16-exact: same Omega in both precisions
-        ns_=int(_KF.get('sk_tok',4096)); as_=a_[::-(-a_.shape[0]//ns_)] if a_.shape[0]>ns_ else a_
+        ns_=int(_KF.get('sk_tok',4096)); as_=a_[::-(-a_.shape[0]//ns_)] if a_.shape[0]>ns_ else a_; as_=as_.float()
         if as_.is_cuda: ab_=as_.to(torch.bfloat16); y_=(ab_.t()@(ab_@Om_.to(torch.bfloat16))).float()
         else: y_=as_.t()@(as_@Om_)
         e_['Y']=y_ if e_.get('Y') is None else e_['Y']+y_; e_['nY']=e_.get('nY',0)+as_.shape[0]; e_['Om']=Om_
     if getattr(mod,'_kf_last',False): _KF.setdefault('lasta',{})[k_]=a_
-    cs_=a_.sum(0); e_['sA']=cs_ if e_.get('sA') is None else e_['sA']+cs_
+    if a_.dtype==torch.float32 or ck_<=0: cs_=a_.float().sum(0)
+    else: cs_=sum(a_[i0_:i0_+ck_].float().sum(0) for i0_ in range(0,a_.shape[0],ck_))   # kra190: chunked (same sum, other order)
+    e_['sA']=cs_ if e_.get('sA') is None else e_['sA']+cs_
     def gh_(g):
         with torch.autocast(device_type=g.device.type, enabled=False):                 # fp32 statistics (never bf16)
-            g_=(g[:nr_] if nr_ else g).detach().reshape(-1,g.shape[-1]).float(); t_=(g_.t()@g_) if g_.shape[1]<=md_ else (g_*g_).sum(0)
-            e_['G']=t_ if e_['G'] is None else e_['G']+t_; e_['nG']+=g_.shape[0]
+            gr_=(g[:nr_] if nr_ else g).detach().reshape(-1,g.shape[-1])
+            if ck_>0 and gr_.shape[0]>ck_:                                 # kra190 (kf_chunk): chunked fp32 statistics of the output gradient
+                t_=None
+                for i0_ in range(0,gr_.shape[0],ck_):
+                    g_=gr_[i0_:i0_+ck_].float(); u_=(g_.t()@g_) if g_.shape[1]<=md_ else g_.pow(2).sum(0); t_=u_ if t_ is None else t_.add_(u_)
+            else: g_=gr_.float(); t_=(g_.t()@g_) if g_.shape[1]<=md_ else (g_*g_).sum(0)
+            e_['G']=t_ if e_['G'] is None else e_['G']+t_; e_['nG']+=gr_.shape[0]
     out.register_hook(gh_)
 def _kf_mods(model):
     return [m for b in model.blocks for m in b.modules() if isinstance(m,nn.Linear) and m.weight.requires_grad]
@@ -127,7 +142,7 @@ def kf_register(model):
         if not getattr(m_,'_kf_h',False): m_.register_forward_hook(_f32(_kf_hook)); m_._kf_h=True
 def kf_main_on(model,cfg,nreal):
     kf_register(model); _KF['acc']=model.__dict__.setdefault('_kf_cur',{}); _KF['maxdim']=int(cfg.kf_maxdim); _KF['nreal']=int(nreal); _KF['on']=True
-    _KF['no_a']=bool(float(getattr(cfg,'kf_dream',0.0))>=1.0 and getattr(cfg,'kf_drop_a',True))
+    _KF['no_a']=bool(float(getattr(cfg,'kf_dream',0.0))>=1.0 and getattr(cfg,'kf_drop_a',True)); _KF['chunk']=int(getattr(cfg,'kf_chunk',0) or 0)
     _KF['share']={} if cfg.kf_share_a else None
     _KF['sketch']=0; _KF['sk_tok']=int(cfg.kf_sketch_tok)
 def kf_collect(model,cfg,x,d):
@@ -192,6 +207,14 @@ def aff_weights(model,cfg,x,y,olds,tau):
 def film_mod(b,hn,ns_=None):
     C=_FILM.get('codes')
     if C is None or getattr(b,'film_g',None) is None: return hn
+    hj_=int(_HJ['on'])
+    if hj_:                                                                  # HIERARCHICAL JEPA KEY (inf_hjepa): the FiLM code from the slow code
+        z_=hj_key(b,hn,ns_=ns_)                                              #   of this block's own states (causal), not from the domain label
+        if z_ is not None:
+            gk_=z_@b.film_g.t().float(); ok_=z_@b.film_b.t().float()
+            if hj_==1: return hn*(1.0+gk_.to(hn.dtype))+ok_.to(hn.dtype)
+            if hj_==3: z_=None                                               # inf_hjepa 3: OBSERVE ONLY (the key is fitted and watched; FiLM keeps the label)
+        elif hj_==1: return hn                                               # before the first fit: no modulation (no label either)
     tag=_XDG['rows'] if _XDG['rows'] is not None else _XDG['cur']
     if tag is None: return hn
     if isinstance(tag,(list,tuple)):
@@ -204,7 +227,212 @@ def film_mod(b,hn,ns_=None):
         c_=C[ix]; g_=(c_@b.film_g.t())[:,None,:]; o_=(c_@b.film_b.t())[:,None,:]
     else:
         c_=C[tag]; g_=c_@b.film_g.t(); o_=c_@b.film_b.t()
+    if hj_==2 and z_ is not None: g_=g_+gk_; o_=o_+ok_                       # inf_hjepa 2: label code + key
     return hn*(1.0+g_.to(hn.dtype))+o_.to(hn.dtype)
+
+
+# ---------------- HIERARCHICAL JEPA KEY (inf_hjepa, 18 Dec kra149) ----------------
+# Level 2 of a two-level JEPA: the slow (predictable) part of each block's states, found in closed form. CCA between the mean of
+# the last hj_past states and the mean of the next hj_fut states (a whitened linear JEPA = CCA between the two views) gives
+# film_k directions P (d x k) per block; the key at position t is a causal two-stage exponential average (rate hj_alpha) of
+# (h - mu) P over the positions up to t, scaled to unit variance. It replaces (inf_hjepa 1) or is added to (2) the domain label
+# code as the FiLM input of that block's MLP; the key is detached (the FiLM weights learn, the key is closed-form).
+# REFIT: after hj_warm steps of the first visit and at every visit end, on a reservoir of hj_res raw training windows recomputed
+# with the current weights (keys recomputed from stored text, not frozen); with hj_remap the new key is mapped onto the old key
+# coordinates by least squares on the same windows (the FiLM weights keep their meaning). Readouts: canonical correlations,
+# how well the keys separate the domains (readout only: the windows' domains are kept for this report and to run the windows
+# through the label-keyed private parts, which phase 1 keeps), the remap fit, and the key norm.
+_HJ={'det_on':False,'nb':0,'on':0,'P':{},'mu':{},'c':{},'a':0.0625,'rec':False,'st':{},'win':[],'wdom':[],'seen':0,'K':{},'cap':None,'fits':0}
+def _hj_kernel(T,a,device):
+    """(T x T) causal two-stage exponential average with bias correction: z = D K D K y, K[t,s] = a (1-a)^(t-s), D = 1 / (1-(1-a)^(t+1))."""
+    k_=(T,float(a),str(device)); K_=_HJ['K'].get(k_)
+    if K_ is None:
+        t_=torch.arange(T,dtype=torch.float64); d_=(t_[:,None]-t_[None,:])
+        Kr=torch.where(d_>=0,a*(1.0-a)**d_.clamp(min=0),torch.zeros((),dtype=torch.float64))
+        w_=1.0-(1.0-a)**(t_+1.0); D_=torch.diag(1.0/w_)
+        K_=(D_@Kr@D_@Kr).float().to(device); _HJ['K'][k_]=(K_,Kr.float().to(device),w_.float().to(device)); K_=_HJ['K'][k_]
+    return K_
+def _hj_ema(y,a,C=64):
+    """21 Dec kra163f FAST KEY (hj_fast): e_t = (1-a) e_(t-1) + a y_t (e_(-1) = 0) for y (B, T, k), EXACT, in chunks of C positions:
+    a C x C kernel inside each chunk plus the carried state between chunks (an n x n decay matrix over the chunk ends) - O(T C k)
+    instead of the (T x T) kernel's O(T^2 k), and no T x T matrix per window length."""
+    B_,T,k=y.shape; n=(T+C-1)//C; pad=n*C-T; dev=y.device
+    kk=('ema',C,float(a),str(dev),n); Z=_HJ['K'].get(kk)
+    if Z is None:
+        i_=torch.arange(C,dtype=torch.float64); d_=i_[:,None]-i_[None,:]
+        Kc=torch.where(d_>=0,a*(1.0-a)**d_.clamp(min=0),torch.zeros((),dtype=torch.float64)).float().to(dev)
+        dec=((1.0-a)**(i_+1.0)).float().to(dev)                                # carry-in weight at each position of a chunk
+        j_=torch.arange(n,dtype=torch.float64); e_=j_[:,None]-1.0-j_[None,:]        # chunk c receives chunk c' < c's end with (1-a)^(C (c-1-c'))
+        M=torch.where(e_>=0,(1.0-a)**(C*e_.clamp(min=0)),torch.zeros((),dtype=torch.float64)).float().to(dev)
+        Z=(Kc,dec,M); _HJ['K'][kk]=Z
+    Kc,dec,M=Z
+    yp=torch.nn.functional.pad(y,(0,0,0,pad)).view(B_,n,C,k)
+    loc=torch.einsum('ij,bnjk->bnik',Kc,yp)                                     # zero carry-in
+    car=torch.einsum('cd,bdk->bck',M,loc[:,:,-1])                              # state entering each chunk (exact: ends compose)
+    return (loc+dec[None,None,:,None]*car[:,:,None,:]).reshape(B_,n*C,k)[:,:T]
+def _hj_apply(y,a):
+    """the two-stage bias-corrected average z = D K D K y, by the chunked scan (hj_fast) or the (T x T) kernel; also (e1, w, e2) for
+    the recurrent sampler's state"""
+    T=y.shape[1]
+    if _HJ.get('fast'):
+        w_=1.0-(1.0-a)**(torch.arange(T,device=y.device,dtype=torch.float32)+1.0)
+        e1=_hj_ema(y,a); e2=_hj_ema(e1/w_[None,:,None],a); return e2/w_[None,:,None],e1,w_,e2
+    K_,Kr,w_=_hj_kernel(T,a,y.device)
+    e1=torch.einsum('ts,bsk->btk',Kr,y); e2=torch.einsum('ts,bsk->btk',Kr,e1/w_[None,:,None]); return e2/w_[None,:,None],e1,w_,e2
+def hj_key(b,hn,P=None,mu=None,c=None,ns_=None):
+    """The key of block b for every position of hn (B, T, d) -> (B, T, k), or None before the first fit. In the recurrent sampler
+    (_HJ['rec']) the two averages are carried from step to step (in-place, per block)."""
+    bi=getattr(b,'_hj_i',None)
+    if P is None: P=_HJ['P'].get(bi); mu=_HJ['mu'].get(bi); c=_HJ['c'].get(bi)
+    if P is None: return None
+    cap_=_HJ['cap']
+    if cap_ is not None: cap_.setdefault(bi,[]).append(hn.detach().float())
+    y=(hn.detach().float()-mu)@P; Bn,T,_=y.shape; a=_HJ['a']
+    if _HJ['rec']:
+        st=_HJ['st'].get(bi)
+        if T==1 and st is not None and st[0].shape[0]==Bn:
+            e1,w,e2=st; e1.mul_(1.0-a).add_(y[:,0],alpha=a); w.mul_(1.0-a).add_(a); e2.mul_(1.0-a).add_(e1/w,alpha=a)
+            return ((e2/w)+c)[:,None,:]
+        z0,e1,w_,e2=_hj_apply(y,a)
+        if _HJ.get('graphs'):                                                    # kra163f: the carried state in PERSISTENT buffers per (block, rows),
+            bf=_HJ.setdefault('stbuf',{}); kb=(bi,Bn,int(y.shape[-1]),str(y.device))   #   filled in place, so a recorded sampler graph
+            if kb not in bf: bf[kb]=(torch.zeros(Bn,y.shape[-1],device=y.device),torch.zeros(Bn,1,device=y.device),torch.zeros(Bn,y.shape[-1],device=y.device))
+            s0,s1,s2=bf[kb]; s0.copy_(e1[:,-1]); s1.fill_(float(w_[-1])); s2.copy_(e2[:,-1]); _HJ['st'][bi]=(s0,s1,s2)   #   updates live state
+        else: _HJ['st'][bi]=(e1[:,-1].clone(),torch.full((Bn,1),float(w_[-1]),device=y.device),e2[:,-1].clone())
+        return z0+c
+    z=_hj_apply(y,a)[0]+c
+    w_=int(_HJ.get('want',0) or 0)
+    if w_>0 and _HJ.get('det_on') and bi==_HJ.get('nb',0)-1 and torch.is_grad_enabled() and cap_ is None and T>=8 and Bn>=w_:   # SWITCH DETECTOR: the
+        _HJ['live']=z[:w_,T//2:].mean((0,1)).detach(); _HJ['want']=0      #   step's MAIN forward only (its first rows are the real batch; later forwards
+    return z
+def hj_collect(model,cfg,x,dom):
+    """Reservoir (hj_res) of raw real training windows across the run; their domains are kept for the readout and the forward pass."""
+    n_=int(cfg.hj_res); xs_=x.detach()[:2].cpu()
+    for r_ in xs_:
+        _HJ['seen']+=1
+        if len(_HJ['win'])<n_: _HJ['win'].append(r_.clone()); _HJ['wdom'].append(int(dom))
+        else:
+            j_=int(torch.randint(_HJ['seen'],(1,)).item())
+            if j_<n_: _HJ['win'][j_]=r_.clone(); _HJ['wdom'][j_]=int(dom)
+@torch.no_grad()
+def hj_fit(model,cfg,tag=''):
+    """Refit every block's key on the reservoir (closed-form CCA), remap onto the old key coordinates, print the readout."""
+    from platypus.conduit import _carry_save,_carry_load
+    from platypus.layers import _CARRY
+    if len(_HJ['win'])<16: return
+    k_=int(cfg.film_k); L0=int(cfg.hj_past); dev=model.embed.weight.device
+    for i_,b_ in enumerate(model.blocks): b_._hj_i=i_
+    X=torch.stack(_HJ['win']).to(dev); Dm=torch.tensor(_HJ['wdom']).to(dev); T=X.shape[1]; W=max(2,min(int(cfg.hj_fut),T//4))
+    if T<L0+W+2: print(f"  [hierarchical key{tag}] windows too short ({T}) for past {L0} + future {W}: no fit"); return
+    was_=model.training; model.eval(); fs_=model.feat_scale.clone(); sv_=_carry_save(); _CARRY.update(on=False,st={},new={})
+    cur0_=_XDG['cur']; rec0_=_HJ['rec']; _HJ['rec']=False; H={}
+    try:
+        for d_ in sorted(set(Dm.tolist())):
+            ix_=(Dm==d_).nonzero().flatten()
+            for j0 in range(0,len(ix_),32):
+                _HJ['cap']={}; _XDG['cur']=int(d_)
+                model(X[ix_[j0:j0+32]],int(d_))
+                for bi,L_ in _HJ['cap'].items(): H.setdefault(bi,[]).append((ix_[j0:j0+32],L_[0]))
+                _HJ['cap']=None
+    finally:
+        _HJ['cap']=None; _XDG['cur']=cur0_; _HJ['rec']=rec0_; model.feat_scale.copy_(fs_); _carry_load(sv_); model.train(was_)
+    if not H and _HJ.get('boot'): _HJ.pop('boot',None); print(f"  [hierarchical key{tag}] no block states captured (FiLM off?): no fit"); return
+    if not H:                                                             # no capture: the key is not running yet (first fit)
+        for i_,b_ in enumerate(model.blocks):
+            _HJ['P'][i_]=torch.zeros(b_.film_g.shape[0],k_,device=dev); _HJ['mu'][i_]=torch.zeros(b_.film_g.shape[0],device=dev); _HJ['c'][i_]=torch.zeros(k_,device=dev)
+        _HJ['boot']=True; return hj_fit(model,cfg,tag)
+    rep=[]; g_=torch.Generator().manual_seed(1234+_HJ['fits'])
+    for bi in sorted(H):
+        order_=torch.cat([a_ for a_,_ in H[bi]]); Hs=torch.cat([h_ for _,h_ in H[bi]])[torch.argsort(order_)]   # (N, T, d) in reservoir order
+        N,_,d=Hs.shape; ts=torch.arange(L0-1,T-W)
+        npk=min(32,len(ts)); pick=ts[torch.stack([torch.randperm(len(ts),generator=g_)[:npk] for _ in range(N)])].to(dev)   # up to 32 positions a window
+        cs=torch.cumsum(torch.cat([torch.zeros(N,1,d,device=dev),Hs],1),1)
+        rows=torch.arange(N,device=dev)[:,None]
+        past=(cs[rows,pick+1]-cs[rows,pick+1-L0])/L0; fut=(cs[rows,pick+1+W]-cs[rows,pick+1])/W
+        Xp=past.reshape(-1,d).double(); Yf=fut.reshape(-1,d).double(); mu=Hs.reshape(-1,d).mean(0)
+        Xc=Xp-Xp.mean(0); Yc=Yf-Yf.mean(0); n_=Xc.shape[0]; rg=float(cfg.hj_ridge)
+        Cxx=Xc.T@Xc/n_; Cyy=Yc.T@Yc/n_; Cxy=Xc.T@Yc/n_
+        def isq(C):
+            e,V=torch.linalg.eigh(C+rg*torch.eye(d,dtype=C.dtype,device=C.device)*float(C.diagonal().mean())); return V@torch.diag(e.clamp(min=1e-12)**-0.5)@V.T
+        Sx=isq(Cxx); U,sv,_=torch.linalg.svd(Sx@Cxy@isq(Cyy))
+        Pn=(Sx@U[:,:k_]).float()
+        zn=_hj_apply((Hs-mu)@Pn,_HJ['a'])[0]
+        sd=zn.reshape(-1,k_).std(0).clamp(min=1e-6); Pn=Pn/sd; zn=zn/sd; cn=torch.zeros(k_,device=dev)
+        r2=float('nan')
+        if int(cfg.hj_remap) and bi in _HJ['P'] and not _HJ.get('boot'):
+            zo=hj_key(model.blocks[bi],Hs,_HJ['P'][bi],_HJ['mu'][bi],_HJ['c'][bi])
+            A_=torch.cat([zn.reshape(-1,k_),torch.ones(N*T,1,device=dev)],1).double(); Zo=zo.reshape(-1,k_).double()
+            M_=torch.linalg.lstsq(A_,Zo).solution; Pn=(Pn.double()@M_[:k_]).float(); cn=M_[k_].float()
+            zn=(zn.reshape(-1,k_).double()@M_[:k_]+M_[k_]).float().reshape(N,T,k_)
+            r2=1.0-float(((zn.reshape(-1,k_)-zo.reshape(-1,k_))**2).sum()/((zo.reshape(-1,k_)-zo.reshape(-1,k_).mean(0))**2).sum().clamp(min=1e-12))
+        if _HJ.get('graphs') and bi in _HJ['P'] and _HJ['P'][bi].shape==Pn.shape and not _HJ.get('boot'):   # kra163f: refit IN PLACE, so recorded
+            _HJ['P'][bi].copy_(Pn); _HJ['mu'][bi].copy_(mu); _HJ['c'][bi].copy_(cn)   #   generation graphs read the new key
+        else: _HJ['P'][bi]=Pn; _HJ['mu'][bi]=mu; _HJ['c'][bi]=cn
+        _HJ.setdefault('r2',{})[bi]=r2
+        zm=zn[:,T//2:].mean(1).double(); doms=sorted(set(Dm.tolist())); acc=float('nan')     # READOUT: nearest domain centroid, two halves
+        if len(doms)>1:
+            hA=torch.arange(N,device=dev)%2==0; hits=0; tot=0
+            for tr_,te_ in ((hA,~hA),(~hA,hA)):
+                cen=torch.stack([zm[tr_&(Dm==d_)].mean(0) if bool((tr_&(Dm==d_)).any()) else torch.full((k_,),1e9,dtype=zm.dtype,device=zm.device) for d_ in doms])
+                pr=torch.cdist(zm[te_],cen).argmin(1); hits+=int((torch.tensor(doms,device=dev)[pr]==Dm[te_]).sum()); tot+=int(te_.sum())
+            acc=hits/max(1,tot)
+        rep.append(f"b{bi}: canon corr {' '.join(f'{float(v):.2f}' for v in sv[:4])} | domain from the key {acc:.2f} (chance {1/max(1,len(doms)):.2f}) | remap R2 {r2:.2f} | key norm {float(zn.reshape(-1,k_).norm(dim=1).mean()):.2f}")
+    _HJ.pop('boot',None); _HJ['fits']+=1
+    print(f"  [HIERARCHICAL KEY{tag}] fit {_HJ['fits']} on {len(_HJ['win'])} windows ({len(set(Dm.tolist()))} domains among them; past {L0}, future {W}, k {k_}, "
+          f"rate {_HJ['a']:.3f}, mode {({1:'key replaces the label code',2:'key + label code',3:'key observed only'}).get(int(cfg.inf_hjepa),'?')}) || "+" || ".join(rep),flush=True)
+
+# ---------------- KEY SWITCH DETECTOR (hj_detect, 18 Dec kra150) ----------------
+# Boundary-free stage A: each training step's key (deepest block, the real rows' second half-windows, averaged) is compared with the
+# running mean and spread of the keys since the last change (Welford, per dimension); a change is flagged when the mean squared
+# standardised distance exceeds hj_det_thr for hj_det_run steps in a row (after hj_det_min steps of reference). hj_detect 1: readout
+# only (the model is unchanged). The test environment hj_switch_frac makes the switches unannounced (see runner).
+def hj_det_reset(step=0):
+    G0=_HJ.get('seg')                                                       # kra152: keep the ending context's reference to size the change
+    _HJ['prev']=((G0['m'].clone(),G0['s2']/max(1,G0['n']-1)) if (G0 is not None and G0.get('m') is not None and G0.get('n',0)>=10) else None)
+    _HJ['szacc']=[]; _HJ['szsc']=1.0; _HJ['szlog']=[]
+    _HJ['dsm']=None; _HJ['seg']={'n':0,'m':None,'s2':None,'run':0,'t0':int(step)}; _HJ['det']=[]; _HJ['dmax']=[0.0,0.0]; _HJ.pop('live',None)
+def hj_detect_step(model,cfg,step):
+    u=_HJ.pop('live',None)
+    if u is None: return
+    u=u.float().cpu(); G=_HJ.get('seg')
+    if G is None: hj_det_reset(step); G=_HJ['seg']
+    sw=_HJ.get('true_sw'); after=sw is not None and step>=sw
+    if _HJ.get('prev') is not None:                                         # kra152: size of the change at a visit start (vs the last context)
+        m0_,v0_=_HJ['prev']; v0_=v0_.clamp(min=float(v0_.mean())*0.05+1e-6)
+        _HJ.setdefault('szacc',[]).append(float(((u-m0_)**2/v0_).mean()))
+        if len(_HJ['szacc'])>=int(getattr(cfg,'ema_adapt_sn',8) or 8):
+            _HJ['prev']=None; hj_set_size(cfg,sum(_HJ['szacc'])/len(_HJ['szacc']),'visit start',step)
+    if G['n']>=int(cfg.hj_det_min):
+        v_=(G['s2']/max(1,G['n']-1)); v_=v_.clamp(min=float(v_.mean())*0.05+1e-6)
+        d_=float(((u-G['m'])**2/v_).mean()); i_=1 if after else 0; _HJ['dmax'][i_]=max(_HJ['dmax'][i_],d_)
+        _HJ['dsm']=d_ if _HJ.get('dsm') is None else 0.9*_HJ['dsm']+0.1*d_     # smoothed surprise (adaptive tail, ema_adapt 3)
+        if d_>float(cfg.hj_det_thr):
+            G['run']+=1; G.setdefault('rd',[]).append(d_)
+            if G['run']>=int(cfg.hj_det_run):
+                _HJ['det'].append(int(step)-int(cfg.hj_det_run)+1); rd_=G.get('rd') or [d_]; G.update(n=0,m=None,s2=None,run=0,t0=int(step),rd=[])
+                _HJ['prev']=None; hj_set_size(cfg,sum(rd_)/len(rd_),'detected',_HJ['det'][-1])
+        else: G['run']=0; G['rd']=[]
+    if G['m'] is None: G['m']=u.clone(); G['s2']=torch.zeros_like(u); G['n']=1
+    else:
+        G['n']+=1; dl=u-G['m']; G['m']+=dl/G['n']; G['s2']+=dl*(u-G['m'])
+def hj_set_size(cfg,sz,src,step):
+    """kra152 SWITCH-SIZED PROTECTION: the measured size of a context change sets the adaptive tail's span multiplier _HJ['szsc']
+    (clip(size / ref, slo, shi); ref = ema_adapt_sref, or the mean of the earlier sizes in this run - the first change gets x1)."""
+    H_=_HJ.setdefault('szh',[]); sref_=float(getattr(cfg,'ema_adapt_sref',0.0) or 0.0)
+    ref_=sref_ if sref_>0 else (sum(H_)/len(H_) if H_ else float(sz))
+    sc_=min(float(getattr(cfg,'ema_adapt_shi',2.0)),max(float(getattr(cfg,'ema_adapt_slo',0.5)),float(sz)/max(1e-6,ref_)))
+    H_.append(float(sz)); _HJ['szsc']=sc_; _HJ.setdefault('szlog',[]).append((src,int(step),float(sz),float(ref_),sc_))
+    return sc_
+def hj_detect_report(model,cfg,vi):
+    sw=_HJ.get('true_sw'); D=list(_HJ.get('det',[])); dm=_HJ.get('dmax',[0.0,0.0])
+    if sw is not None:
+        hit=[d_ for d_ in D if d_>=sw]; fa=[d_ for d_ in D if d_<sw]
+        print(f"  [KEY SWITCH DETECTOR | visit {vi+1}] UNANNOUNCED switch at step {sw} ({_HJ.get('sw_from','?')} -> {_HJ.get('sw_to','?')}) | detected at {D if D else 'never'} | "
+              f"delay {(hit[0]-sw) if hit else 'missed'} steps | false alarms before it {len(fa)} | largest distance before {dm[0]:.2f} / after {dm[1]:.2f} (threshold {float(cfg.hj_det_thr):.1f})",flush=True)
+    else:
+        print(f"  [KEY SWITCH DETECTOR | visit {vi+1}] no switch inside this visit | detections (false alarms) {len(D)}{' at '+str(D) if D else ''} | largest distance {dm[0]:.2f} (threshold {float(cfg.hj_det_thr):.1f})",flush=True)
+    _HJ['true_sw']=None
+
 def kf_store(model,d):
     cur_=model.__dict__.pop('_kf_cur',None)
     if not cur_: return
@@ -340,7 +568,7 @@ def muon_prep(model,cfg):
         bf_.mul_(mu_).add_(g_); u_=g_+mu_*bf_
         if ud_ is not None: u_=u_+ud_
         P_=model.__dict__.get('_kf_P',{}).get(id(p_))
-        z_=_kf_apply(P_,u_) if P_ is not None else u_
+        z_=_kf_apply(P_,u_) if (P_ is not None and not getattr(cfg,'pmuon_outside',0)) else u_   # 16 Dec pmuon_outside: whiten ONCE, after Newton-Schulz (P polar(u) P)
         PJ_=None
         if PJ_ is not None:                                             # DISJOINT SUBSPACES: Muon inside the free input subspace only
             o_=_proj_apply(PJ_,_ns5(_proj_apply(PJ_,u_)))

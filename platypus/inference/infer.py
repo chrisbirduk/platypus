@@ -279,8 +279,8 @@ def inf_infer(model,cfg):
                     r1b_=_inf_rel(sc0_,sp_(C,sc0_),sp_(B,sc0_)); r2b_=_inf_rel(sa0_,sp_(B,sa0_),sp_(A,sa0_))
                     if r1b_ is not None and r2b_ is not None: A,C,r1_,r2_,ia_,ic_=C,A,r1b_,r2b_,ic_,ia_
                 typed_=(r1_ is not None and r2_ is not None)
-                sent_=(f"{A.decode()} {r1_} someone who {r2_} {C.decode()}." if typed_ else f"So {A.decode()} is connected to {C.decode()}.")
-                new_.append({'A':A.decode(),'B':B.decode(),'C':C.decode(),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
+                sent_=(f"{A.decode('latin-1','replace')} {r1_} someone who {r2_} {C.decode('latin-1','replace')}." if typed_ else f"So {A.decode('latin-1','replace')} is connected to {C.decode('latin-1','replace')}.")
+                new_.append({'A':A.decode('latin-1','replace'),'B':B.decode('latin-1','replace'),'C':C.decode('latin-1','replace'),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
                              'dep':1+S_['it'][ia_]['dep']+S_['it'][ic_]['dep'],'gain':v1_,'pri':pri_,'fanpen':0.0,'onescan':True,'w9':bool(int(getattr(cfg,'inf_conc_reenter',0))),'cor':len(com_),'mg':(round(mg_,1) if mg_ is not None else None),'stg':round(S_.get('stage',{}).get((ents_[a0_],ents_[c0b_]),{}).get('s',0.0),1)})
                 S_['pairs'].add((min(A,C),max(A,C))); osst_['pro']+=1; st_['prop']+=1
                 if int(getattr(cfg,'inf_conc_reenter',0)): k0_=(min(A,C),max(A,C)); W_[k0_]=W_.get(k0_,0.0)+9.0   #   a promoted conclusion is a strong link
@@ -367,8 +367,8 @@ def inf_infer(model,cfg):
                 r1b_=_inf_rel(sc0_,C,Bc_); r2b_=_inf_rel(sa0_,Ba_,A)
                 if r1b_ is not None and r2b_ is not None: A,C,r1_,r2_,ia_,ic_=C,A,r1b_,r2b_,ic_,ia_
             typed_=(r1_ is not None and r2_ is not None)
-            sent_=(f"{A.decode()} {r1_} someone who {r2_} {C.decode()}." if typed_ else f"So {A.decode()} is connected to {C.decode()}.")
-            new_.append({'A':A.decode(),'B':B.decode(),'C':C.decode(),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
+            sent_=(f"{A.decode('latin-1','replace')} {r1_} someone who {r2_} {C.decode('latin-1','replace')}." if typed_ else f"So {A.decode('latin-1','replace')} is connected to {C.decode('latin-1','replace')}.")
+            new_.append({'A':A.decode('latin-1','replace'),'B':B.decode('latin-1','replace'),'C':C.decode('latin-1','replace'),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
                          'dep':1+S_['it'][ia_]['dep']+S_['it'][ic_]['dep'],'gain':v1_,'pri':pri_,'fanpen':0.0,'lm':True,'fuzzy':len(grp_)>1})
             S_['pairs'].add((min(A,C),max(A,C))); fst_['pro']+=1; st_['prop']+=1
             if int(getattr(cfg,'inf_conc_reenter',0)): _lm_write(A,C,9.0)
@@ -421,8 +421,8 @@ def inf_infer(model,cfg):
                         r1b_=_inf_rel(sc0_,C,B); r2b_=_inf_rel(sa0_,B,A)
                         if r1b_ is not None and r2b_ is not None: A,C,r1_,r2_,ia_,ic_=C,A,r1b_,r2b_,ic_,ia_
                     typed_=(r1_ is not None and r2_ is not None)
-                    sent_=(f"{A.decode()} {r1_} someone who {r2_} {C.decode()}." if typed_ else f"So {A.decode()} is connected to {C.decode()}.")
-                    new_.append({'A':A.decode(),'B':B.decode(),'C':C.decode(),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
+                    sent_=(f"{A.decode('latin-1','replace')} {r1_} someone who {r2_} {C.decode('latin-1','replace')}." if typed_ else f"So {A.decode('latin-1','replace')} is connected to {C.decode('latin-1','replace')}.")
+                    new_.append({'A':A.decode('latin-1','replace'),'B':B.decode('latin-1','replace'),'C':C.decode('latin-1','replace'),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
                                  'dep':1+S_['it'][ia_]['dep']+S_['it'][ic_]['dep'],'gain':val_,'fanpen':math.log2(max(1,f0_*(f0_-1)/2)),'lm':True})
                     S_['pairs'].add(key_); lmst_['pro']+=1; st_['prop']+=1
                     if int(getattr(cfg,'inf_conc_reenter',0)): _lm_write(A,C,9.0)   #   a promoted conclusion is a strong link (three-hop through it)
@@ -493,7 +493,7 @@ def inf_infer(model,cfg):
                     r1b_=_inf_rel(sc_,C,B); r2b_=_inf_rel(sa_,B,A)
                     if r1b_ is not None and r2b_ is not None: A,C,r1_,r2_,ia_,ic_=C,A,r1b_,r2b_,ic_,ia_
                 typed_=(r1_ is not None and r2_ is not None)
-                sent_=(f"{A.decode()} {r1_} someone who {r2_} {C.decode()}." if typed_ else f"So {A.decode()} is connected to {C.decode()}.")
+                sent_=(f"{A.decode('latin-1','replace')} {r1_} someone who {r2_} {C.decode('latin-1','replace')}." if typed_ else f"So {A.decode('latin-1','replace')} is connected to {C.decode('latin-1','replace')}.")
                 f0_=len(part); nw0_=max(2,S_['nwin'])
                 if _UNITS.get('all'):                                           # word-level layer: evidence must come from INDEPENDENT contexts
                     it_a_,it_c_=S_['it'][ia_],S_['it'][ic_]
@@ -503,7 +503,7 @@ def inf_infer(model,cfg):
                     re_=int(getattr(cfg,'inf_conc_reenter',0))                  #   (inf_conc_reenter: a stored conclusion counts as well-supported evidence - it already passed)
                     sup_=math.log2(1+min(len(part[A])+(9 if re_ and S_['it'][ia_].get('k')=='inf' else 0),len(part[C])+(9 if re_ and S_['it'][ic_].get('k')=='inf' else 0)))   #   repeated, independent observation of BOTH source facts
                     gain_=(sup_ if str(getattr(cfg,'inf_pool_gain','support'))=='support' else gain_+sup_)-math.log2(max(1,f0_*(f0_-1)/2))   # (rarity is already a filter: not counted twice)
-                new_.append({'A':A.decode(),'B':B.decode(),'C':C.decode(),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
+                new_.append({'A':A.decode('latin-1','replace'),'B':B.decode('latin-1','replace'),'C':C.decode('latin-1','replace'),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
                              'dep':1+S_['it'][ia_]['dep']+S_['it'][ic_]['dep'],'gain':gain_,'fanpen':math.log2(max(1,f0_*(f0_-1)/2))})
                 st_['prop']+=1
                 if len(new_)>=int(cfg.inf_budget): break
@@ -530,8 +530,8 @@ def inf_infer(model,cfg):
                 r1b_=_inf_rel(sc0_,C,B); r2b_=_inf_rel(sa0_,B,A)
                 if r1b_ is not None and r2b_ is not None: A,C,r1_,r2_,ia_,ic_=C,A,r1b_,r2b_,ic_,ia_
             typed_=(r1_ is not None and r2_ is not None)
-            sent_=(f"{A.decode()} {r1_} someone who {r2_} {C.decode()}." if typed_ else f"So {A.decode()} is connected to {C.decode()}.")
-            new_.append({'A':A.decode(),'B':B.decode(),'C':C.decode(),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
+            sent_=(f"{A.decode('latin-1','replace')} {r1_} someone who {r2_} {C.decode('latin-1','replace')}." if typed_ else f"So {A.decode('latin-1','replace')} is connected to {C.decode('latin-1','replace')}.")
+            new_.append({'A':A.decode('latin-1','replace'),'B':B.decode('latin-1','replace'),'C':C.decode('latin-1','replace'),'r':(r1_,r2_),'typed':typed_,'s':sent_,'src':(ia_,ic_),'d':S_['it'][ia_]['d'],
                          'dep':1+S_['it'][ia_]['dep']+S_['it'][ic_]['dep'],'gain':val_,'fanpen':math.log2(max(1,f0_*(f0_-1)/2)),'graph':True})
             S_['pairs'].add(k_); e_['promoted']=True; npr_+=1; st_['prop']+=1
         cap0_=int(getattr(cfg,'inf_graph_cap',300000))

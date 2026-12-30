@@ -43,6 +43,11 @@ def _cg_bits(model, sl, seqs, bs=64):
             cut = max(0, len(s_) - L0); ch.append((s_[cut:], max(1, a - cut), b - cut))
         X, _ = _ws_batch(model, [c[0] + b' ' for c in ch])
         with torch.no_grad(): lp = F.log_softmax(_ws_run(model, X, sl).float(), -1)
+        from platypus.inference.closed_form import _vec_on, _vals
+        if _vec_on(model):                                                     # kra179: the same per-row sums, one copy per batch (was one per row:
+            v9 = _vals([-lp[j, torch.arange(a, b, device=lp.device) - 1, X[j, torch.arange(a, b, device=lp.device)]].sum() for j, (c, a, b) in enumerate(ch)])   #   ~400k a sleep)
+            for j in range(len(ch)): out[i + j] = float(v9[j]) / np.log(2)
+            continue
         for j, (c, a, b) in enumerate(ch):
             t = torch.arange(a, b, device=lp.device); out[i + j] = float(-lp[j, t - 1, X[j, t]].sum()) / np.log(2)
     return out
@@ -426,6 +431,19 @@ def preq_bits(model, cfg, vals, seen_d, next_d, slot_of, S_, tag, nb=8):
         if nx:
             p = nx[0]; msg += f" || NEXT domain {p[0]} (not yet read): all bytes {p[2]:.4f} | KNOWN names {p[3]:.3f} ({p[4]} bytes) | unknown names {p[5]:.3f} ({p[6]} bytes)"
         print(f"  [PREQUENTIAL BITS | {tag}] held-out text never trained on, replayed or dreamed; weights only; bits per byte || {msg} | store knows {len(idx)} names", flush=True)
+        if int(getattr(cfg, 'inf_mdl_ledger', 0)):                             # 28 Dec kra194 MDL LEDGER (readout): the prequential code rate (bits per byte on each domain
+            try:                                                               #   BEFORE it is read) visit by visit, beside the old domains' held-out rate and what memory holds
+                L = model.__dict__.setdefault('_mdl_led', [])
+                L.append(dict(tag=tag, nxt=(nx[0][2] if nx else None), rd=(float(np.mean([p[2] for p in rd])) if rd else None)))
+                from platypus.inference.premises import _PM as _PM9
+                W9 = (_PM9.get('rti') or {}); kc9 = sum(1 for w in W9.values() if w.get('state') == 'confirmed')
+                pq = [x['nxt'] for x in L if x['nxt'] is not None]
+                print(f"  [MDL LEDGER | {tag}] (kra194 readout) PREQUENTIAL code rate, each domain before it is read (bits per byte): "
+                      + ", ".join(f"{x['tag']} {x['nxt']:.4f}" for x in L if x['nxt'] is not None) + (f" (mean {np.mean(pq):.4f})" if pq else '')
+                      + " || old domains, held out, after reading: " + ", ".join(f"{x['tag']} {x['rd']:.4f}" for x in L if x['rd'] is not None)
+                      + f" || memory: {len(idx)} names in the store index | {len(W9)} real-text links written, {kc9} kept as beliefs by bits (never taught)", flush=True)
+            except Exception as e9:
+                _fail('inference.compress:mdl_ledger'); print(f"  [MDL LEDGER | {tag}] unavailable ({type(e9).__name__}: {e9})"[:200], flush=True)
         if mparts:                                                             # 15 Nov ALL-TEXT MEMORY (inf_kma): the model = trunk + gated memory on the same bytes
             print(f"  [PREQUENTIAL BITS, WITH THE MEMORY | {tag}] the same held-out bytes, trunk + gated keyed memory (all-text address), change in bits per byte "
                   f"(negative = the memory helps) || " + " | ".join(f"domain {p[0]} ({p[1]}): all {p[7]:.4f} ({p[2]:+.4f}), KNOWN names {p[3]:+.3f}, unknown names {p[4]:+.3f}; "

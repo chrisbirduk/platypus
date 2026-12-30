@@ -18,6 +18,7 @@ from platypus.gating import (
 from platypus.protection import (
     _DP2,
     _FILM,
+    _HJ,
     _STF,
     probe_post,
     probe_pre,
@@ -137,6 +138,20 @@ def run(cfg):
     proj_setup(model, cfg)
     _XDG.update(on=cfg.xdg>0,keep=1.0,seed=int(cfg.seed),masks={},cur=None,rows=None,tagon=(cfg.pu_k>0 or cfg.cgate>0 or cfg.film_k>0))
     _FILM['codes']=getattr(model,'film_codes',None) if int(cfg.film_k)>0 else None   # film_k 0: FiLM off
+    _HJ.update(on=int(getattr(cfg,'inf_hjepa',0)) if int(cfg.film_k)>0 else 0,a=float(getattr(cfg,'hj_alpha',0.0625)),P={},mu={},c={},st={},win=[],wdom=[],seen=0,fits=0,rec=False,cap=None)
+    if int(getattr(cfg,'inf_hjepa',0)):                                # HIERARCHICAL JEPA KEY: python-side state per block -> no CUDA graphs
+        if int(cfg.film_k)<=0: print('  [hierarchical key] inf_hjepa needs film_k > 0: OFF')
+        else:
+            for i_,b_ in enumerate(model.blocks): b_._hj_i=i_
+            _HJ.update(nb=len(model.blocks),det_on=bool(int(getattr(cfg,'hj_detect',0))),true_sw=None)
+            from platypus.protection import _HJ as _HJ9
+            _HJ9['fast']=bool(int(getattr(cfg,'hj_fast',0))); _HJ9['graphs']=bool(int(getattr(cfg,'hj_graphs',0)))   # kra163f
+            if not _HJ9['graphs']:                                           # (hj_graphs 1: generation graphs stay on - the key's parameters and the
+                for k_ in ('cd_graph','samp_graph'):                         #   sampler's carried state live in persistent buffers updated in place;
+                    if getattr(cfg,k_,False): setattr(cfg,k_,False)          #   the graphs' own self-checks fall back to eager on any mismatch)
+            print(f"  [hierarchical key] on (inf_hjepa {int(cfg.inf_hjepa)}: {({1:'the key replaces the domain label code',2:'key + label code',3:'key observed only, FiLM keeps the label'}).get(int(cfg.inf_hjepa),'?')}; "
+                  f"k {int(cfg.film_k)}, rate {float(cfg.hj_alpha):.3f}, past {int(cfg.hj_past)} / future {int(cfg.hj_fut)}, first fit at step {int(cfg.hj_warm)}, "
+                  f"{int(cfg.hj_res)} windows; fast key {int(getattr(cfg,'hj_fast',0))}; CUDA graphs {'ON (in-place key buffers)' if int(getattr(cfg,'hj_graphs',0)) else 'off'})")
     _DP2['on']=int(cfg.dp_steps)>=2
     if cfg.pu_k>0: print(f"  [private trunk units] {cfg.pu_k} private MLP units per domain in every block")
     for i_,b in enumerate(model.blocks): b.__dict__['_xdg_i']=i_
@@ -243,12 +258,30 @@ def run(cfg):
             _t2s=model.__dict__.setdefault('_t2s',{}); _t_run=time.perf_counter()-_ckp['wall_run']; _ck_from=_ckp['visit']
             print(f"  [checkpoint] resumed after visit {_ck_from} of {len(schedule)} from {_ckp['path']} ({_ckp.get('ids_remapped',0)} containers with id() keys remapped)",flush=True)
             del _ckp,L_,LS_
+            if os.environ.get('PLATYPUS_DRIFT_DUMP'):                        # 21 Dec kra163c: trunk states for the drift test (drift_dump.py), then exit
+                from platypus.drift_dump import run as _ddump
+                _ddump(model,cfg); sys.stdout.flush(); os._exit(0)
+            if os.environ.get('PLATYPUS_ROUTER_STRESS'):                     # 19 Dec kra156: router stress test on the resumed model, then exit
+                from platypus.router_stress import run as _rstress
+                _rstress(model,cfg,train_of,PILE_DOMAINS,_ck_from+1); sys.stdout.flush(); os._exit(0)
     for vi,t in enumerate(schedule):                     # v = visit (position in the stream), t = domain (head) being trained
         if vi<=_ck_from: continue                         # CHECKPOINTS: visits done before the resume
         pass_i=vi//NDOM; seen_d=sorted(set(schedule[:vi+1]))
+        _lev=int(getattr(cfg,'inf_lean_every',0) or 0)                     # 15 Dec LEAN READOUT SCHEDULE: the heavy readout-only diagnostics run on every
+        if _lev>0:                                                       #   inf_lean_every-th visit and the last visit; on the others they are switched off
+            _lk=[k_.strip() for k_ in str(getattr(cfg,'inf_lean_keys','')).split(',') if k_.strip()]   #   (the model is unchanged: readout-only options)
+            _lsv=model.__dict__.setdefault('_lean_saved',{k_:getattr(cfg,k_,0) for k_ in _lk})
+            _lst=int(os.environ.get('PLATYPUS_STOP_AFTER_VISITS','0') or 0) or len(schedule)
+            _full=((vi+1)%_lev==0) or (vi+1>=min(_lst,len(schedule)))
+            for k_ in _lk: setattr(cfg,k_,_lsv[k_] if _full else 0)
+            print(f"  [LEAN READOUTS | visit {vi+1}] (inf_lean_every {_lev}) {'FULL diagnostics this visit' if _full else 'lean visit: off ' + ', '.join(k_ for k_ in _lk if _lsv[k_])}",flush=True)
         _eo=False
-        ts,_b0=infer_slot(model,cfg,train_of(t,pass_i),t,vi) if cfg.infer_ctx else (t,[])
-        _gv=_ReplayGet(train_of(t,pass_i),_b0,cfg.infer_batches) if cfg.infer_ctx else train_of(t,pass_i)
+        _src9=train_of(t,pass_i); _swf9=float(getattr(cfg,'hj_switch_frac',0.0) or 0.0)
+        if _swf9>0 and vi>0:                                                 # kra150 UNANNOUNCED SWITCH: the visit continues the previous domain first
+            from platypus.slots import _SwitchGet
+            _src9=_SwitchGet(train_of(schedule[vi-1],(vi-1)//NDOM),_src9,(int(cfg.infer_batches) if cfg.infer_ctx else 0)+int(_swf9*int(cfg.steps_per_task)),_lab(cfg,schedule[vi-1]),_lab(cfg,t))
+        ts,_b0=infer_slot(model,cfg,_src9,t,vi) if cfg.infer_ctx else (t,[])
+        _gv=_ReplayGet(_src9,_b0,cfg.infer_batches) if cfg.infer_ctx else _src9
         _tsp_=_t2s.get(t) if cfg.infer_ctx else None                        # FIX (review): the slot before this visit's routing (for 'before relearning')
         if cfg.infer_ctx and not _eo: _t2s[t]=ts
         shist_=model.__dict__.setdefault('_slot_hist',[]) if cfg.infer_ctx else None
@@ -267,7 +300,8 @@ def run(cfg):
             pre_visit[t][pass_i]=bpc_m[vi-1][t] if (bpc_m[vi-1][t] is not None or t not in schedule[:vi]) else bpc(model,vals[t],(_tsp_ if _tsp_ is not None else _S(t)))
         _pf9=__import__('sys').modules.get('platypus.profiling')
         if _pf9 is not None and vi>0: _pf9._ft_report(f"visit {vi-1} and its sleep")
-        print(f"\n=== Phase {vi+1}: {PILE_DOMAINS[t]}"+(f" (pass {pass_i+1}/{cfg.n_passes})" if cfg.n_passes>1 else "")+f" === [elapsed {(time.time()-_RUN_T0)/60:.1f} min]")
+        if _pf9 is not None and hasattr(_pf9,'_ft_arm'): _pf9._ft_arm(vi)          # kra179: PLATYPUS_FNTIME_FROM
+        print(f"\n=== Phase {vi+1}: {PILE_DOMAINS[t]}"+(f" (pass {pass_i+1}/{cfg.n_passes})" if cfg.n_passes>1 else "")+f" === [elapsed {(time.time()-_RUN_T0)/60:.1f} min]", flush=True)
         model._curve_val=None
         # PROACTIVE difficulty-based widening: before training a HARD domain, open up
         # the shared manifold proportional to how much harder it is than the easiest
@@ -306,7 +340,29 @@ def run(cfg):
                 if int(getattr(cfg,'bl_adapter',0))>0 and model.__dict__.get('_bl_first_done'):   # 14 Nov BASELINE: per-episode adapters, trunk frozen after the first visit
                     from platypus.baselines import ad_train
                     ad_train(model, cfg, _gv, ts)
-                else: opt=(opt if _les_ else train_domain(model, None, meta_opt, opt, _gv, ts, prior_buffer, cfg))
+                else:
+                    if vi==0 and int(getattr(cfg,'inf_copy_warm',0))>0 and not _les_:   # 15 Dec kra129: COPY WARM-UP before the first visit
+                        try:
+                            from platypus.inference.distill import copy_warmup
+                            copy_warmup(model,cfg,ts,get=_gv)
+                        except Exception as e_cw: print(f"  [COPY WARM-UP] unavailable ({type(e_cw).__name__}: {e_cw})"[:240],flush=True)
+                    opt=(opt if _les_ else train_domain(model, None, meta_opt, opt, _gv, ts, prior_buffer, cfg))
+                    if float(getattr(cfg,'inf_copy_protect',0.0) or 0.0)>0 or str(getattr(cfg,'inf_win_sched','') or ''):
+                        try:
+                            from platypus.inference.distill import copy_protect_report
+                            copy_protect_report(model,cfg,vi+1)
+                            if model.__dict__.get('_winsched'): print(f"  [STARTING SMALL | visit {vi+1}] (inf_win_sched) steps at each cut window length: {dict(sorted(model.__dict__.pop('_winsched').items()))}",flush=True)
+                        except Exception as e_pr: print(f"  [COPY PROTECT] report unavailable ({type(e_pr).__name__}: {e_pr})"[:240],flush=True)
+                    if float(getattr(cfg,'inf_rt_rename',0.0) or 0.0)>0:
+                        try:
+                            from platypus.inference.rtread import rt_rename_report
+                            rt_rename_report(model,cfg,vi+1)
+                        except Exception as e_rr: print(f"  [CONSISTENT RENAMING] report unavailable ({type(e_rr).__name__}: {e_rr})"[:240],flush=True)
+                    if float(getattr(cfg,'inf_copy_keep',0.0) or 0.0)>0:
+                        try:
+                            from platypus.inference.distill import copy_keep_report
+                            copy_keep_report(model,cfg,vi+1)
+                        except Exception as e_ck: print(f"  [COPY KEEP] report unavailable ({type(e_ck).__name__}: {e_ck})"[:240],flush=True)
                 model.__dict__['_bl_first_done']=True
                 if float(getattr(cfg,'bl_ewc',0.0))>0:                           # 14 Nov BASELINE: online EWC anchor and Fisher at the visit's end
                     from platypus.baselines import ewc_update
@@ -401,6 +457,12 @@ def run(cfg):
         if int(getattr(cfg,'grad_eval',0))>=2 and not (cfg.n_passes>1 and end_pass):   # cg27a GRADUATION SERIES: reliance on the private parts per domain after every visit
             from platypus.inference.residual import grad_readout                  #   (all on vs all off; the full breakdown at pass ends)
             grad_readout(model,cfg,vals,sorted(set(seen_d)),_S,f"visit {vi+1}",lite=True)
+        if int(getattr(cfg,'inf_gpu_census',0)) and torch.cuda.is_available():  # 30 Dec kra202: what holds the GPU memory that grows ~3 GB a visit
+            from platypus.inference.ledger import gpu_census
+            gpu_census(model,cfg,f"visit {vi+1}")
+        if int(getattr(cfg,'inf_grad_harm',0)):                                # 29 Dec kra200 GRADUATE ON HARM: stale private parts of old domains reset (inference.residual)
+            from platypus.inference.residual import grad_harm
+            grad_harm(model,cfg,vals,sorted(set(seen_d)),_S,t,f"visit {vi+1}")
         if cfg.head_select_eval:                         # label-free: every seen domain at pass ends (single pass: every visit, or with
             for prev in (seen_d if ((cfg.n_passes==1 and not cfg.diag_light) or end_pass) else [t]):     # diag_light current + end only)
                 for mode,r_ in bpc_inferred_modes(model,vals[prev],_S(prev),len(model._slots) if cfg.infer_ctx else len(seen_d),tuple(cfg.head_select_eval),cfg).items():

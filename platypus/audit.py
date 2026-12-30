@@ -10,16 +10,61 @@ sampled steps where each pair conflicts. The question asked: which objectives fi
 import collections
 import torch
 
+WM = {'on': False, 'cur': [], 'acc': {}, 'n': 0}   # 27 Dec kra190 WAKE MEMORY PROFILE (option wake_mem_every N; readout only)
+
+
+def _wm(tag):
+    if WM['on']: WM['cur'].append((tag, torch.cuda.memory_allocated()))
+
+
+def wm_mark(tag):
+    """kra190: a wake memory mark outside the loss terms (e.g. after the optimiser step)"""
+    _wm(tag)
+
+
+def _wm_fold():
+    if not WM['on']: return
+    prev = None
+    for tag, a in WM['cur']:
+        d = a - prev if prev is not None else 0; prev = a
+        e = WM['acc'].setdefault(tag, [0, 0, 0]); e[0] = max(e[0], a); e[1] += d; e[2] += 1
+    WM['n'] += 1; WM['on'] = False; WM['cur'] = []
+
+
+def _cdg_line():
+    """the conduit's CUDA graphs (their memory pool grows with every recorded graph set until less than cd_graph_free_gb is free)"""
+    try:
+        from platypus.conduit import _CDG
+        nst = sum(len(G.get('st') or {}) for G in _CDG['g'].values()); ng = sum(len(G.get('t') or {}) for G in _CDG['g'].values())
+        return (f" | conduit CUDA graphs: {len(_CDG['g'])} sets, {ng} graphs kept ({_CDG['n_cap']} recorded in the run), {nst} static state sets, "
+                f"{_CDG['n_rep']} replays" + (f", OFF ({_CDG['off']})" if _CDG['off'] else '') + (f", {_CDG.get('n_skip', 0)} sets skipped (memory short)" if _CDG.get('n_skip') else ''))
+    except Exception as e:
+        return f" | conduit CUDA graphs: n/a ({type(e).__name__})"
+
+
+def wm_report(label):
+    """kra190: per wake mark, the GPU memory allocated there (max over sampled steps) and the mean change since the previous mark
+    (a loss term's change = the activations its graph holds until the backward)"""
+    if not WM['n']: return
+    g = 2 ** 30; pk = torch.cuda.max_memory_allocated() / g if torch.cuda.is_available() else 0.0
+    print(f"  [WAKE MEMORY | {label}] (kra190, {WM['n']} sampled steps, GB; allocated at each mark: max | mean change since the previous mark) "
+          + " | ".join(f"{t} {e[0] / g:.1f} ({e[1] / max(e[2], 1) / g:+.2f})" for t, e in WM['acc'].items()) + f" || peak so far {pk:.1f}" + _cdg_line(), flush=True)
+    WM['acc'] = {}; WM['n'] = 0
+
+
 IA = {'on': False, 'parts': [], 'g': {}, 'gm': None, 'cos': collections.defaultdict(list), 'nrm': collections.defaultdict(list), 'n': 0, 'P': None}
 
 
 def ia_begin(cfg, step):
     k = int(getattr(cfg, 'audit_interf', 0)); IA['on'] = bool(k > 0 and step % k == k - 1); IA['parts'] = []; IA['g'] = {}; IA['gm'] = None
+    _wm_fold(); w = int(getattr(cfg, 'wake_mem_every', 0) or 0)
+    WM['on'] = bool(w > 0 and step % w == 0 and torch.cuda.is_available()); WM['cur'] = []; _wm('step start')
 
 
 def iar(name, t):
     """record a loss term (returns it unchanged)"""
     if IA['on'] and torch.is_tensor(t) and t.requires_grad: IA['parts'].append((name, t))
+    _wm(name)
     return t
 
 
@@ -33,6 +78,7 @@ def _flat(gs, P):
 
 
 def ia_pre_backward(model):
+    _wm('before backward')
     if not IA['on'] or not IA['parts']: return
     try:
         P = _params(model); agg = collections.OrderedDict()
@@ -45,11 +91,13 @@ def ia_pre_backward(model):
 
 
 def ia_after_main(model):
+    _wm('after backward')
     if not IA['on'] or not IA['g']: return
     P = _params(model); IA['gm'] = _flat([p.grad for p in P], P)
 
 
 def ia_after_distill(model):
+    _wm('after distillation and copy steps')
     if not IA['on'] or not IA['g']: return
     P = _params(model); G = dict(IA['g'])
     if IA['gm'] is not None:

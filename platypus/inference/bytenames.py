@@ -140,9 +140,43 @@ def by_refresh(cfg, vis, force=False):
     SEP0 = _BY.get('SEP') or set(); kp_ = float(getattr(cfg, 'inf_bytes_sep_keep', 0.6))   # HYSTERESIS (1 Dec): a separator learned before stays one while
     SEP = {c for c, n_ in occ.items() if n_ >= max(50, 0.004 * tot_) and edg[c] / n_ >= (kp_ if c in SEP0 else float(getattr(cfg, 'inf_bytes_sep', 0.75)))}   #   its edge
     if int(getattr(cfg, 'inf_bytes_sep_mdl', 0)):                             # 5 Dec kra76: separators by description length JOIN the edge-rate ones
-        SEP = set(SEP) | _sep_mdl(T, int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)))   #   (guarded run: alone it took only ' ' on the first
+        nm_ = int(getattr(cfg, 'inf_bytes_sep_mdl_n', 6000)); M_ = _sep_mdl(T, nm_); _BY['sep_prov'] = _BY.get('sep_prov') or {}   #   (guarded run: alone it took only ' ' on the first
+        if int(getattr(cfg, 'inf_bytes_sep_prov', 0)):                        # kra165v SHORTLIST AND REASSESS: a NEW separator found only by
+            new_ = M_ - SEP - SEP0; pv0_ = dict(_BY['sep_prov']); ag_ = {}     #   description length (not by edge rate, not confirmed before) is
+            if new_:                                                           #   re-found on three disjoint thirds of the reservoir: all three
+                P_ = [_sep_mdl(T[i_::3], max(1, nm_ // 3)) for i_ in range(3)]   #   agree -> accepted now; fewer -> PROVISIONAL, reassessed at the
+                ag_ = {c: sum(c in p_ for p_ in P_) for c in new_}             #   next refresh on the grown reservoir (accepted then when 2+ of 3
+            acc_ = {c for c, a_ in ag_.items() if a_ >= 3 or (a_ >= 2 and c in pv0_)}   #   agree); one not re-found drops off the shortlist
+            _BY['sep_prov'] = {c: a_ for c, a_ in ag_.items() if c not in acc_}
+            M_ = (M_ - new_) | acc_
+        SEP = set(SEP) | M_
                                                                        #   reservoir, '.' stayed on names, rule-world facts read 0/87);
                                                                        #   together: prose keeps ' ' , . and code gains the space
+    _BY['sep_rej'] = {}
+    if int(getattr(cfg, 'inf_bytes_sep_guard', 0)) and len(SEP) > 1:           # 17 Dec kra147 SEPARATOR EDGE TEST (audit 16 Dec: local runs learned
+        top_ = max(SEP, key=lambda c: occ[c])                                  #   'A', 'E', 'R', 'Z' as separators, so names lost their first letter,
+        for c in sorted(SEP - {top_}):                                         #   'Anbelzo' read as 'nbelzo'; rule-world facts 1.00 -> 0.67): the
+            oth_ = ''.join(SEP - {c}); T0c = collections.Counter()             #   edge-byte test, applied to each separator but the commonest (whose
+            for s in T: T0c.update(re.split('[' + re.escape(oth_) + ']+', s))  #   tokens the test reads): split by the OTHER separators, a token with
+            al_ = ok_ = aw_ = ow_ = 0                                          #   the byte at its edge, stripped of it, must be read on its own
+            for tk, n_ in T0c.items():                                         #   elsewhere ('word,' -> 'word'); a capital is not ('Anbelzo' ->
+                if len(tk) >= 2 and (tk[0] == c or tk[-1] == c) and tk.strip(c):   #   'nbelzo', 'At' -> 't'). Share = the larger of: over
+                    h_ = T0c.get(tk.strip(c), 0) > 0; aw_ += n_; ow_ += n_ * h_    #   reads, and over distinct tokens read twice or more
+                    if n_ >= 2: al_ += 1; ok_ += h_                            #   (offline, sepfix/t_sep.py, 4 reservoir mixes: letters 0.12-0.38,
+            sh_ = max(ow_ / aw_ if aw_ else 1.0, ok_ / al_ if al_ else 0.0)    #   punctuation 0.59-0.96, '$' 0.59-0.89)
+            if sh_ < 0.5: _BY['sep_rej'][c] = round(sh_, 2)
+        SEP = SEP - set(_BY['sep_rej'])
+    _BY['sep_cls'] = {}
+    ct_ = float(getattr(cfg, 'inf_bytes_sep_class', 0.0))
+    if ct_ > 0 and len(SEP) > 1 and (SEP0 or int(getattr(cfg, 'inf_bytes_sep_class_v1', 0))):   # kra165v: also at the first refresh                                             # 23 Dec kra165r SEPARATOR CLASS TEST (GPU kra165o visit 4: after ArXiv
+        top_ = max(SEP, key=lambda c: occ[c]); nw_ = sorted(SEP - SEP0 - {top_})   #   and PubMed the digits 0 1 2 were learned as separators, every
+        if nw_:                                                                #   year shredded, date answers EM 0.32 -> 0.00): BYTE CLASSES learned
+            import numpy as _np                                                #   from two context views (the byte before, the byte
+            R_ = [_sep_class_runs(T, nw_, K_, seed=sd_) for K_ in (6, 8, 10, 12) for sd_ in (0, 1)]   # 8 class models (4 class counts x 2 starts):
+            sh_ = {c: float(_np.median([r_.get(c, 0.0) for r_ in R_])) for c in nw_}   #   their MEDIAN share (one class count alone is fragile)
+            for c in nw_:                                                      #   after); a NEW separator mostly inside runs of 3+ bytes of its own
+                if sh_.get(c, 0.0) >= ct_: _BY['sep_cls'][c] = round(sh_[c], 2)   #   class (2+ different bytes: '2018') is refused; one read before
+            SEP = SEP - set(_BY['sep_cls'])                                    #   stays (offline: digits 0.36-0.83, brackets and commas 0.00-0.24)
     _BY['erate'] = {c: round(edg[c] / occ[c], 2) for c, _ in occ.most_common(6)}   #   rate stays above inf_bytes_sep_keep (a lexicon of phrases on LaTeX-heavy text
     INNER = max(SEP, key=lambda c: occ[c]) if SEP else None                    #   once took the space out: kra66-B safety run, visit 3); edge rates printed
     if _BY.get('INNER') in SEP: INNER = _BY['INNER']                           #   the byte inside names stays the same while it is still a separator
@@ -194,9 +228,10 @@ def by_refresh(cfg, vis, force=False):
         if t_ is not None and (t_.group(1), t_.group(2), t_.group(3)) == (mm.group(1), mm.group(2), mm.group(3)): ok_ += 1
         elif len(bad_) < 4: bad_.append((o.decode('latin-1'), tuple(x.decode('latin-1') for x in (t_.group(1), t_.group(2), t_.group(3))) if t_ else None))
     print(f"  [BYTE NAMES | visit {vis + 1}] lexicon {len(lex)} units learned on {len(T)} sentences read ({'raw bytes' if _BY['raw'] else 'lower-cased, spaces removed'}; refresh {_BY['nref']}) | "
-          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
+          f"learned separators {sorted(repr(c) for c in SEP)} (edge rates {_BY['erate']}), inside names {INNER!r}{(', REFUSED as separators (edge test, share read on their own) ' + str(_BY['sep_rej'])) if _BY.get('sep_rej') else ''}{(', REFUSED as separators (class test, share inside class runs) ' + str(_BY['sep_cls'])) if _BY.get('sep_cls') else ''}{(', PROVISIONAL separators (description length only, samples of 3 agreeing; reassessed next refresh) ' + str(_BY['sep_prov'])) if _BY.get('sep_prov') else ''}, token-edge bytes {''.join(sorted(_BY.get('EB') or []))!r} | "
           f"{len(common)} common units | names a sentence {ne / 400:.2f}, sentences with 2+ names {nm / 400:.2f} (last 400) | e.g. {ex[:8]} | RULE-WORLD FACTS READ EXACTLY "
           f"{ok_}/{nr_} (evaluation only), misread e.g. {bad_} ({time.time() - t0:.0f}s)", flush=True)
+    by_split_readout(vis)
     if _BY.get('burst'):                                                      # kra78 readout
         B = _BY.get('B') or {}; rj = _BY.get('brej') or collections.Counter(); bs = [x for x in (by_burst(w) for w in list((B.get('tf') or {}))[:20000]) if x is not None]
         print(f"  [BYTE NAMES, BURSTINESS | visit {vis + 1}] {B.get('ep', 0)} episodes of {_BY['ep']} sentences, {len(B.get('tf') or {})} tokens counted; "
@@ -304,11 +339,72 @@ def _tokens(s, SEP, IN, EB):
     return out
 
 
+def by_split_note(w, ss):
+    """kra165d STORE SPLIT READOUT: per candidate byte (a learned separator or edge byte other than the inner one) its reads, the share
+    followed by the inner separator and the share followed by a line break or the window end; and the boundaries a LEARNED rule finds
+    (candidates followed by the inner separator or a line end in >= 0.9 of reads, and ending a line at >= 2x the candidates' mean rate) against the [.!?] rule"""
+    if _BY.get('INNER') is None: return
+    R = _BY.setdefault('split_ro', {'c': collections.Counter(), 'fi': collections.Counter(), 'fe': collections.Counter(), 'tp': 0, 'fp': 0, 'fn': 0, 'n': 0})
+    t = bytes(w).decode('latin-1'); IN = _BY['INNER']; cand = (set(_BY['SEP']) | set(_BY.get('EB') or set())) - {IN}
+    for i, ch in enumerate(t):
+        if ch in cand:
+            R['c'][ch] += 1; nx = t[i + 1] if i + 1 < len(t) else ''
+            R['fi'][ch] += (nx == IN); R['fe'][ch] += (nx in ('', '\n', '\r'))
+    rule = set(m.end() for m in re.finditer(r'(?<=[.!?])\s+', t))
+    tot = sum(R['c'].values()) or 1; fe_all = sum(R['fe'].values()) / tot
+    TERM = {c for c, n in R['c'].items() if n >= 50 and (R['fi'][c] + R['fe'][c]) / n >= 0.9 and R['fe'][c] / n >= 2 * fe_all}
+    lrn = set(i + 2 for i, ch in enumerate(t[:-1]) if ch in TERM and t[i + 1] in (IN, '\n', '\r'))
+    R['tp'] += len(rule & lrn); R['fp'] += len(lrn - rule); R['fn'] += len(rule - lrn); R['n'] += 1; R['TERM'] = TERM
+
+
+def by_split_readout(vis):
+    R = _BY.get('split_ro')
+    if not R or not R['n']: return
+    tot = sum(R['c'].values()) or 1; fe_all = sum(R['fe'].values()) / tot
+    rows = ' | '.join(f"{c!r} {n}: then inner {R['fi'][c] / n:.2f}, line end {R['fe'][c] / n:.2f}" for c, n in R['c'].most_common(8))
+    p = R['tp'] / max(1, R['tp'] + R['fp']); r = R['tp'] / max(1, R['tp'] + R['fn'])
+    print(f"  [STORE SPLIT, LEARNED BOUNDARIES | visit {vis + 1}] (kra165d readout; nothing stored changes) {R['n']} windows | candidates (learned separators / edge bytes, "
+          f"not the inner {_BY['INNER']!r}): {rows} (line end over all candidates {fe_all:.3f}) || LEARNED terminal bytes {sorted(R.get('TERM') or [])}: boundaries vs the "
+          f"[.!?] rule precision {p:.2f}, recall {r:.2f} (agree {R['tp']}, learned only {R['fp']}, rule only {R['fn']})", flush=True)
+    _BY['split_ro'] = None
+
+
 def by_alltokens(o):
     """every token of a window (learned separators and edge bytes), for the window counts the rarity limit reads - as the word reader counts
     every word, not only names (kra66-B local: counting names only left common words 'rare' and wrote 885 junk conclusions)"""
     if _BY.get('INNER') is None or not _BY.get('raw', True): return ByName().findall(o)
     s = bytes(o).decode('latin-1'); return [s[a:b].encode('latin-1') for a, b, _ in _tokens(s, _BY['SEP'], _BY['INNER'], _BY.get('EB') or set()) if b - a >= 3]
+
+
+def _sep_class_runs(T, cands, K, seed=0):
+    """kra165r: learned byte classes (k-means on each byte's distributions of the byte before and the byte after, Hellinger) and, per
+    candidate byte, the share of its reads inside a run of 3+ bytes of its own class with 2+ different bytes"""
+    import numpy as _np
+    occ = collections.Counter()
+    for t in T: occ.update(t)
+    V = [b for b, n in occ.most_common() if n >= 50]; ix = {b: i for i, b in enumerate(V)}; n = len(V)
+    if n < K + 2: return {}
+    Lc = _np.zeros((n, n)); Rc = _np.zeros((n, n))
+    for t in T:
+        for x, y in zip(t, t[1:]):
+            i, j = ix.get(x), ix.get(y)
+            if i is not None and j is not None: Rc[i, j] += 1; Lc[j, i] += 1
+    X = _np.sqrt(_np.hstack([Lc / (Lc.sum(1, keepdims=True) + 1), Rc / (Rc.sum(1, keepdims=True) + 1)]))
+    rng = _np.random.default_rng(seed); C = X[rng.choice(n, K, replace=False)]
+    for _ in range(50):
+        lab = ((X[:, None, :] - C[None]) ** 2).sum(-1).argmin(1)
+        C = _np.stack([X[lab == k].mean(0) if (lab == k).any() else C[k] for k in range(K)])
+    cl = {V[i]: int(lab[i]) for i in range(n)}; cs = set(cands); tot = collections.Counter(); inr = collections.Counter()
+    for t in T:
+        i = 0; L = len(t)
+        while i < L:
+            k = cl.get(t[i]); j = i + 1
+            while j < L and k is not None and cl.get(t[j]) == k: j += 1
+            run = t[i:j]; long_ = j - i >= 3 and len(set(run)) >= 2
+            for c in run:
+                if c in cs: tot[c] += 1; inr[c] += long_
+            i = j
+    return {c: inr[c] / tot[c] for c in cands if tot[c]}
 
 
 def _ents_tok(s):
@@ -404,10 +500,22 @@ class ByName:
     def fullmatch(s, b_): return _BMatch((bytes(b_),), ((0, len(b_)),)) if by_isname(b_) else None
 
 
+def by_chainread(b_):
+    """12 Dec kra122 (inf_bytes_chainread): a CHAIN-FORM statement 'A r B > C' is read as 'A r C' - the byte-name span that ends right before
+    the ' > ' marker is dropped with the marker (the word reader's kra23 rule did this with a word pattern; GPU kra121 v5-v6: the byte reader
+    recorded 'A r B > C' as (A, r, B), and the relational module then merged 'is a grandchild of' INTO 'is a child of')"""
+    if b' > ' not in b_: return b_
+    for a, e in sorted(by_entities(b_), reverse=True):
+        if b_[e:e + 3] == b' > ': b_ = b_[:a] + b_[e + 3:]
+    return b_
+
+
 class ByTrip:
     """drop-in for the fact pattern: per clause, the two rarest names are the arguments, the bytes between them (1-40) the relation"""
     def finditer(s, b_):
-        b_ = bytes(b_); es = by_entities(b_); df = _BY.get('df') or {}
+        b_ = bytes(b_)
+        if _BY.get('chainread'): b_ = by_chainread(b_)
+        es = by_entities(b_); df = _BY.get('df') or {}
         if _BY.get('raw', True) and _BY.get('SEP') is not None:
             br = ''.join(re.escape(c) for c in sorted(set(_BY['SEP']) | set(_BY.get('EB') or ())) if c != _BY.get('INNER'))
             cls_ = re.finditer(('[^' + br + ']+').encode('latin-1'), b_) if br else iter([re.match(rb'(?s).*', b_)])
@@ -442,6 +550,33 @@ class ByRel:
         return True if (1 <= len(r.strip()) <= 40 and not re.search(r'[.!?\n]', r)) else None
 
 
+def by_ready():
+    """kra165j: the byte reader is on and has a lexicon (before its first lexicon, callers keep their earlier rule)"""
+    return bool(_BY.get('on') and _BY.get('C') is not None)
+
+
+def by_names(t):
+    """kra165j: the byte reader's name spans of a text (set of bytes)"""
+    return {bytes(m.group(0)) for m in ByName().finditer(t)}
+
+
+def by_rare_names(t, df, dm, minl=4):
+    """kra165j: name spans of 0 < reads <= dm (a multi-token name: its rarest token), as the dream-pair names (mixing._mx_names)"""
+    out = set()
+    for n in by_names(t):
+        if len(n) < minl: continue
+        d = df.get(n)
+        if d is None: d = min((df.get(x, 0) for x in (by_alltokens(n) or [n])), default=0)
+        if 0 < d <= dm: out.add(n)
+    return out
+
+
+def by_df(df, n):
+    """kra165j: reads of a span (a multi-token name: its rarest token)"""
+    d = df.get(n)
+    return d if d is not None else min((df.get(x, 0) for x in (by_alltokens(n) or [n])), default=0)
+
+
 def by_install(S_=None, cfg=None):
     """switch the memory path to byte names (idempotent)"""
     from platypus.common import _set_global
@@ -454,3 +589,5 @@ def by_install(S_=None, cfg=None):
         _km9._KMI_RUN = ByName(); _set_global('_KMI_RUN', _km9._KMI_RUN); _BY['kmi'] = True   # (set on kmem itself: _set_global reaches only registered modules)
     if S_ is not None: _BY['df'] = S_.setdefault('df', {}); _BY['sticky'] = S_.get('sticky')
     if cfg is not None: _BY['mx'] = int(getattr(cfg, 'inf_df', 40))
+    if cfg is not None: _BY['chainread'] = int(getattr(cfg, 'inf_bytes_chainread', 0))
+    if cfg is not None: _BY['wfd'] = bool(int(getattr(cfg, 'inf_wf_dream', 0)))   # kra165j: byte names in dream-pair similarity, hard negatives, name pool
