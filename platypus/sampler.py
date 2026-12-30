@@ -85,12 +85,14 @@ class Teachers:
     def _ng(s):                                                   # n-gram tables: the visit's frozen copy (live for ad-hoc samplers)
         return getattr(s,'ngram',None) if hasattr(s,'ngram') else getattr(s.model,'ngram',None)
     def _emb(s, x, role):
+        from platypus.ngrams import _cols, count_feature, ngram_embed
         T=x.size(1); ng=s._ng()
         if s.emb is None: e=s.model.embed(x)+(s.model.pos(torch.arange(T,device=x.device)) if (getattr(s.cfg,'pos_emb',False) and s.model.pos.weight.requires_grad) else 0)
         else: E,P_=s.emb[role]; e=F.embedding(x,E)+P_[:T]
         if getattr(s,'cnt',None) is not None: e=e+count_feature(s.model,s.cfg,_cols(x,max(s.cfg.ngram_count)),C=s.cnt,proj=s.cproj)
         return e+ngram_embed(ng,x) if ng is not None else e
     def _emb_tok(s, x, t, role, hist=None):                       # one position (recurrent sampler)
+        from platypus.ngrams import _hist_len, count_feature, ngram_embed_tok
         ng=s._ng()
         if s.emb is None: e=s.model.embed(x)+(s.model.pos.weight[t] if (getattr(s.cfg,'pos_emb',False) and s.model.pos.weight.requires_grad) else 0)
         else: E,P_=s.emb[role]; e=F.embedding(x,E)+P_[t]
@@ -292,6 +294,7 @@ def state_spectrum_diag(model, cfg, olds, n_rows=None):
     energy, participation ratio), mean decay (memory timescale 1/(1-a)) and mean beta. 2) The same dreams re-run teacher-forced with a
     CHEAPER state - truncated to rank r after every update (all blocks, or one block at a time at the smallest rank), or stored in bf16 - and
     the KL of its next-byte predictions to the exact ones (and top-byte agreement)."""
+    from platypus.ngrams import _hist_push
     TT=getattr(model,'_teach',None)
     if TT is None or not olds: return
     n_rows=n_rows or cfg.state_spec_rows
@@ -397,6 +400,7 @@ def _rsg_msg():
 
 def _rs_body(TT,role,blocks,sts,groups,x,t,hist,xw_):
     """One byte of the recurrent sampler (eager): logits for every row, state advanced in place / rebound in sts, hist, xw_."""
+    from platypus.ngrams import _hist_push
     model=TT.model
     h=TT._emb_tok(x,t,role,hist); hist=_hist_push(TT,hist,x)
     with TT._ac():
@@ -483,6 +487,7 @@ def _rsg_run(TT,role,blocks,sts,groups,x,t,hist,xw_,T,temp,gen,seq):
     """CUDA-GRAPH SAMPLER from byte t on. The graph runs on CLONES of the eager state; the first two bytes are run both ways (eager advances
     the real state and draws the bytes) and must agree bit for bit (logits and states), then the graph takes over. Returns (x, t, hist, xw_):
     t = T when the graph finished, else the eager loop continues from t with the real state."""
+    from platypus.ngrams import ngram_embed_tok
     model=TT.model; dev=x.device; real_=dev.type=='cuda' and not _SAMP.get('gfake'); st_=_SAMP.setdefault('gstat',{'calls':0,'ok':0,'bytes':0,'why':None,'diff':0.0})
     st_['calls']+=1
     why=_rsg_supported(TT,blocks,sts,t)
@@ -569,6 +574,7 @@ def rec_sample_multi(TT, specs, T, temp, gen, tgt_T, start=10):
     (batched matmuls over roles; rows padded per role with copies of that role's first row), every row's logits come from one matmul over all
     the old heads (each row then takes its own head), warm rows are teacher-forced through their prompt, cold rows start from `start`.
     Returns xs (n,T) and targets (n,T,V) in spec order: re-scored by the exact parallel teacher when the sampler is windowed, else the sampler's."""
+    from platypus.ngrams import _hist_push
     model=TT.model; dev=model.embed.weight.device; V=model.cfg.vocab
     roles=sorted(set(r for r,_,_ in specs)); M=len(roles)
     by_role={r:[i for i,sp in enumerate(specs) if sp[0]==r] for r in roles}
@@ -672,14 +678,3 @@ def _rescore_targets(TT, role, groups, xs, tgt_T, tg, chunk=128):
             a,b=max(sl.start,c0),min(sl.stop,c1)
             if a<b: tg[a:b]=F.log_softmax(model.heads[d](h[a-c0:b-c0]).float()/tgt_T,-1)
     return tg
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_cols': 'platypus.ngrams',
-    '_hist_len': 'platypus.ngrams',
-    '_hist_push': 'platypus.ngrams',
-    'count_feature': 'platypus.ngrams',
-    'ngram_embed': 'platypus.ngrams',
-    'ngram_embed_tok': 'platypus.ngrams',
-    'run': 'platypus.runner',
-}

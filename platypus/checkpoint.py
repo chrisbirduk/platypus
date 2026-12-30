@@ -46,8 +46,8 @@ _TAG = 'platypus-ckpt'
 CK_FORMAT = 2                                     # 2: module-qualified skips, partial containers, lazily imported modules
 # module-level names that are caches or setup products, not run state: kept as the resumed run built them. Keyed by
 #   module (the name after 'platypus.'), so a name that is a cache in one module is still saved in another ('*': every module).
-_KEEP_LIVE = {'*': {'_LATE'},
-              'common': {'_PKG_MODULES', '_PKG_ORDER'}, 'config': {'_CONFIG_DEFAULTS'}, 'data': {'_BYTES_CACHE'},
+_KEEP_LIVE = {'*': set(),
+              'common': {'_PKG_MODULES'}, 'config': {'_CONFIG_DEFAULTS'}, 'data': {'_BYTES_CACHE'},
               'ngrams': {'_COMPILED'}, 'layers': {'_FLA'},
               'checkpoint': {'_REFS', '_CK_PICKLE', '_ckpt', '_KEEP_LIVE', '_KEEP_KEYS', '_TIME_ORIGINS', '_CONTAINERS',
                              '_LOADER_SKIP', '_NOT_STATE'}}   # (this module: only scanned in the single-file export)
@@ -56,7 +56,7 @@ _KEEP_LIVE = {'*': {'_LATE'},
 #   run's own (empty) values, so the graphs are recorded again after a resume.
 _KEEP_KEYS = {('conduit', '_CDG'): {'g', 'pool'},
               ('conduit', '_CG5'): {'g', 'pool', 'B', 'Y', 'LG', 'key', 'cap'}}
-_NOT_STATE = {'_order', 'presets', '__main__'}    # package modules with no run state (import lists, preset text)
+_NOT_STATE = {'config_sections', 'presets', 'state', '__main__'}    # package modules with no mutable run state
 _TIME_ORIGINS = {'_RUN_T0'}                       # wall-clock origins: shifted on resume so elapsed times continue
 _CONTAINERS = (dict, list, set, bytearray, collections.defaultdict, collections.OrderedDict, collections.deque, collections.Counter)
 
@@ -273,12 +273,10 @@ def _short(mn_):
 
 def _ck_modules():
     """the package modules (this one aside): those in MODULES, then those imported on demand (inference.premises,
-    inference.kmem, ...); in the single-file export, the one module that holds everything"""
-    try: from platypus.common import _PKG_MODULES
-    except ImportError: _PKG_MODULES = []
+    inference.kmem, ...)"""
+    from platypus.common import _PKG_MODULES
     me = sys.modules[__name__]
-    if not _PKG_MODULES: return [me]
-    out = [m_ for m_ in _PKG_MODULES if m_ is not me]
+    out = [m_ for m_ in _PKG_MODULES if m_ is not me and _short(m_.__name__) not in _NOT_STATE]
     have = {id(m_) for m_ in out} | {id(me)}
     for n_, m_ in sorted(sys.modules.items()):
         if n_.startswith('platypus.') and isinstance(m_, types.ModuleType) and id(m_) not in have and _short(n_) not in _NOT_STATE:
@@ -287,15 +285,13 @@ def _ck_modules():
 
 
 def _keep_live(mn_, n_):
-    """n_ in module mn_ is a cache or setup product. (mn_ is this module only in the single-file export, where every list applies.)"""
+    """n_ in module mn_ is a cache or setup product."""
     if n_.startswith('__') or n_ in _KEEP_LIVE['*']: return True
-    if mn_ == __name__: return any(n_ in s_ for s_ in _KEEP_LIVE.values())
     return n_ in _KEEP_LIVE.get(_short(mn_), ())
 
 
 def _keep_keys(mn_, n_):
     """the keys of dict n_ in module mn_ that keep their live values (CUDA graph state)"""
-    if mn_ == __name__: return set().union(*[k_ for (_, nn_), k_ in _KEEP_KEYS.items() if nn_ == n_])
     return _KEEP_KEYS.get((_short(mn_), n_), set())
 
 
@@ -393,16 +389,85 @@ def ck_set_loader_state(fn, s_):
     for a_, b_ in s_['attrs'].items(): setattr(fn, a_, b_)
 
 
+def _cfg_to_dict(cfg):
+    if cfg is None: return {}
+    return cfg.to_dict() if hasattr(cfg, 'to_dict') else dict(vars(cfg))
+
+
+def _cfg_restore_dict(cfg, saved, keep_prefixes=()):
+    if cfg is None: return 0
+    if hasattr(cfg, 'to_dict') and hasattr(cfg, 'update_from_dict'):
+        cur = cfg.to_dict()
+        live_ = {k_: v_ for k_, v_ in cur.items() if any(k_.startswith(x_) for x_ in keep_prefixes)}
+        cfg.update_from_dict(saved)
+        if live_: cfg.update_from_dict(live_)
+        return len(live_)
+    live_ = {k_: v_ for k_, v_ in vars(cfg).items() if any(k_.startswith(x_) for x_ in keep_prefixes)}
+    vars(cfg).clear(); vars(cfg).update(saved); vars(cfg).update(live_)
+    return len(live_)
+
+
 # ---------------- build identity ----------------
 def ck_build_id(cfg):
     h_ = hashlib.sha256()
     root = os.path.dirname(os.path.abspath(__file__))
-    files = [] if len(_ck_modules()) == 1 else [os.path.join(r_, f_) for r_, ds_, fs_ in sorted(os.walk(root)) for f_ in sorted(fs_) if f_.endswith('.py')]
-    for p_ in files or [os.path.abspath(__file__)]:                     # the package's .py files; the single-file export: that file
-        h_.update(os.path.relpath(p_, root).encode() + b'\0' + open(p_, 'rb').read() + b'\0')
-    opts = json.dumps({k_: repr(v_) for k_, v_ in sorted(vars(cfg).items())}, sort_keys=True)
+    files = [os.path.join(r_, f_) for r_, ds_, fs_ in sorted(os.walk(root)) for f_ in sorted(fs_) if f_.endswith('.py')]
+    for p_ in files:
+        with open(p_, 'rb') as f_:
+            h_.update(os.path.relpath(p_, root).encode() + b'\0' + f_.read() + b'\0')
+    opts = json.dumps({k_: repr(v_) for k_, v_ in sorted(_cfg_to_dict(cfg).items())}, sort_keys=True)
     return {'build': h_.hexdigest(), 'options': hashlib.sha256(opts.encode()).hexdigest(), 'python': sys.version.split()[0],
             'torch': torch.__version__}
+
+
+def state_dict(cfg=None, model=None, run_locals=None, loaders=None):
+    """Build a serializable state dictionary covering module state, config, model attributes, and RNGs."""
+    cont, vals, fattrs, cls = _module_state()
+    return {
+        'format': CK_FORMAT,
+        'saved_at': time.time(),
+        'containers': cont,
+        'values': vals,
+        'fattrs': fattrs,
+        'classes': cls,
+        'cfg': _cfg_to_dict(cfg),
+        'model': dict(vars(model)) if model is not None else {},
+        'locals': {} if run_locals is None else run_locals,
+        'loaders': {} if loaders is None else loaders,
+        'rng': _rng_state(),
+    }
+
+
+def load_state_dict(payload, cfg=None, model=None):
+    """Restore a state dictionary produced by `state_dict()` into live module containers, cfg, model, and RNGs."""
+    names = {k_[1] for k_ in payload['containers']} | {k_[0] for p_ in ('values', 'fattrs', 'classes') for k_ in payload[p_]}
+    for mn_ in sorted(names):                                            # modules the saving run had imported on demand
+        if mn_.startswith('platypus.') and mn_ not in sys.modules: importlib.import_module(mn_)
+    anchors = {}
+    if cfg is not None: anchors['cfg'] = cfg
+    if model is not None: anchors['model'] = model
+    _, live = _collect_refs(anchors)
+    for k_, s_ in payload['containers'].items():
+        if k_ in live: _ck_fill(live[k_], s_)
+    mods = {m_.__name__: m_ for m_ in _ck_modules()}
+    shift = time.time() - payload['saved_at']
+    for (mn_, n_), v_ in payload['values'].items():
+        if mn_ in mods: setattr(mods[mn_], n_, v_ + shift if n_ in _TIME_ORIGINS else v_)
+    for (mn_, n_), d_ in payload['fattrs'].items():
+        f_ = getattr(mods.get(mn_), n_, None)
+        if f_ is not None:
+            for a_ in [a_ for a_ in vars(f_) if not a_.startswith('__')]: delattr(f_, a_)
+            for a_, b_ in d_.items(): setattr(f_, a_, b_)
+    for (mn_, n_), d_ in payload['classes'].items():
+        c_ = getattr(mods.get(mn_), n_, None)
+        if c_ is not None:
+            for a_, b_ in d_.items(): setattr(c_, a_, b_)
+    keep_ = [x_ for x_ in os.environ.get('PLATYPUS_CKPT_KEEP_OPTS', '').split(',') if x_]   # 19 Dec kra154: readout-only options (by prefix) taken from the live run
+    n_kept = _cfg_restore_dict(cfg, payload['cfg'], keep_)
+    if n_kept: print(f"  [checkpoint] kept {n_kept} live options by prefix {keep_}", flush=True)
+    if model is not None:
+        vars(model).clear(); vars(model).update(payload['model'])
+    _set_rng(payload['rng'])
 
 
 def _ck_nbytes(obj):
@@ -428,11 +493,9 @@ def ck_save(vi, n_visits, cfg, model, run_locals, loaders, wall_run, ident):
     """write the state after visit vi; returns the size in bytes"""
     d_ = ck_folder(); os.makedirs(d_, exist_ok=True)
     t0 = time.perf_counter()
-    cont, vals, fattrs, cls = _module_state()
-    now = time.time()
-    payload = {'format': CK_FORMAT, 'visit': int(vi), 'n_visits': int(n_visits), 'ident': ident, 'saved_at': now, 'wall_run': float(wall_run),
-               'containers': cont, 'values': vals, 'fattrs': fattrs, 'classes': cls,
-               'cfg': dict(vars(cfg)), 'model': dict(vars(model)), 'locals': run_locals, 'loaders': loaders, 'rng': _rng_state()}
+    payload = state_dict(cfg=cfg, model=model, run_locals=run_locals, loaders=loaders)
+    now = payload['saved_at']
+    payload.update({'visit': int(vi), 'n_visits': int(n_visits), 'ident': ident, 'wall_run': float(wall_run)})
     refs, _ = _collect_refs({'cfg': cfg, 'model': model})
     payload['idmap'] = _id_map(payload, refs)
     _REFS['save'] = refs
@@ -482,31 +545,7 @@ def ck_load(cfg, model, ident):
 
 def ck_restore(payload, cfg, model):
     """put the saved module state, configuration, model attributes and random states back (in place)"""
-    names = {k_[1] for k_ in payload['containers']} | {k_[0] for p_ in ('values', 'fattrs', 'classes') for k_ in payload[p_]}
-    for mn_ in sorted(names):                                            # modules the saving run had imported on demand
-        if mn_.startswith('platypus.') and mn_ not in sys.modules: importlib.import_module(mn_)
-    _, live = _collect_refs({'cfg': cfg, 'model': model})
-    for k_, s_ in payload['containers'].items():
-        if k_ in live: _ck_fill(live[k_], s_)
-    mods = {m_.__name__: m_ for m_ in _ck_modules()}
-    shift = time.time() - payload['saved_at']
-    for (mn_, n_), v_ in payload['values'].items():
-        if mn_ in mods: setattr(mods[mn_], n_, v_ + shift if n_ in _TIME_ORIGINS else v_)
-    for (mn_, n_), d_ in payload['fattrs'].items():
-        f_ = getattr(mods.get(mn_), n_, None)
-        if f_ is not None:
-            for a_ in [a_ for a_ in vars(f_) if not a_.startswith('__')]: delattr(f_, a_)
-            for a_, b_ in d_.items(): setattr(f_, a_, b_)
-    for (mn_, n_), d_ in payload['classes'].items():
-        c_ = getattr(mods.get(mn_), n_, None)
-        if c_ is not None:
-            for a_, b_ in d_.items(): setattr(c_, a_, b_)
-    keep_ = [x_ for x_ in os.environ.get('PLATYPUS_CKPT_KEEP_OPTS', '').split(',') if x_]   # 19 Dec kra154: readout-only options (by prefix) taken from the live run
-    live_ = {k_: v_ for k_, v_ in vars(cfg).items() if any(k_.startswith(x_) for x_ in keep_)}
-    vars(cfg).clear(); vars(cfg).update(payload['cfg']); vars(cfg).update(live_)
-    if live_: print(f"  [checkpoint] kept {len(live_)} live options by prefix {keep_}", flush=True)
-    vars(model).clear(); vars(model).update(payload['model'])
-    _set_rng(payload['rng'])
+    load_state_dict(payload, cfg=cfg, model=model)
 
 
 def ck_stop_after(vi):

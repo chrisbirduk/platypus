@@ -155,6 +155,7 @@ def _cd_will_reuse(model,cfg,dom):
     rc_=model.__dict__.get('_cd_cache')
     return bool(int(cfg.cd_reuse)>1 and rc_ is not None and rc_['dom']==dom and rc_['k']<int(cfg.cd_reuse)-1)
 def cd_loss(model,cfg,x,dom):
+    from platypus.profiling import _PRF
     _CDP['n']+=1
     if int(getattr(cfg,'cd_sync_find',-1))==_CDP['n'] and torch.cuda.is_available():   # v9.8 SYNC FINDER: every CPU wait in one conduit call, by code line
         import warnings as _wn
@@ -642,8 +643,3 @@ def recon_fidelity(model,cfg,vals,NDOM,_S,n=8):
         out[d]=(a_/LOG2,b_/LOG2); print(f"  {PILE_DOMAINS[d][:12]:12} empty memory {a_/LOG2:.4f} | own snapshot {b_/LOG2:.4f} | replay gain {(b_-a_)/LOG2:+.4f} BPC")
     print(f"  [replay fidelity] mean gain from the window's own snapshot: {np.mean([b-a for a,b in out.values()]):+.4f} BPC")
     model.train(was); return out
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_PRF': 'platypus.profiling',
-}

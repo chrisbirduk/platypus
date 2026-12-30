@@ -160,6 +160,7 @@ def kf_collect(model,cfg,x,d):
         _KF['on']=False; model.feat_scale.copy_(fs_); model.train(was_)
 def sim_diag(model,cfg,seen,tag):
     """Data-free cross-domain similarity from the dream banks (pass ends): output affinity, representation CKA, Fisher overlap."""
+    from platypus.diagnostics import _cka
     BK=model.__dict__.get('_bank',{}); ds=[d for d in seen if d in BK]
     if len(ds)<2: return
     dev=model.embed.weight.device; Pp=min(int(cfg.dream_stream_prompt),8); n_=int(cfg.sim_rows); OUT={}; ST={}
@@ -205,6 +206,7 @@ def aff_weights(model,cfg,x,y,olds,tau):
     model.feat_scale.copy_(fs_); model.train(was_)
     w_=torch.softmax(-(b_-b_.min())/tau,0)*len(olds); return {d:float(w_[i]) for i,d in enumerate(olds)},{d:float(b_[i]) for i,d in enumerate(olds)}
 def film_mod(b,hn,ns_=None):
+    from platypus.private import _XDG
     C=_FILM.get('codes')
     if C is None or getattr(b,'film_g',None) is None: return hn
     hj_=int(_HJ['on'])
@@ -317,6 +319,7 @@ def hj_collect(model,cfg,x,dom):
 @torch.no_grad()
 def hj_fit(model,cfg,tag=''):
     """Refit every block's key on the reservoir (closed-form CCA), remap onto the old key coordinates, print the readout."""
+    from platypus.private import _XDG
     from platypus.conduit import _carry_save,_carry_load
     from platypus.layers import _CARRY
     if len(_HJ['win'])<16: return
@@ -434,6 +437,7 @@ def hj_detect_report(model,cfg,vi):
     _HJ['true_sw']=None
 
 def kf_store(model,d):
+    from platypus.capacity import _lab
     cur_=model.__dict__.pop('_kf_cur',None)
     if not cur_: return
     D_=model.__dict__.setdefault('_kf_dom',{}).setdefault(d,{})
@@ -488,6 +492,7 @@ def _isqrt_ns_batch(Xs,lams):
     return list((Z/s.sqrt()).unbind(0))
 def kf_live_warmup(model,cfg,olds):
     """v9.8 (g3 without stored input factors): the dream rows' CURRENT input factors from one forward pass at visit start"""
+    from platypus.dream_bank import stream_batch
     if not getattr(model,'_dsq',None): return None
     acc_=model.__dict__.setdefault('_kf_dacc',{}); was_=model.training; fs_=model.feat_scale.clone()
     for _ in range(max(1,int(getattr(cfg,'kf_warm_batches',8)))):           # several dream batches: a stable estimate of the input statistics
@@ -600,6 +605,7 @@ def _cnt_ctx(X):
     return [X,(((b*256+X)*2654435761)%M)>>19,((((c*256+b)*256+X)*2654435761)%M)>>18]
 @torch.no_grad()
 def _probe_lq(model,cfg,X,d):
+    from platypus.private import priv
     was=model.training; model.eval(); fs=model.feat_scale.clone(); out=[]
     for c0 in range(0,X.shape[0],16):
         Xc=X[c0:c0+16]; out.append(F.log_softmax(model.heads[d](priv(model,Xc,model.features(Xc),d)).float()/cfg.shunt_T,-1))
@@ -625,6 +631,8 @@ def _probe_real(model,cfg,X,d):
         lp=torch.where(ok,(T_.gather(-1,y[...,None]).squeeze(-1)+0.5).log()-(tot+128).log(),lp); done|=ok
     return lp.mean(-1)
 def probe_pre(model,cfg,olds,t,vals):
+    from platypus.capacity import dream_sample
+    from platypus.inference.store import bpc
     BK=model.__dict__.get('_bank',{}); TV=model.__dict__.get('_bank_tv',{}); k_=int(cfg.bank_targets); dev=model.embed.weight.device; P={'olds':[],'t':t}
     xb_=[]; g_=vals[t]
     if hasattr(g_,'reset'): g_.reset()
@@ -640,6 +648,7 @@ def probe_pre(model,cfg,olds,t,vals):
         P['olds'].append(e)
     return P
 def probe_post(model,cfg,P,vi,vals):
+    from platypus.inference.store import bpc
     import json as _js
     k_=int(cfg.bank_targets); rows=[]
     for e in P['olds']:
@@ -663,6 +672,7 @@ def _vp_inv(model,cfg,k_,C_):
 @torch.no_grad()
 def varpro_old_refit(model,cfg,xd,hfd,spans,Pp,vi_,tgt_d):
     """Gauss-Newton refit of every OLD head on its own dream rows (positions after the prompt) towards their targets."""
+    from platypus.private import priv
     CG_=model.__dict__.setdefault('_vpC',{}); BA_=[]; BR_=[]; BH_=[]
     k_v=max(1,int(model.__dict__.get('_vpo_k',1))); vlr_=cfg.varpro_lr if k_v==1 else 1.0-(1.0-float(cfg.varpro_lr))**k_v   # k damped steps in one (head_dream_k)
     cur_=model.__dict__.get('_live_dom')                                     # the visited domain's head is trained normally this step
@@ -698,6 +708,7 @@ def head_center_(model):
         if hd_.bias is not None: hd_.bias.sub_(hd_.bias.mean())
 def varpro_refit(model,cfg,opt,x,y,h,d):
     """VarPro (head first): refit the current head on this batch's detached features before the trunk gradient is taken."""
+    from platypus.private import priv
     hd_=model.heads[d]
     with torch.no_grad(): hv_=(priv(model,x,h.detach(),d)).reshape(-1,h.shape[-1]).float()
     yv_=y.reshape(-1); lr0_=opt.param_groups[0]['lr']
@@ -717,6 +728,7 @@ def noise_diag(model,cfg,x,y,d,olds):
     give per-row noise tr(Sigma) = b |g1-g2|^2 / 2 and signal |G|^2 = |g1+g2|^2/4 - tr(Sigma)/(2b); B_noise = tr(Sigma)/|G|^2 is the batch
     beyond which more rows of that part stop paying per step. NEYMAN allocation of a fixed row budget between the real loss and the
     w-weighted dream loss: n_dream / n_real = w sigma_dream / sigma_real * sqrt(c_real / c_dream). Accumulated per visit, printed at its end."""
+    from platypus.private import priv
     BK=model.__dict__.get('_bank',{}); TV=model.__dict__.get('_bank_tv',{}); ol=[j for j in olds if j in BK and j in TV]
     if not ol or x.shape[0]<4: return
     dev=model.embed.weight.device; P_=[p for b in model.blocks for p in b.parameters() if p.requires_grad]
@@ -761,15 +773,3 @@ def noise_report(model,cfg,dom_id):
     print(f"  [noise scales] {len(A_)} probes: per-row gradient noise real {trR:.3e} / dream {trD:.3e} | signal |G|^2 real {GR:.3e} / dream {GD:.3e} | "
           f"B_noise (rows) real {trR/max(GR,1e-30):.0f} / dream {trD/max(GD,1e-30):.0f} | cos(G_real, G_dream) {cs:+.2f} | "
           f"Neyman dream rows for {cfg.batch_size} real rows at weight {w:.2f}: {ratio*cfg.batch_size:.0f}")
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_CARRY': 'platypus.layers',
-    '_XDG': 'platypus.private',
-    '_cka': 'platypus.diagnostics',
-    '_lab': 'platypus.capacity',
-    'bpc': 'platypus.inference.store',
-    'dream_sample': 'platypus.capacity',
-    'priv': 'platypus.private',
-    'stream_batch': 'platypus.dream_bank',
-}

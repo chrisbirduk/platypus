@@ -59,6 +59,7 @@ def _rbg_gain(model,xs):
     return {s_:ce0_-float(-(h_*torch.log2((c_+al_)/(c_.sum()+al_*c_.numel()))).sum()) for s_,c_ in B_.items()}
 def infer_slot_rep(model,cfg,get,t_true,vi):
     """cg9: representation candidate + loss check (see Config.infer_rep). Logged against the true domain (diagnostic only)."""
+    from platypus.capacity import _lab
     S=model.__dict__.setdefault('_slots',[]); R=model.__dict__.setdefault('_slot_ref',{}); L=model.__dict__.setdefault('_slot_log',[])
     PR=model.__dict__.setdefault('_slot_proto',{}); TM=model.__dict__.setdefault('_slot_truth',{})
     if not S:
@@ -132,6 +133,7 @@ def infer_slot_rep(model,cfg,get,t_true,vi):
           +(" | byte-pair gain "+' '.join(f"s{k}:{v:.2f}" for k,v in sorted(G9_.items())) if G9_ else ""))
     return s_,b_
 def infer_slot(model,cfg,get,t_true,vi):
+    from platypus.capacity import _lab
     if getattr(cfg,'infer_rep',False): return infer_slot_rep(model,cfg,get,t_true,vi)
     """LABEL-FREE CONTEXT: (slot, batches drawn to decide it). The batches are returned so the visit trains on them (stream unchanged)."""
     S=model.__dict__.setdefault('_slots',[]); R=model.__dict__.setdefault('_slot_ref',{}); L=model.__dict__.setdefault('_slot_log',[])
@@ -183,9 +185,3 @@ def _ngp_step_0(model,cfg,lr):
     if O2 is not None:
         for g_ in O2.param_groups: g_['lr']=lr*cfg.ngram_lr_mult
         O2.step(); O2.zero_grad(set_to_none=True)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_lab': 'platypus.capacity',
-    'bpc': 'platypus.inference.store',
-}

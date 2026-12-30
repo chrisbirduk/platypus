@@ -24,16 +24,20 @@ def _diag_readout(name):
                 _np.random.set_state(st[2]); _r.setstate(st[3])
         return wrap
     return deco
-_PKG_MODULES=[]          # the package modules in load order (filled by platypus/__init__.py); empty in the single-file export
-_PKG_ORDER=[]            # (module, name) of every module-level name in the order of the original single file
+_PKG_MODULES=[]          # the package modules in load order (filled by platypus/__init__.py)
 def _set_global(name, value):
     """rebind a module-level name everywhere it is held (the defining module and every module that imported it)"""
     for d_ in ([m_.__dict__ for m_ in _PKG_MODULES] or [globals()]):
         if name in d_: d_[name]=value
 def _pkg_globals():
-    """all module-level names and their current values, in the order of the original single file"""
+    """all module-level names and their current values across loaded package modules"""
     if not _PKG_MODULES: return globals()
-    return {n_:m_.__dict__[n_] for m_,n_ in _PKG_ORDER if n_ in m_.__dict__}
+    out = {}
+    for m_ in _PKG_MODULES:
+        for n_, v_ in m_.__dict__.items():
+            if not n_.startswith('__') and getattr(v_, '__module__', None) == m_.__name__:
+                out[n_] = v_
+    return out
 # CLEAN EVALUATION (inf_clean): wordings the system never writes (conclusions are written as "So A is connected to C.", typed
 #   "A r1 someone who r2 C."); the fit wording measures schema fit with a prompt different from every test prompt
 _HO_TWO=("{A} is tied to ","The one tied to {A} is ")
@@ -50,14 +54,10 @@ _CONC_REV=("So {C} is connected to {A}.","There is a connection between {C} and 
 _CONC_CF=("So {A} is connected to ","There is a connection between {A} and ","Among the connections of {A} is ","Follow the links from {A} and you reach ")
 def _nslots(cfg):
     """slots the router may open (infer_slots; default: one per domain)"""
+    from platypus.config import PILE_DOMAINS
     return max(len(PILE_DOMAINS),int(getattr(cfg,"infer_slots",0) or 0))
 LOG2=math.log(2)
 _FAILS=[]                                    # issue #28: every print-and-continue exception handler records here; the run summary prints FAILURES: n
 def _fail(where):
     import sys as _s9
     e_=_s9.exc_info()[1]; _FAILS.append((where,type(e_).__name__ if e_ is not None else '?',str(e_)[:160] if e_ is not None else ''))
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    'PILE_DOMAINS': 'platypus.config',
-}

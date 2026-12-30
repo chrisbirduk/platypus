@@ -109,6 +109,7 @@ def _phase_report(orig_,tt_):
     _PHASE_T.clear(); _PHASE_M.clear()
 def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
     """timing wrapper: wall time of the whole sleep and of the linking step"""
+    from platypus.inference.readouts import _cai_report, _cai_score
     t0_=__import__('time').time(); _INF['t_link']=0.0; gd_=_gpu_gb(); _PHASE_PK[0]=0; _PHASE_FREE[0]=int(getattr(cfg,'inf_sleep_phase_free',0)); ph9_=_phase_wrap(int(getattr(cfg,'inf_sleep_phases',1)))
     try:                                                                        # READOUT: visits per TRUE domain, so UPDATED probes are scored only after a revisit
         S9v_=_inf_store(model); td9_=int(model.__dict__.get('_s2t',{}).get(int(ts),int(t))); vv9_=int(model.__dict__.get('_visit',0))
@@ -200,6 +201,13 @@ def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
             tt_=__import__('time').time()-t0_; print(f"  [inference TIMING] sleep {tt_:.1f}s: linking (one-scan / bridges) {_INF.get('t_link',0.0):.1f}s, everything else (facts, REM, store writes, audit, replay, readouts) {tt_-_INF.get('t_link',0.0):.1f}s",flush=True)
 def _inf_sleep_body(model,cfg,t,ts,vals,olds_,S_slot):
     """after a visit: infer on the store, verify, consolidate the conclusions (planted alone into kept verified windows), report"""
+    from platypus.inference.audit import _inf_hyp, _inf_use
+    from platypus.inference.jepa import _inf_isotropy, _inf_jepa, _jd_train, _jepa_emb1
+    from platypus.inference.mixing import _inf_mix
+    from platypus.inference.need import _inf_sofl
+    from platypus.inference.readouts import _inf_score1
+    from platypus.inference.rem import _inf_facts, _inf_rem, _inf_rules, inf_self
+    from platypus.inference.selftaught import _compact, _inf_remgen
     _inf_sync(cfg,'sleep start'); model.__dict__['_jx_vo']=(vals,olds_,t)
     if not model.__dict__.get('_first_visit',True): _INF.setdefault('revis',set()).add(int(t))   # (readout truth only: which domains were revisited)
     if int(getattr(cfg,'inf_sofl',0)): _inf_sofl(model,cfg,t,ts,vals,olds_,S_slot)
@@ -666,6 +674,10 @@ def _inf_sleep_body(model,cfg,t,ts,vals,olds_,S_slot):
 @torch.no_grad()
 def _inf_mem_write(model,cfg,t,ts,vals,olds_,S_slot,S_,allc_,ring_,kept_,Lr_,R_,kc_,ka_,filler,fwd,rs_,dev_,b0_,o0_,nb_):
     """cg20h: write the verified conclusions into the fast store (delta rule on the residual), with do-no-harm anchor writes"""
+    from platypus.inference.audit import _inf_audit, _inf_conc_fade, _inf_prune
+    from platypus.inference.readouts import _inf_score_batch, _inf_xfer
+    from platypus.inference.rem import _inf_rem
+    from platypus.inference.selftaught import _inf_free
     _infm_init(model,cfg); was_=model.training; model.eval(); beta_=float(getattr(cfg,'inf_mem_beta',0.5)); fa_=float(getattr(cfg,'inf_mem_nofill',0.5))
     _MW['on']=bool(torch.cuda.is_available() and int(getattr(cfg,'inf_sleep_phases',1))); _MW['m']={}; _mw_mark('entry')
     def feats(X_,d_):
@@ -936,31 +948,3 @@ def _inf_mem_write(model,cfg,t,ts,vals,olds_,S_slot,S_,allc_,ring_,kept_,Lr_,R_,
           f"|M| {float(_INFM['M'].norm()):.1f}{ainfo_} | trunk weight sum {float(sum(p0_.detach().double().abs().sum() for p0_ in model.parameters())):.6e}{' | gates '+str([round(float(g0_),2) for g0_ in _INFM['gates']]) if _INFM['key']=='slowgate' else ''}{xinfo_} | held-out BPC (store on) visited {b0_:.3f} -> {b1_:.3f}, old domains {o0_:.3f} -> {o1_:.3f}"
           +(f" | WORDINGS (inf_conc_wordings_store) store rows so far {model.__dict__.get('_nwords',0)}" if int(getattr(cfg,'inf_conc_wordings_store',0)) else ""),flush=True)
     if int(cfg.inf_eval_every)>0 and (int(model.__dict__.get('_visit',0))+1)%int(cfg.inf_eval_every)==0: inf_eval(model,cfg,S_,f"visit {int(model.__dict__.get('_visit',0))+1}")
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_cai_report': 'platypus.inference.readouts',
-    '_cai_score': 'platypus.inference.readouts',
-    '_compact': 'platypus.inference.selftaught',
-    '_inf_audit': 'platypus.inference.audit',
-    '_inf_conc_fade': 'platypus.inference.audit',
-    '_inf_facts': 'platypus.inference.rem',
-    '_inf_free': 'platypus.inference.selftaught',
-    '_inf_hyp': 'platypus.inference.audit',
-    '_inf_isotropy': 'platypus.inference.jepa',
-    '_inf_jepa': 'platypus.inference.jepa',
-    '_inf_lp': 'platypus.inference.selftaught',
-    '_inf_mix': 'platypus.inference.mixing',
-    '_inf_prune': 'platypus.inference.audit',
-    '_inf_rem': 'platypus.inference.rem',
-    '_inf_remgen': 'platypus.inference.selftaught',
-    '_inf_rules': 'platypus.inference.rem',
-    '_inf_score1': 'platypus.inference.readouts',
-    '_inf_score_batch': 'platypus.inference.readouts',
-    '_inf_sofl': 'platypus.inference.need',
-    '_inf_use': 'platypus.inference.audit',
-    '_inf_xfer': 'platypus.inference.readouts',
-    '_jd_train': 'platypus.inference.jepa',
-    '_jepa_emb1': 'platypus.inference.jepa',
-    'inf_self': 'platypus.inference.rem',
-}

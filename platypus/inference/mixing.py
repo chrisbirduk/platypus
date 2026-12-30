@@ -71,6 +71,7 @@ def _inf_mix_run(model,cfg,S_,ts):
     """MIXING WITHOUT A BRIDGE (cg20z lab): pair new sentences with stored ones (random mixing, and the trunk's own nearest neighbours),
     splice them both ways, and keep a pair only if EACH side makes the other cheaper for the trunk - beyond a random sentence in the same
     place, counting only bytes that are not a shared word (no credit for copying) - by at least inf_mix_bits on the weaker side (symmetry)"""
+    from platypus.inference.jepa import _jd_pair_gain, _jd_scores, _jepa_emb, _tfidf_sim, _time_w
     it_=S_['it']; rs_=np.random.RandomState(1000+int(model.__dict__.get('_visit',0)))
     ml9_=int(getattr(cfg,'inf_mix_minlen',24))                                   # cg24: short fragments ('Mark; the First Epistle of St.') made easy false matches
     ok9_=lambda i_: it_[i_].get('k')=='real' and not it_[i_].get('gone') and not it_[i_].get('sup') and len(it_[i_]['s'])>=ml9_
@@ -526,12 +527,3 @@ def _inf_mix_run(model,cfg,S_,ts):
           f"weaker-side gain median {float(np.median(gm_)) if gm_ else float('nan'):.1f} bits; copying adds {cp_:.1f} bits per pair on average | accepted: {fm_(na_)} | all tested: {fm_(nt_)}",flush=True)
     for a_,b_,src_,gA_,gB_ in sorted(acc_,key=lambda z_: -min(z_[3],z_[4]))[:3]:
         print(f"    MIX ({src_}, {gA_:.1f}/{gB_:.1f} bits, {rel_(a_,b_)}): {T_(a_)[:70]!r} <> {T_(b_)[:70]!r}",flush=True)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_jd_pair_gain': 'platypus.inference.jepa',
-    '_jd_scores': 'platypus.inference.jepa',
-    '_jepa_emb': 'platypus.inference.jepa',
-    '_tfidf_sim': 'platypus.inference.jepa',
-    '_time_w': 'platypus.inference.jepa',
-}

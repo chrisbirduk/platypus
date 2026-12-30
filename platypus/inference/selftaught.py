@@ -148,6 +148,7 @@ def _inf_remgen(model,cfg,S_,ts,S_slot):
     and continues 'So A is connected to' by itself; a DECOY run swaps in another chain's first premise (A no longer linked) - composition =
     right answers with the true premise MINUS right answers with the decoy (copying the last name scores in both). Answers the model got right
     with the true premise become dream rows (its OWN inferences), replayed with inf_remgen_dream."""
+    from platypus.inference.rem import _inf_gen
     it_=S_['it']; rs_=np.random.RandomState(31+int(model.__dict__.get('_visit',0))); L0_=int(cfg.seq_len)
     lv_=[c_ for c_ in S_.get('conc',[]) if not c_.get('freed') and isinstance(c_.get('src'),tuple) and isinstance(c_.get('A'),str)]
     if len(lv_)<4: return
@@ -223,8 +224,3 @@ def _mix_mask(ctx_,tgt_,keep_=None):
     for w_ in _UWORD.finditer(tgt_):
         if w_.group(0) in sh_: k_[w_.start():w_.end()]=False
     return k_
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_inf_gen': 'platypus.inference.rem',
-}

@@ -172,6 +172,7 @@ def _inf_rules(cfg,S_,vis0_):
     phrases sharing subjects; score each by the bits it saves on held-out evidence (leave-one-out two-part code); keep a fixed-size pool of
     the best; APPLY only confident rules that reach a fraction of the going rate (median gain of rules that save bits): derived facts
     'A q B' are added to the fact records, so NREM replay writes them into the fast store. Derived facts die with their source."""
+    from platypus.inference.qtime import _INF_PARA
     F_=S_.get('facts') or []; K_=S_.setdefault('fkey',{})
     for f_ in F_:                                                               # a derived fact whose source was freed (superseded) is freed too
         if f_.get('derived') and not f_.get('freed') and K_.get(f_['srcf'],{}).get('freed'): f_['freed']=True
@@ -285,8 +286,3 @@ def _inf_rem(model,cfg,S_,S_slot,n_,tag_,shadow_=False):
           f"{st_['prop']} proposals, {st_['abst']} abstained (margin {m_} nats), {st_['known']} already known"+(f", {st_.get('conf',0)} held back (belief not yet resolved; probe-wrong among them {st_.get('cw',0)})" if int(getattr(cfg,'inf_rem_conflict',0)) else "")+f" | ACCEPTED grounded {st_['acc']} (probe-true {st_['at']}, probe-wrong {st_['aw']}) | "
           f"hypotheses (ungrounded, not written) {st_['hyp']} (probe-true {st_['ht']}, probe-wrong {st_['hw']}) | facts recorded {len(F_)} | probe chains found so far: two-hop {f2_}/{len(t2_)//2}",flush=True)
     return out_
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_INF_PARA': 'platypus.inference.qtime',
-}

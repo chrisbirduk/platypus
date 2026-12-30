@@ -61,7 +61,7 @@ class CheckpointModuleState(unittest.TestCase):
         self.assertFalse(self.ck._keep_live(PREM, '_PM'))                 # run state, despite sharing a name with no checkpoint name
         self.assertTrue(self.ck._keep_live('platypus.layers', '_FLA'))
         self.assertFalse(self.ck._keep_live('platypus.conduit', '_FLA'))   # the same name elsewhere is saved
-        self.assertTrue(self.ck._keep_live('platypus.sampler', '_LATE'))   # '*': every module
+        self.assertTrue(self.ck._keep_live('platypus.common', '_PKG_MODULES'))
 
     def test_premises_store_is_saved_and_restored(self):
         self.prem._PM.update(rti={('A', 'C'): {'judged': 1}}, ndv_now=3)

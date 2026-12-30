@@ -179,6 +179,7 @@ def stream_generate(model, cfg, olds, n_steps):
 def rec_sample_mix(TT, ra, rb, da, db, T, temp, gen, w, start=10, prompt=None, mode='mix', tgt_T=None):
     """BLENDED STRANDS: every byte sampled from w p_A + (1-w) p_B, two teachers (roles ra / rb, heads da[i] / db[i] per row) each with its
     own recurrent state (one shared state when both rows use the same teacher weights: only the heads differ)."""
+    from platypus.ngrams import _hist_push
     model=TT.model; n=len(da); dev=model.embed.weight.device; cap=model.heads[da[0]].cap
     Wa=torch.stack([model.heads[d].weight.detach() for d in da]); ba=torch.stack([model.heads[d].bias.detach() for d in da])
     Wb=torch.stack([model.heads[d].weight.detach() for d in db]); bb=torch.stack([model.heads[d].bias.detach() for d in db])
@@ -555,9 +556,3 @@ def dream_refresh(model, cfg, dom_id, d, n):
     pool=model.__dict__.setdefault('_dreams',{}).setdefault(d,[])
     _ol=list(getattr(model,'_olds',None) if getattr(model,'_olds',None) is not None else range(dom_id))
     pool.extend(list(x)); del pool[:-(cfg.dream_n)]
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_hist_push': 'platypus.ngrams',
-    'run': 'platypus.runner',
-}

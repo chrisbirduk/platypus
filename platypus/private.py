@@ -162,6 +162,7 @@ def _ngp_look(E,ix,m_):
     if len(sel[0])==0: return v
     v=v.clone(); v[sel]=E(ix[sel]); return v
 def ngp_vec(model,x,d):
+    from platypus.ngrams import _cols, _ngram_idx
     T=model.__dict__.get('_ngp')
     if T is None: return 0.0
     cols=_cols(x,max(model.cfg.ngp)); out=0.0; m_=_NGPD.get('m')
@@ -170,9 +171,3 @@ def ngp_vec(model,x,d):
     if O is not None:
         for (n,j),E in O: out=out+_ngp_look(E,_ngram_idx(cols,n,E.num_embeddings,7+j),m_)
     return out.detach() if (_NGPD['on'] and torch.is_tensor(out)) else out
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_cols': 'platypus.ngrams',
-    '_ngram_idx': 'platypus.ngrams',
-}

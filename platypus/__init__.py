@@ -54,20 +54,25 @@ The package is the GPU build split into modules; python -m platypus runs it (see
 #   further optimisation (evaluation frequency, store writes, data loading and generation speed) before wider use.
 # =====================================================================================================================
 
-import importlib as _il, sys as _sys
-MODULES = ('common', 'config', 'gating', 'protection', 'private', 'slots', 'layers', 'capacity', 'sampler', 'dream_bank', 'ngrams', 'model', 'meta', 'diagnostics', 'importance', 'data', 'heads', 'train', 'orth', 'conduit', 'inference.store', 'inference.units', 'inference.probes', 'inference.sentences', 'inference.links', 'inference.infer', 'inference.evaluate', 'inference.ledger', 'inference.decay', 'inference.closed_form', 'inference.sleep', 'inference.readouts', 'inference.selftaught', 'inference.mixing', 'inference.jepa', 'inference.rem', 'inference.qtime', 'inference.audit', 'inference.need', 'losses', 'checkpoint', 'runner', 'profiling', 'inference.residual', 'inference.selcmp', 'inference.openread', 'inference.namemem', 'inference.carry', 'inference.distill', 'inference.compress', 'inference.latentjudge', 'inference.sticky')
+import importlib as _il
+MODULES = ('common', 'config_sections', 'config', 'state', 'gating', 'protection', 'private', 'slots', 'layers', 'capacity', 'sampler', 'dream_bank', 'ngrams', 'model', 'meta', 'diagnostics', 'importance', 'data', 'heads', 'train', 'orth', 'conduit', 'inference.store', 'inference.units', 'inference.probes', 'inference.sentences', 'inference.links', 'inference.infer', 'inference.evaluate', 'inference.ledger', 'inference.decay', 'inference.closed_form', 'inference.sleep', 'inference.readouts', 'inference.selftaught', 'inference.mixing', 'inference.jepa', 'inference.rem', 'inference.qtime', 'inference.audit', 'inference.need', 'losses', 'checkpoint', 'runner', 'profiling', 'inference.residual', 'inference.selcmp', 'inference.openread', 'inference.namemem', 'inference.carry', 'inference.distill', 'inference.compress', 'inference.latentjudge', 'inference.sticky')
 _loaded = [_il.import_module('platypus.' + m_) for m_ in MODULES]
-# link the names each module uses at run time from modules that load after it
-for m_ in _loaded:
-    for n_, p_ in getattr(m_, '_LATE', {}).items(): setattr(m_, n_, getattr(_sys.modules[p_], n_))
-from platypus import common as _common, _order as _ord
+from platypus import common as _common
 _common._PKG_MODULES[:] = _loaded
-_common._PKG_ORDER[:] = [(_sys.modules['platypus.' + m_], n_) for m_, n_ in _ord.ORDER]
 from platypus import profiling as _profiling
 _profiling._label_regions()
 import os as _os
 if _os.environ.get('PLATYPUS_FNTIME','0')!='0': _profiling._time_functions()
 from platypus import presets
-from platypus.config import Config, _CONFIG_DEFAULTS
+from platypus.config import (
+    Config,
+    DiagConfig,
+    InferenceConfig,
+    ModelConfig,
+    OptimConfig,
+    ReplayConfig,
+    _CONFIG_DEFAULTS,
+)
+from platypus.state import MemoryState, RunState
 from platypus.data import set_stream_source
 from platypus.runner import run

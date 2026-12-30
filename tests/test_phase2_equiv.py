@@ -16,43 +16,31 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 
-def test_pruned_modules_absent_and_order_consistent():
-    """Retired dead modules are removed and every _order.py entry maps to an existing module file."""
+def test_pruned_modules_absent_and_modules_consistent():
+    """Retired dead modules and single-file export scaffolding are removed and MODULES files all exist."""
     removed = [
         "platypus/inference/smf.py",
         "platypus/inference/reltype.py",
         "platypus/inference/gaussdrift.py",
         "platypus/inference/supmem.py",
         "platypus/inference/jindex.py",
+        "platypus/_order.py",
+        "scripts/export_single_file.py",
     ]
     for rel in removed:
         assert not os.path.exists(os.path.join(ROOT, rel)), f"expected {rel} to be removed"
 
-    with open(os.path.join(ROOT, "platypus", "_order.py"), encoding="utf-8") as f:
-        order_tree = ast.parse(f.read())
-    order_assign = [n for n in order_tree.body if isinstance(n, ast.Assign)]
-    order = ast.literal_eval(order_assign[0].value)
-
-    seen_mods = {}
-    for mod, sym in order:
-        parts = mod.split(".")
-        fp = os.path.join(ROOT, "platypus", *parts) + ".py"
-        assert os.path.exists(fp), f"_order.py references missing module platypus.{mod}"
-        if mod not in seen_mods:
-            with open(fp, encoding="utf-8") as f:
-                t = ast.parse(f.read())
-            names = set()
-            for n in t.body:
-                if isinstance(n, (ast.FunctionDef, ast.ClassDef)):
-                    names.add(n.name)
-                else:
-                    for x in ast.walk(n):
-                        if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
-                            names.add(x.id)
-            seen_mods[mod] = names
-        if sym == "_nm":
-            continue
-        assert sym in seen_mods[mod], f"_order.py symbol {sym!r} missing from platypus.{mod}"
+    with open(os.path.join(ROOT, "platypus", "__init__.py"), encoding="utf-8") as f:
+        init_tree = ast.parse(f.read())
+    mods = None
+    for n in init_tree.body:
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "MODULES" for t in n.targets):
+            mods = ast.literal_eval(n.value)
+            break
+    assert mods, "MODULES tuple missing from platypus/__init__.py"
+    for mod in mods:
+        fp = os.path.join(ROOT, "platypus", *mod.split(".")) + ".py"
+        assert os.path.exists(fp), f"MODULES entry platypus.{mod} missing file {fp}"
 
 
 def _tiny_model_and_cfg():

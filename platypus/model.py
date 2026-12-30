@@ -121,6 +121,7 @@ class Model(nn.Module):
                 _COMPILED['failed']=True; print(f"  [compile] compiled forward failed ({repr(e)[:160]}); eager from now on")
         return s._features_eager(x,route,nstat)
     def _features_eager(s,x,route=None,nstat=None):
+        from platypus.conduit import _ENC_STOP, _INC
         T=x.size(1); h=s.embed(x)
         if getattr(s.cfg,'pos_emb',False) and s.pos.weight.requires_grad:
             h=h+s.pos(torch.arange(T,device=x.device)%s.pos.num_embeddings)
@@ -172,9 +173,3 @@ class Model(nn.Module):
     def widen_all(s, chunk):
         for b in s.blocks:
             if b.d_state < s.cfg.d_state_max: b.widen(chunk, s.embed.weight.device)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_ENC_STOP': 'platypus.conduit',
-    '_INC': 'platypus.conduit',
-}

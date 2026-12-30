@@ -22,6 +22,7 @@ def _ng_zero(model):
         if O_ is not None: O_.zero_grad(set_to_none=True)
 def _inf_sync(cfg,tag_):
     """DEBUG (inf_debug_sync): force the GPU to finish everything queued so far; an illegal memory access then surfaces HERE, naming the stage"""
+    from platypus.inference.probes import _INF
     if not int(getattr(cfg,'inf_debug_sync',0)) or not torch.cuda.is_available(): return
     torch.cuda.synchronize(); n_=_INF.setdefault('dbgn',{}); n_[tag_]=n_.get(tag_,0)+1
     if n_[tag_]<=3 or n_[tag_]%50==0: print(f"  [inference debug] GPU state OK after {tag_} (#{n_[tag_]})",flush=True)
@@ -46,6 +47,7 @@ def _infm_init(model,cfg):
                  ka=max(1,int(DX_*float(getattr(cfg,'inf_mem_act',0.02)))),g=float(getattr(cfg,'inf_mem_gain',1.0)),wz=float(getattr(cfg,'inf_mem_wz',0.5)),gthr=float(getattr(cfg,'inf_mem_gate',0.0)))
 def _infm_ids(X_):
     """key 'name': per position, the hashed id of the last complete name before it if that name is in the store (else -1: no correction)"""
+    from platypus.inference.units import _INF_NAME, _UEVT, _UNITS
     Xc_=X_.detach().to('cpu',torch.uint8).numpy(); out_=np.full(Xc_.shape,-1,np.int64); nm_=_INFM['names']
     for r_ in range(Xc_.shape[0]):
         if not _UNITS.get('on'):
@@ -143,6 +145,7 @@ def _model_fwd_m(s,x,domain=0):
     return _Model_fwd0(s,x,domain)
 Model.forward=_model_fwd_m
 def _infm_head_corr(x,lg_=None):
+    from platypus.inference.probes import _INF
     X_=_INFM['X']
     if X_ is None or x.dim()!=3 or X_.dim()!=2 or X_.shape[0]!=x.shape[0] or X_.shape[1]<x.shape[1] or X_.device!=x.device: return 0.0   # only full (rows, positions, features) reads aligned with the stashed bytes
     K_,id_=_infm_keys(x,X_[:,-x.shape[1]:],lg_); x=K_
@@ -178,11 +181,3 @@ def bpc(model,get,domain,n=15,skip=0):
     sv_=_INFM['on']; _INFM['on']=bool(_INFM['bpc_on'])
     try: return _bpc_w0(model,get,domain,n,skip)
     finally: _INFM['on']=sv_
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_INF': 'platypus.inference.probes',
-    '_INF_NAME': 'platypus.inference.units',
-    '_UEVT': 'platypus.inference.units',
-    '_UNITS': 'platypus.inference.units',
-}

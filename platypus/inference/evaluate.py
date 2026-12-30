@@ -38,6 +38,7 @@ from platypus.inference.infer import (
 
 def inf_eval(model,cfg,S_,tag):
     """probe recall from the weights; with a fast store (cg20h) also WITH the store active"""
+    from platypus.inference.qtime import inf_qtime2, inf_qtime3, inf_splice
     _CR['df']=S_.get('df')                                                      # cg26m CUE REPAIR: word frequencies (a common lower-case word is never a name)
     _inf_sync(cfg,'eval start'); _INF['corr']=False; r_=_inf_eval1(model,cfg,S_,tag); _inf_sync(cfg,'eval from the weights')
     if _INFM['M'] is not None and _INFM['mu'] is not None:
@@ -101,6 +102,9 @@ def inf_eval(model,cfg,S_,tag):
 @torch.no_grad()
 def _inf_eval1(model,cfg,S_,tag):
     """probe recall FROM THE WEIGHTS (no context): one-hop, two-hop ('So A is connected to'), typed two-hop, three-hop; 19 distractor names"""
+    from platypus.inference.audit import _inf_abstain_sources, _inf_heldout
+    from platypus.inference.qtime import _INF_PARA
+    from platypus.inference.readouts import _score_norm
     ch_=inf_probes(cfg); dev_=model.embed.weight.device; was_=model.training; model.eval(); rs_=np.random.RandomState(77)
     alln_=[n_ for c_ in ch_ for n_ in c_['names']]; res={}
     def score(prompts,cands,slot):
@@ -489,6 +493,7 @@ def _inf_eval1(model,cfg,S_,tag):
     return res
 def _inf_lps(model,cfg,prompt_,cands_,slot_,store_,dec_=False,raw_=False):
     """cg26g: summed log-probability of each candidate completion (as _inf_score1, which returns only the argmax)"""
+    from platypus.inference.readouts import _SCORE_LEN, _score_norm
     seqs=[(prompt_+c_+'.').encode('latin-1')[-max(int(cfg.seq_len),_SCORE_LEN['n']):] for c_ in cands_]; L_=max(len(s_) for s_ in seqs); dev_=model.embed.weight.device
     X_=torch.zeros(len(seqs),L_,dtype=torch.long,device=dev_)
     for j_,s_ in enumerate(seqs): X_[j_,:len(s_)]=torch.tensor(list(s_),device=dev_)
@@ -508,6 +513,7 @@ def _cls_measure(model,cfg,S_slot):
     STORE HANDOVER - conclusions tracked across sleeps; one answered with the store off, with a margin, at 3 sleeps running is RELEASED
     (inf_release: erased from the fast store at the next store write, kept in trunk replay); a released one that fails store-off at 2 sleeps
     running is RESTORED (written back) - a small form of reconsolidation"""
+    from platypus.inference.decay import _hl_model, _hl_x
     if not int(getattr(cfg,'inf_tgrad',0)): return
     S_=_inf_store(model)
     if int(getattr(cfg,'inf_delete',0)) and S_.get('conc'):                    # cg26h PURGE: a deleted conclusion whose side links (link graph, LM side) have been given back
@@ -654,6 +660,7 @@ def _rem_rel(s_):
     return None
 def _jd_embed(model,cfg,txts_,norm_=True):
     """cg26l: (JEPA embedding, standardised trunk code) of each text, both unit length; (None, None) before the selector is trained"""
+    from platypus.inference.jepa import _jd_codes
     SH_=model.__dict__.get('_jdS'); E_=model.__dict__.get('_jdenc')
     if SH_ is None or E_ is None or not txts_: return None,None
     g_,gt_,Pq_,_=SH_; mu_,sd_,V_=E_; Z_=[]; Y0_=[]
@@ -675,6 +682,7 @@ def _lidar(Z_,G_):
 def _jd_lidar(model,cfg,S_):
     """cg26l LiDAR READOUT (label-free; readout only): surrogate classes = linked pairs (two premises of a verified conclusion, or facts that chain
     through a shared entity), the two passages = its two views. LiDAR and RankMe of the JEPA embedding against the trunk codes it reads"""
+    from platypus.inference.jepa import _jd_pairs
     P_=_jd_pairs(S_,np.random.RandomState(4343+int(model.__dict__.get('_visit',0))),512)
     P_=[(a_,b_) for a_,b_ in P_ if a_.strip()!=b_.strip()][:int(getattr(cfg,'inf_jd_lidar_n',256))]
     if len(P_)<16: print(f"  [inference JEPA DREAMS | LiDAR] skipped: {len(P_)} linked pairs",flush=True); return
@@ -687,6 +695,7 @@ def _jd_lidar(model,cfg,S_):
     print(f"  [inference JEPA DREAMS | LiDAR] {len(P_)} linked pairs as surrogate classes (2 views each) | "+" | ".join(out_),flush=True)
 def _plat_pairs(S_,cfg):
     """the fixed probe: linked pairs in their own hash bucket (the JEPA uses buckets 0 and 1), frozen once chosen, topped up to inf_plat_n"""
+    from platypus.inference.jepa import _jd_pairs
     import zlib as _zl
     P0_=S_.setdefault('_plat',[]); n_=int(getattr(cfg,'inf_plat_n',64))
     if len(P0_)<n_:
@@ -698,6 +707,7 @@ def _plat_pairs(S_,cfg):
             P0_.append((a_,b_)); hv_.add(k_)
     return P0_
 def _plat_codes(model,P_,grad_=False):
+    from platypus.inference.jepa import _jepa_emb1
     A_=_jepa_emb1(model,[a_ for a_,_ in P_],grad_).float(); B_=_jepa_emb1(model,[b_ for _,b_ in P_],grad_).float()
     mu_=torch.cat([A_,B_]).mean(0,keepdim=True); A_=F.normalize(A_-mu_,dim=-1); B_=F.normalize(B_-mu_,dim=-1)
     M_=A_@B_.T; n_=len(P_); dg_=M_.diagonal(); sep_=dg_.mean()-(M_.sum()-dg_.sum())/max(1,n_*n_-n_)
@@ -721,6 +731,7 @@ def _plat_select(model,cfg,S_,S_slot):
     """cg26l PLATONIC SELECTION: first-order effect of one training step on each dream candidate (its row through the trunk, store off):
     s1 = -cos(g_pair, grad separation) > 0 -> the step brings linked passages together relative to unlinked ones;
     s2 =  cos(g_pair, grad real-text loss) > 0 -> the step also lowers loss on stored real text of all domains"""
+    from platypus.inference.closed_form import _ws_batch, _ws_eager, _ws_run
     MX_=S_.get('mixtxt') or []; P_=_plat_pairs(S_,cfg); vis_=int(model.__dict__.get('_visit',0))
     if len(MX_)<8 or len(P_)<16: print(f"  [inference PLATONIC SELECTION] skipped: {len(MX_)} dream pairs, {len(P_)} probe pairs",flush=True); return
     prm_=[p_ for b_ in model.blocks for p_ in b_.parameters() if p_.requires_grad]
@@ -760,6 +771,7 @@ def _rem_exam(model,cfg,S_,S_slot):
       WRONG   another name preferred by the margin -> a conflict between cortex and store (logged by kind; replayed x3)
       UNSURE  neither -> NREM priority (replayed x2; dream pairs holding its names drawn x3)
     Half the sample re-examines earlier ones (oldest exam first), so the readout shows what became of each category"""
+    from platypus.inference.rem import _inf_gen, _inf_nm1
     allc_=S_.get('conc',[]); lv_=[c_ for c_ in allc_ if not c_.get('freed') and isinstance(c_.get('C'),str) and isinstance(c_.get('A'),str)]
     vis_=int(model.__dict__.get('_visit',0)); S_['_ex_names']=set(); S_['_ex_v']=vis_
     if len(lv_)<5: print(f"  [inference REM SELF-EXAM] skipped: {len(lv_)} live conclusions",flush=True); return
@@ -812,6 +824,7 @@ def _rem_analogy(model,cfg,S_,S_slot):
     name but has the same relation structure, by relation vectors r = e(second) - e(first): partners maximise cos(r_i, r_j). Spaces compared on
     the same candidates: JEPA embedding, trunk code, non-name word overlap, random. Truth (readout only): the relation phrases of templated
     facts - same pattern (r0, r1). The chosen space's pairs are dreamed as 'link_i link_j' with link_j as the target (inf_rem_ana_dream)"""
+    from platypus.inference.selftaught import _compact
     it_=S_['it']; df_=S_.get('df',{}); dm_=int(cfg.inf_df); L_=[]; sn_=set()
     for c_ in S_.get('conc',[]):
         if c_.get('freed') or not isinstance(c_.get('src'),tuple) or len(c_['src'])!=2: continue
@@ -883,26 +896,3 @@ def _rem_analogy(model,cfg,S_,S_slot):
           f"trunk space: {score_(Pt_)} | non-name word overlap: {score_(Pw_)} | random partner: same pattern {np.mean(ch_) if ch_ else float('nan'):.2f} | "
           f"dreamed from {sp_}: {nd_} analogy rows added ({len(A_)} held)"+("" if float(getattr(cfg,'inf_rem_ana_dream',0.0))>0 else " | readout only"),flush=True)
     for e_ in eg_: print(f"    [inference REM ANALOGY e.g. JEPA] {e_}",flush=True)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_INF_PARA': 'platypus.inference.qtime',
-    '_SCORE_LEN': 'platypus.inference.readouts',
-    '_score_norm': 'platypus.inference.readouts',
-    '_compact': 'platypus.inference.selftaught',
-    '_hl_model': 'platypus.inference.decay',
-    '_hl_x': 'platypus.inference.decay',
-    '_inf_abstain_sources': 'platypus.inference.audit',
-    '_inf_gen': 'platypus.inference.rem',
-    '_inf_heldout': 'platypus.inference.audit',
-    '_inf_nm1': 'platypus.inference.rem',
-    '_jd_codes': 'platypus.inference.jepa',
-    '_jd_pairs': 'platypus.inference.jepa',
-    '_jepa_emb1': 'platypus.inference.jepa',
-    '_ws_batch': 'platypus.inference.closed_form',
-    '_ws_eager': 'platypus.inference.closed_form',
-    '_ws_run': 'platypus.inference.closed_form',
-    'inf_qtime2': 'platypus.inference.qtime',
-    'inf_qtime3': 'platypus.inference.qtime',
-    'inf_splice': 'platypus.inference.qtime',
-}

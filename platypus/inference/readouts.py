@@ -34,6 +34,7 @@ from platypus.inference.closed_form import (
 
 
 def inf_final_bpc(model,cfg,vals,S_):
+    from platypus.inference.need import inf_need_report
     inf_need_report(model)
     """end of run: every domain's held-out BPC with the fast store OFF (weights only) and ON (same model): its direct cost"""
     if _INFM['M'] is None or _INFM.get('mu') is None: return
@@ -69,6 +70,7 @@ def _inf_dual_probe(model,cfg):
     the model with the fast store (exact byte keys) - a distribution over 10 candidates from its log-probs. OVERLAPPING pathway: the link memory
     (spelling-aware codes) - strengths of the candidates as partners of the cue (direct, plus by path through its strongest partners), turned
     into a distribution. DUAL: (i) product of the two distributions; (ii) whichever pathway is more confident (higher top probability)."""
+    from platypus.inference.selftaught import _inf_lp
     S0_=_inf_store(model); rs_=np.random.RandomState(9191); bt_=float(getattr(cfg,'inf_dual_beta',4.0))
     cm_={frozenset((c_['A'],c_['C'])) for c_ in S0_['conc'] if not c_.get('freed')}
     ch_=[c_ for c_ in inf_probes(cfg) if len(c_['names'])==3 and not c_.get('upd') and frozenset((c_['names'][0],c_['names'][2])) in cm_][:40]
@@ -273,6 +275,7 @@ def _run_ceilings(model,cfg,nm,sl0_,acc,candn,rs_):
     try: _run_ceilings0(model,cfg,nm,sl0_,acc,candn,rs_)
     finally: _SCORE_LEN['n']=0
 def _run_ceilings0(model,cfg,nm,sl0_,acc,candn,rs_):
+    from platypus.inference.jepa import _inf_ceiling2
     if int(getattr(cfg,'inf_ceiling2',0)):
         _gpu_mem_report('before CEILING LONG')
         for lean_ in ((1,) if torch.cuda.is_available() else (0,1)):            # 9 Nov: LEAN first on the GPU (tensors of 4M+ numbers fixed, no optimizer state for them):
@@ -354,6 +357,7 @@ def _inf_conc_row(c_,Lr_,filler,rs_,fa_):
 def _inf_xfer(model,cfg,t,ts,vals,olds_,S_slot,S_,allc_,ring_,Lr_,kc_,ka_,R_,filler,fwd,rs_,dev_,nb_,fa_):
     """STORE -> WEIGHTS TRANSFER (cg20 test 2): 'teach' = small steps of KL(pre-sleep weights + store || weights) on conclusion rows, anchors
     KL(pre-sleep weights || weights) on recent windows; 'brake' = the same, rolled back if store-off held-out BPC rises more than inf_xfer_eps"""
+    from platypus.inference.audit import _inf_heldout, _inf_skill_row
     mode_=str(getattr(cfg,'inf_xfer','none')); xs_=int(getattr(cfg,'inf_xfer_steps',0)); live_=[c_ for c_ in allc_ if not c_.get('freed')]
     if mode_ not in ('teach','brake','skill') or xs_<=0 or not live_: return ''
     if mode_=='skill':                                                          # SKILL TRANSFER: worked examples (sources + conclusion) from the store, never a held-out chain
@@ -550,12 +554,3 @@ def _cai_report(model,cfg,td_,pre_,post_):
         print("  [CAI TEST | across sleep and the next wake, all so far] unsolved before the previous sleep -> solved before this one: "+' | '.join(f"{g_} {nm_} {tc_.get((g_,nm_),[0,0])[1]}/{tc_.get((g_,nm_),[0,0])[0]}" for g_ in ('primed','unprimed') for nm_ in ('store','weights')),flush=True)
     C9_['prev']=(pre_,{i_:grp(i_) for i_ in pre_})
     L_[td_]=vis_
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_inf_ceiling2': 'platypus.inference.jepa',
-    '_inf_heldout': 'platypus.inference.audit',
-    '_inf_lp': 'platypus.inference.selftaught',
-    '_inf_skill_row': 'platypus.inference.audit',
-    'inf_need_report': 'platypus.inference.need',
-}

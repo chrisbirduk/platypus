@@ -22,6 +22,7 @@ def install_cov_hooks(model, cfg):
 
 def cov_hook_block(model, cfg, li):
     """(Re-)register the running-covariance hooks of block li (needed after a widening replaces its layers)."""
+    from platypus.orth import ORTH_KEYS
     b=model.blocks[li]; H=model._cov_handles
     for key in ORTH_KEYS:
         if (li,key) in H: H[(li,key)].remove()
@@ -166,8 +167,3 @@ def apply_meta_gate(model, meta, prog):
         if b.mlp_in.weight.grad is not None: b.mlp_in.weight.grad*=gm.unsqueeze(1)
         if b.mlp_in.bias.grad is not None: b.mlp_in.bias.grad*=gm
         if b.mlp_out.weight.grad is not None: b.mlp_out.weight.grad*=gm.unsqueeze(0)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    'ORTH_KEYS': 'platypus.orth',
-}

@@ -30,6 +30,7 @@ def _ws_eager(model):
         if cmp_ is not None: _COMPILED[id(model)]=cmp_
     return back_
 def _ws_batch(model,txts_):
+    from platypus.inference.jepa import cfg_seq_
     L0_=int(cfg_seq_(model)); dev_=model.embed.weight.device; bs_=[t_[:L0_] for t_ in txts_]; L1_=max(8,max(len(b_) for b_ in bs_))
     if _vec_on(model) and all(isinstance(b_,(bytes,bytearray)) for b_ in bs_):  # kra179: the same padded batch built on the CPU and copied ONCE
         Xn_=np.full((len(bs_),L1_),32,dtype=np.int64); Mn_=np.zeros((len(bs_),L1_),dtype=np.float32)   #   (was one host-to-device copy per row:
@@ -101,6 +102,7 @@ def _cf_layer_states(model,c_,S_slot):
 @torch.no_grad()
 def _cf_layer_states_batch(model, cs_, S_slot, chunk=64):
     """batched equivalent of _cf_layer_states: mean hidden state over answer positions at every block output"""
+    from platypus.inference.jepa import cfg_seq_
     L0_=int(cfg_seq_(model)); by_sl_={}
     for idx_,c_ in enumerate(cs_):
         pr_=f"So {c_['A']} is connected to ".encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace')
@@ -125,6 +127,7 @@ def _cf_layer_states_batch(model, cs_, S_slot, chunk=64):
 def _cf_capture_batch(model, cap_, specs, want_z=False, chunk=64):
     """batched capture of mlp_out input K (via cap_) and optional head-input z0 (via _HCAP) for specs=[(slot, txt, p0, p1), ...].
     When p0 is None, captures all non-padding positions (M[j, 1:] > 0, matching single-item M[0, :-1] > 0)."""
+    from platypus.inference.jepa import cfg_seq_
     L0_=int(cfg_seq_(model)); by_sl_={}
     for idx_,(sl_,txt_,p0_,p1_) in enumerate(specs):
         by_sl_.setdefault(int(sl_),[]).append((idx_,txt_,p0_,p1_))
@@ -206,6 +209,7 @@ def _cf_diag(model,cfg,lv_,mo_,cap_,S_slot,vis_):
     """CF DECAY DIAGNOSTIC (readout only, inf_cf_diag 1): for each edited conclusion, the output change its own edit made on its own key
     (its signal, 1.00 when written) and the change along that signal since, split exactly into ordinary training (the rest of the matrix),
     later edits (the accumulated edits) and key drift (the layers below now give another key): k1 W1 - k0 W0 = (k1-k0) W1 + k0 (B1-B0) + k0 (E1-E0)"""
+    from platypus.inference.jepa import cfg_seq_
     D_=[c_ for c_ in lv_ if c_.get('_cfd') is not None]
     if not D_: return
     W_=mo_.weight.detach().float(); E0_=model.__dict__.get('_cf_E'); E_=E0_.to(W_.device).float() if E0_ is not None else torch.zeros_like(W_); B_=W_-E_
@@ -235,6 +239,7 @@ def _cf_apply(model,cfg,S_,vals,olds_,t,ts,S_slot):
     """cg26l CLOSED-FORM CONSOLIDATION APPLIED (see _ws_closed_form for the edit): conclusions not yet edited (newest first, up to inf_cf_n)
     are written in one least-squares step dW = R^T K (K^T K + lam n C0)^-1 into block inf_cf_layer's MLP output; the edit is KEPT at scale
     inf_cf_scale if visited and old-domain BPC rise by at most inf_cf_brake, else tried at half and a quarter, else rolled back"""
+    from platypus.inference.jepa import cfg_seq_
     allc_=S_.get('conc',[]); lv_=[c_ for c_ in allc_ if not c_.get('freed') and isinstance(c_.get('C'),str) and isinstance(c_.get('A'),str)]
     vis_=int(model.__dict__.get('_visit',0)); Cp_=[c_['C'] for c_ in lv_]; rs_=np.random.RandomState(8282+vis_); ne_=int(getattr(cfg,'inf_cf_n',32))
     tw_=lambda L_,pt_="So {A} is connected to ": _ws_twohop(model,cfg,L_,Cp_,S_slot,np.random.RandomState(3),pt_)
@@ -532,6 +537,7 @@ def _ws_direction(model,cfg,S_,vals,olds_,t,ts,S_slot):
     """cg26k DOMINANT-DIRECTION DIAGNOSTIC (after the weight-space-programming Qwen fix, where one direction written by two MLP layers caused
     looping): the top principal direction u of the trunk's passage codes; how much of it each block's mixer and MLP write; then, on a copy and
     restored, that direction removed from what the largest writer writes (W <- (I - a u u^T) W): code rank, top-direction share and BPC"""
+    from platypus.inference.jepa import _jx_effrank
     it_=S_['it']; rl_=[x_ for x_ in it_ if x_.get('k')=='real' and not x_.get('gone') and len(x_['s'])>=40]
     if len(rl_)<64: print(f"  [inference DIRECTION DIAGNOSTIC] skipped: {len(rl_)} stored real sentences",flush=True); return
     rs_=np.random.RandomState(9393); tx_=[rl_[int(j_)]['s'] for j_ in rs_.choice(len(rl_),min(128,len(rl_)),replace=False)]
@@ -590,9 +596,3 @@ def _gpu_gb():
         if torch.cuda.is_available(): return (torch.cuda.max_memory_allocated()/2**30, torch.cuda.memory_reserved()/2**30)
     except Exception: pass
     return None
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_jx_effrank': 'platypus.inference.jepa',
-    'cfg_seq_': 'platypus.inference.jepa',
-}

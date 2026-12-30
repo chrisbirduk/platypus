@@ -22,6 +22,7 @@ _RECON_LAYERS=('Wk','Wv','gate','Wout','mlp_in','mlp_out')
 def _recon2_once(model, cfg, d, xd):
     """One v2 reconsolidation step on old domain d's dreams xd. Returns per-layer (weighted error ratio) and the share of
     dream tokens corrected."""
+    from platypus.orth import _subspaces
     mods=[(li,nm,getattr(model.blocks[li],nm)) for li in cfg.recon_blocks if li<len(model.blocks) for nm in cfg.recon_layers]
     cc=getattr(model,'_cur_cov',None) or {}; uc=model.__dict__.setdefault('_recon_unew',{})
     for li,nm,m in mods:
@@ -110,6 +111,7 @@ def recon_sleep(model, cfg, x, y, dom_id):
 def stale_diag(model, cfg, t):
     """Do the protected subspaces match where old domains' inputs REALLY are now? Overlap (fraction of the real subspace's
     energy directions captured) of the stored and of the dream-refreshed covariances with real validation text."""
+    from platypus.orth import _dream_cov, _input_cov, _subspaces
     vals=getattr(model,'_vals',None)
     if vals is None: return
     bt=[]
@@ -188,6 +190,7 @@ def _cka(X, Y):
 def forget_diag(model, cfg, vals, t, snaps, post, doms=None):
     """For every earlier domain d: BPC now, and the BPC change when one part is restored to its state at the end of d.
     Negative 'undo X' = restoring X recovers that much = X's later changes caused that much forgetting."""
+    from platypus.inference.store import bpc
     n=cfg.fd_batches; out={}; nb_=len(model.blocks)
     for d in (range(t) if doms is None else doms):
         sd=snaps[d]; now=bpc(model,vals[d],d,n=n); row={'now':now,'drift':now-sd.get('post',post[d])}   # same batches both times
@@ -213,11 +216,3 @@ def forget_diag(model, cfg, vals, t, snaps, post, doms=None):
                                     +(" | shared/specific rel. change (shared share): "+" ".join(f"b{i} {a:.3f}/{b_:.3f} ({c:.0%})" for i,(a,b_,c) in enumerate(r['fsplit'])) if 'fsplit' in r else ""))
     return out
 
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_dream_cov': 'platypus.orth',
-    '_input_cov': 'platypus.orth',
-    '_subspaces': 'platypus.orth',
-    'bpc': 'platypus.inference.store',
-}

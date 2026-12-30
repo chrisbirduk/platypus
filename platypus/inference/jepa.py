@@ -921,8 +921,3 @@ def _jd_scores(model,cfg,qt_,ct_):
         if lj_: q_=F.normalize(g_(enc_(_jd_codes(model,cfg,qt_))),dim=-1); k_=F.normalize(g_(enc_(_jd_codes(model,cfg,ct_))),dim=-1)
         else: q_=F.normalize(Pq_(g_(enc_(_jd_codes(model,cfg,qt_)))),dim=-1); k_=F.normalize(gt_(enc_(_jd_codes(model,cfg,ct_))),dim=-1)
     return q_@k_.T
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    'run': 'platypus.runner',
-}

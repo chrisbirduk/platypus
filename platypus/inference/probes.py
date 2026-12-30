@@ -15,6 +15,7 @@ _INF={'probes':None}
 def _inf_phrase(t): return t.split('{a} ')[1].split(' {b}')[0]
 def inf_probes(cfg):
     """the probe chains (cached): list of dicts {names:[A,B,C(,D)], rels:[phrase...], doms:[dX,dY(,dZ)], facts:[(dom, sentence)]}"""
+    from platypus.inference.qtime import _INF_PARA
     if _INF['probes'] is not None: return _INF['probes']
     if _units_on(cfg) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes':   # 1 Dec kra66-B: byte names (inference.bytenames)
         from platypus.inference.bytenames import by_install; by_install(); _UNITS['on']=True
@@ -336,8 +337,3 @@ def _inf_plant_probes(raw,cfg,d,p):
     out+=b_[j_:]
     print(f"  [inference] domain {d} pass {p}: {len(ins)} probe fact sentences planted ({len(fs_)} facts" + (f", of them {nrw_} RULE WORLD facts" if nrw_ else "") + ")")
     return bytes(out)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_INF_PARA': 'platypus.inference.qtime',
-}

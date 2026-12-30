@@ -210,6 +210,12 @@ def _tsj_w(model,cfg):
     return a_ if (a_>=0 and int(getattr(model,'_visit',0) or 0)>=1) else w_
 
 def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
+    from platypus.conduit import FOKS, _CDT, _HINT, _V97, _cdg_msg, _fm, _fok_dom, _fsum, _rs_msg, recon_loss, recon_loss_mark
+    from platypus.inference.need import ngp_step
+    from platypus.inference.sentences import inf_store_add
+    from platypus.inference.store import bpc
+    from platypus.losses import _CDR, _KLC_CLS, _MH, _cd_lrf, cd_loss
+    from platypus.profiling import _PRF, _rf
     _t_dom=time.perf_counter(); model.__dict__['_tm']={'last':None,'acc':{},'n':0,'dc0':model.__dict__.get('_dcount',0)}; model.__dict__['_tm_dream']=0.0
     # OLD DOMAINS = every domain seen so far except the current one, ordered from least to most recently visited (single pass:
     # range(dom_id), exactly as before; repeated passes: revisited domains are 'current', all others 'old')
@@ -1262,29 +1268,3 @@ def calibrate_affinity(model, cfg, n_domains, n_batches=6):
           f"affinity mean {float(asg.mean()) if len(asg) else float('nan'):.2f} range "
           f"[{float(asg.min()) if len(asg) else 0:.2f},{float(asg.max()) if len(asg) else 0:.2f}]")
     if was: model.train()
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    'FOKS': 'platypus.conduit',
-    '_CBUF': 'platypus.conduit',
-    '_CDR': 'platypus.losses',
-    '_CDT': 'platypus.conduit',
-    '_HINT': 'platypus.conduit',
-    '_KLC_CLS': 'platypus.losses',
-    '_MH': 'platypus.losses',
-    '_PRF': 'platypus.profiling',
-    '_V97': 'platypus.conduit',
-    '_cd_lrf': 'platypus.losses',
-    '_cdg_msg': 'platypus.conduit',
-    '_fm': 'platypus.conduit',
-    '_fok_dom': 'platypus.conduit',
-    '_fsum': 'platypus.conduit',
-    '_rf': 'platypus.profiling',
-    '_rs_msg': 'platypus.conduit',
-    'bpc': 'platypus.inference.store',
-    'cd_loss': 'platypus.losses',
-    'inf_store_add': 'platypus.inference.sentences',
-    'ngp_step': 'platypus.inference.need',
-    'recon_loss': 'platypus.conduit',
-    'recon_loss_mark': 'platypus.conduit',
-}

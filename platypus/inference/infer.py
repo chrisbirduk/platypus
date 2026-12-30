@@ -22,6 +22,7 @@ from platypus.inference.links import (
 
 def inf_infer(model,cfg):
     """bridge-centred chaining over the store; returns this sleep's NEW conclusions"""
+    from platypus.inference.selftaught import _inf_cond_bits, _inf_lp
     S_=_inf_store(model); df_=S_['df']; mx_=int(cfg.inf_df); new_=[]; st_={'bridges':0,'hub':0,'prop':0}
     rf_=int(getattr(cfg,'inf_conc_refresh',0)) and _UNITS.get('all'); nrt_=0
     gr_=int(getattr(cfg,'inf_graph',0)) if _UNITS.get('all') else 0; G_=S_.setdefault('graph',{}) if gr_==1 else None; vis_=int(model.__dict__.get('_visit',0)); ngn_=0; ngu_=0
@@ -622,6 +623,7 @@ def inf_idmem(model,cfg,S_,tag,D_=None):
     print(f"  [inference IDENTIFIER MEMORY | {tag}] {len(F_)} live recorded facts, {len(un_)} units | "+" | ".join(out_)+f" | unknown subjects abstained {ab_/nu_:.2f}",flush=True)
 def _cue_readout(model,cfg,S_):
     """cg26m CUE REPAIR readout: two-hop with the store on chains the system concluded, subject intact or damaged, repair off vs on"""
+    from platypus.inference.readouts import _inf_score1
     ch_=[c_ for c_ in inf_probes(cfg) if len(c_['names'])==3 and not c_.get('upd')]; rs_=np.random.RandomState(778)
     cm_={(c_['A'],c_['C']) for c_ in S_.get('conc',[]) if not c_.get('freed')}
     fd_=[c_ for c_ in ch_ if (c_['names'][0],c_['names'][2]) in cm_ or (c_['names'][2],c_['names'][0]) in cm_][:24]
@@ -672,6 +674,7 @@ def _kgx_ho(cfg,c_):
 def _kgx_readout(model,cfg,S_):
     """GRAPH INTO WEIGHTS (readout only, end of run): (1) what is lost if the store is switched off, by conclusion age; (2) what survives when everything
     the store holds about the subject is erased (a retraction the weights do not see); (3) whether the weights compose two facts they hold with no written conclusion"""
+    from platypus.inference.readouts import _inf_score1
     ch_=inf_probes(cfg); alln_=[n_ for c_ in ch_ for n_ in c_['names']]; son_=_INFM.get('M') is not None and _INFM.get('mu') is not None
     t2_,t3k_=_inf_truth(cfg); vm_={}
     for c0_ in S_['conc']:
@@ -738,10 +741,3 @@ def _kgx_readout(model,cfg,S_):
         print(f"  [GRAPH INTO WEIGHTS 5 | END OF RUN] HELD-OUT COMPOSITION (every {int(getattr(cfg,'inf_kgx_hold',0))}th chain never concluded; leaked conclusions {lk_}): two-hop from the weights, one pass: "
               +f"held out {m([x_['w2'] for x_ in H_])} vs trained {m([x_['w2'] for x_ in T_])} | held out with both facts in the weights {m([x_['w2'] for x_ in H_ if x_['wa'] and x_['wb']])} | "
               +f"two lookups held out {m([x_['t2w'] for x_ in H_])} | with the store, held out {m([x_['s2'] for x_ in H_])} | chance 0.05",flush=True)
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_inf_cond_bits': 'platypus.inference.selftaught',
-    '_inf_lp': 'platypus.inference.selftaught',
-    '_inf_score1': 'platypus.inference.readouts',
-}

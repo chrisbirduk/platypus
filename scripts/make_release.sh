@@ -48,7 +48,6 @@ PY
 
 if [ -d "$BUILD" ]; then
   tar -czf "$OUT/platypus_$tag.tar.gz" --exclude='__pycache__' -C "$(dirname "$BUILD")" "$(basename "$BUILD")"
-  python3 "$HERE/export_single_file.py" "$OUT/platypus_${tag}_single.py"
   cp "$README" "$COMMIT" "$OUT/"
 else
   cp "$BUILD" "$README" "$COMMIT" "$OUT/"

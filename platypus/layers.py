@@ -336,6 +336,7 @@ def _delta_core(k, v, bt, la, mh, beta_p, B, T, kern='torch', q=None, s0=None, c
     """k, v (B,T,C) projected (+ convolved) keys / values; bt (B,T,H) per-token write strengths or None (then sigmoid(beta_p));
     la (B,T,H) log decay or None; q (B,T,C) separate query or None. Returns the mixer output (B,T,C) in fp32:
     S_t = a_t S_{t-1} + beta_t (v_t - a_t S_{t-1} k_t) k_t^T, output a_t S_{t-1} k_t (read before write), or S_t q_t with a query."""
+    from platypus.losses import _RDIAG
     with torch.autocast(device_type=k.device.type, enabled=False):
         C=k.shape[-1]; dh=C//mh
         if kern=='fla' and q is None and not _FLA.get('broken') and _FLA['dtype']==torch.bfloat16 and s0 is None and not _PREC['p'] and carry is None:
@@ -694,6 +695,7 @@ class DeltaBlock(nn.Module):
         s.nov_g=[0.0]*int(cfg.nov_pool)                              # python-side gates (no GPU sync; copied into the teachers)
         s.nov_tok=bool(cfg.nov_token)
     def nov_term(s, hn, rec=False):
+        from platypus.train import _NOV
         out=0.0; tok=getattr(s,'nov_tok',False); M=_NOV['m'] if tok else None
         for j,g in enumerate(getattr(s,'nov_g',())):
             if g<=0: continue
@@ -741,6 +743,8 @@ class DeltaBlock(nn.Module):
         """Delta-rule sequence mixer: memory S_t = S_{t-1} + beta_t (v_t - S_{t-1} k_t) k_t^T. Plain: output S_{t-1} k_t (the key
         reads memory before writing). With a query: output S_t q_t. WY form: one triangular solve per sequence and head
         (or the Triton chunked kernel, mix_kernel='fla'). Runs in fp32 even under autocast."""
+        from platypus.conduit import _RESET
+        from platypus.ngrams import _SEG
         if getattr(s,'loc',False):                                              # LOCAL FILTER: previous values only (read before write)
             v=_wl(s,'Wv',h); K=s.conv_loc.shape[-1]
             sg_=_SEG['s']
@@ -832,6 +836,7 @@ class DeltaBlock(nn.Module):
         if s.cur_distinct is None or s.distinct_locked.item()==0: return torch.ones_like(affinity)
         return torch.exp(-((s.cur_distinct-torch.sigmoid(affinity))**2)/0.1)
     def forward(s,x):
+        from platypus.ngrams import _GProj
         ns_=getattr(s,'_nstat',None)                                   # MERGED FORWARD: statistics from the first ns_ (real) rows only
         _lean=s.__dict__.get('_lean',False)                            # LEAN: drive statistics unused (gates open, no growth)
         if s.training and not _lean:
@@ -958,12 +963,3 @@ class DeltaBlock(nn.Module):
         s.mlp_aff=torch.cat([s.mlp_aff, -torch.ones(n,device=dev)])
         s.mlp_theta0=torch.cat([s.mlp_theta0, sample_theta(n,dev)])
         s.mlp_affinity=nn.Parameter(torch.cat([s.mlp_affinity.data, torch.ones(n,device=dev)*2.0]))
-
-# names this module uses at run time from modules that load after it; platypus/__init__.py links them once every module is loaded
-_LATE = {
-    '_GProj': 'platypus.ngrams',
-    '_NOV': 'platypus.train',
-    '_RDIAG': 'platypus.losses',
-    '_RESET': 'platypus.conduit',
-    '_SEG': 'platypus.ngrams',
-}
