@@ -261,6 +261,8 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
         T = model.__dict__.get('_ngp'); fc = getattr(model, 'film_codes', None); has_f = fc is not None and fc.shape[1] > 0; out = []
         if not has_f and T is None: return
         done = model.__dict__.setdefault('_grad_reset', {})
+        if int(getattr(cfg, 'inf_grad_harm_mdl', 0)) and cur_d is not None:     # kra203 MDL: bytes read per domain (visits x steps x batch x length)
+            nb0_ = model.__dict__.setdefault('_mdl_nbytes', {}); nb0_[cur_d] = nb0_.get(cur_d, 0) + int(cfg.steps_per_task) * int(cfg.batch_size) * int(cfg.seq_len)
         cs = int(slot_of(cur_d)) if cur_d is not None else None
         for d in seen_d:
             if d == cur_d: continue
@@ -277,6 +279,38 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
                 if has_f:
                     with torch.no_grad(): fc[sl].copy_(c0)
             reset = off < on - m
+            mdl_ = int(getattr(cfg, 'inf_grad_harm_mdl', 0))
+            if mdl_:                                                            # 30 Dec kra203 MDL: each part kept only if it pays for itself in bits
+                try:
+                    nb_ = model.__dict__.setdefault('_mdl_nbytes', {}); Nd = max(1, int(nb_.get(d, 0)))
+                    if Nd < 1000: raise ValueError(f'bytes read for this domain unknown ({Nd})')   # counted from the visit the option is on
+                    def _off(film, ngram):                                      # held-out bits with one kind of part switched off
+                        if ngram and sv is not None: T[sl] = [_ZeroEmb(E) for E in sv]
+                        if film and has_f:
+                            with torch.no_grad(): fc[sl].zero_()
+                        try: return bpc(model, vals[d], sl, n=nb, skip=sk)
+                        finally:
+                            if sv is not None: T[sl] = sv
+                            if has_f:
+                                with torch.no_grad(): fc[sl].copy_(c0)
+                    parts_ = []
+                    if has_f: parts_.append(('FiLM code', int((c0 != 0).sum()), _off(True, False) if sv is not None else off))
+                    if sv is not None: parts_.append(('private n-grams', int(sum(int((E.weight.detach().abs().sum(1) > 0).sum()) * E.embedding_dim for E in sv)), _off(False, True) if has_f else off))
+                    seg_ = []; dec_ = {}
+                    for nm_, P_, off_ in parts_:
+                        save_ = (off_ - on) * Nd                                # bits the part saves over the domain's text read so far (negative = it costs)
+                        bic_ = 0.5 * math.log2(Nd) * P_; f16_ = 16.0 * P_
+                        pay_ = save_ > bic_; dec_[nm_] = pay_
+                        seg_.append(f"{nm_}: {P_} parameters, saves {save_:+.3g} bits ({off_ - on:+.4f} bits/byte x {Nd} bytes) against a cost of {bic_:.3g} bits (BIC, half log2 n each) / {f16_:.3g} (float16) -> {'PAYS' if pay_ else 'does not pay'}")
+                    if mdl_ >= 2:                                               # MDL decides: a part that does not pay (BIC) is reset; the margin rule still applies
+                        with torch.no_grad():
+                            if has_f and not dec_.get('FiLM code', True) and not reset: fc[sl].zero_(); dm_ = model.__dict__.setdefault('_mdl_reset', {}); dm_[f'{sl} film'] = dm_.get(f'{sl} film', 0) + 1
+                            if sv is not None and not dec_.get('private n-grams', True) and not reset:
+                                for E in sv: E.weight.zero_()
+                                dm_ = model.__dict__.setdefault('_mdl_reset', {}); dm_[f'{sl} ngram'] = dm_.get(f'{sl} ngram', 0) + 1
+                    print(f"  [MDL RESET | {tag}] (kra203, inf_grad_harm_mdl {mdl_}: {'MDL DECIDES' if mdl_ >= 2 else 'readout, the margin rule decides'}) {PILE_DOMAINS[d][:6]} (slot {sl}), "
+                          f"{Nd} bytes read: " + " | ".join(seg_), flush=True)
+                except Exception as e8: print(f"  [MDL RESET | {tag}] {PILE_DOMAINS[d][:6]} (slot {sl}) skipped ({type(e8).__name__}: {e8})"[:240], flush=True)
             if reset:
                 with torch.no_grad():
                     if has_f: fc[sl].zero_()
@@ -285,6 +319,6 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
                 done[sl] = done.get(sl, 0) + 1
             out.append(f"{PILE_DOMAINS[d][:6]} (slot {sl}) {on:.3f} -> parts off {off:.3f}: {'RESET' if reset else 'kept'}")
         if out: print(f"  [GRADUATE ON HARM | {tag}] (kra200) old domains, FiLM code and private n-grams off, on batches the reports do not use (margin {m}): " + " | ".join(out)
-                      + f" | resets so far {dict(sorted(done.items()))}", flush=True)
+                      + f" | resets so far {dict(sorted(done.items()))}" + (f" | MDL resets {dict(sorted(model.__dict__['_mdl_reset'].items()))}" if model.__dict__.get('_mdl_reset') else ""), flush=True)
     except Exception as e:
         _fail('inference.residual:grad_harm'); print(f"  [GRADUATE ON HARM] unavailable ({type(e).__name__}: {e})"[:240], flush=True)

@@ -62,3 +62,42 @@ def test_two_hop_funnel_readout(capsys):
     out = [l for l in capsys.readouterr().out.splitlines() if 'TWO-HOP FUNNEL' in l][0]
     assert '4 unfound probe chains' in out and 'first link never read (no sentence with both names) 1' in out
     assert 'second link never read 1' in out and 'second link not recorded as a fact 1' in out and 'pair never tried 1' in out
+
+
+def _mdl_model():
+    class M(torch.nn.Module):
+        def __init__(s):
+            super().__init__(); s.film_codes = torch.nn.Parameter(torch.ones(3, 4)); s.__dict__['_ngp'] = {k: [torch.nn.Embedding(1000, 8)] for k in range(3)}
+    m = M()
+    for k in range(3): torch.nn.init.ones_(m.__dict__['_ngp'][k][0].weight)
+    return m
+
+
+def _mdl_run(mode):
+    """slot 1 (old): the FiLM code helps by 0.05 bits/byte, the private n-grams by 0.001 (8000 parameters): over 1e6 bytes the FiLM code
+    pays (5e4 bits against 40 BIC bits), the n-grams do not (1e3 bits against 8e4 BIC bits)."""
+    import io
+    from contextlib import redirect_stdout
+    from types import SimpleNamespace
+    from platypus.inference import residual as Rz, store as St
+    m = _mdl_model(); m.__dict__['_mdl_nbytes'] = {1: 10 ** 6}
+    def fake_bpc(model, get, sl, n=15, skip=0):
+        f = bool(model.film_codes[sl].abs().sum() > 0); g = not isinstance(model.__dict__['_ngp'][sl][0], Rz._ZeroEmb) and float(model.__dict__['_ngp'][sl][0].weight.abs().sum()) > 0
+        return 2.0 - 0.05 * f - 0.001 * g
+    cfg = SimpleNamespace(inf_grad_harm_m=0.01, brake_eval_skip=15, inf_grad_harm_n=8, inf_grad_harm_mdl=mode, steps_per_task=10, batch_size=2, seq_len=4)
+    b0 = St.bpc; St.bpc = fake_bpc; out = io.StringIO()
+    try:
+        with redirect_stdout(out): Rz.grad_harm(m, cfg, {0: None, 1: None, 2: None}, [0, 1, 2], lambda d: d, 2, 'visit 3')
+    finally: St.bpc = b0
+    return m, out.getvalue()
+
+
+def test_mdl_reset_readout_and_decision():
+    assert Config().inf_grad_harm_mdl == 0
+    m, v = _mdl_run(1)                                                          # readout: nothing reset (the margin rule keeps helpful parts)
+    assert 'MDL RESET' in v and 'FiLM code: 4 parameters' in v and 'PAYS' in v and 'does not pay' in v
+    assert float(m.__dict__['_ngp'][1][0].weight.abs().sum()) > 0 and bool((m.film_codes[1] == 1).all())
+    assert m.__dict__['_mdl_nbytes'][2] == 80                                   # the domain just read: + steps x batch x length
+    m, v = _mdl_run(2)                                                          # MDL decides: the n-grams do not pay and are reset, the FiLM code stays
+    assert float(m.__dict__['_ngp'][1][0].weight.abs().sum()) == 0 and bool((m.film_codes[1] == 1).all())
+    assert "MDL resets {'0 ngram': 1, '1 ngram': 1}" in v or "'1 ngram': 1" in v

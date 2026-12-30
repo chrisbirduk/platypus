@@ -146,6 +146,7 @@ class Config:
     pre_rec=''                      # 30 Dec kra202 MODEL CHANGE: a recurrent layer between the byte embedding and the first block ('' off, 'gru', 'scan'); output starts at zero (platypus.prerec)
     pre_rec_bias=2.0                #   kra202 'scan': starting bias of the decay gate (sigmoid(2) = 0.88)
     inf_epi_half=0                  # 30 Dec kra202 MEMORY: keep the episodic memory's key and value tables in float16 on the GPU (read in float32)
+    inf_grad_harm_mdl=0             # 30 Dec kra203 MDL RESET: each old domain's private parts (FiLM code, private n-grams) judged in bits: saving over the text read vs parameter cost (0 off, 1 readout, 2 MDL decides)
                                     #   write with the query (Falcon, arXiv 2608.27763); local toy, separate query, new fact read in context about 2x the same-step write
     mix_decay=False                 # MIXER: per-token, per-head DECAY (Gated DeltaNet): S_t = a_t S_{t-1} + beta_t (v_t - a_t S_{t-1} k_t) k_t^T,
     mix_decay_bias=-8.0             #        log a_t = -softplus(W_a h + b); starts at a ~ 0.9997 (almost no forgetting inside a sequence)
