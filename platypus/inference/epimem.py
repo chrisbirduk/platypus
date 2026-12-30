@@ -2263,6 +2263,8 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         Es_t = torch.tensor(Es); EW = (Es_t / Es_t.median().clamp(min=1e-6)).clamp(0, 3); gq = torch.Generator().manual_seed(int(cfg.seed) + 9696 + vis)
         qdv9 = int(getattr(cfg, 'inf_epi_query_dev', 1)); qd9 = dev if qdv9 else torch.device('cpu')   # kra164b: the recall matrices on the model's device,
         KKq, Vzq, Czq, EWq, cfq = (x.to(qd9) for x in (KK, Vz, Cz, EW, cntf))   #   every chosen query batched (was one CPU softmax over every episode per question)
+        if int(getattr(cfg, 'inf_epi_half', 0)) and qd9.type == 'cuda': KKq, Vzq = KKq.half(), Vzq.half()   # 30 Dec kra202 MEMORY: the episode key and value tables (one row per
+        #   name span of every kept sentence; GPU census kra201b: 2 x (608186, 1088) float32 = 4.93 GB at visit 2, growing with the store) kept in float16; read in float32
         FA9 = ''
         fq9 = float(getattr(cfg, 'inf_epi_fam_q', 0.0))
         if fq9 > 0:                                                            # kra165h ADAPTIVE FAMILIARITY CUT: as the memory grows, more invented
@@ -2401,9 +2403,9 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             lw9 = FT9['lx'] if FT9 else lxw9
             for c0 in range(0, len(sel), 256):                                 # kra164b: batched, on the model's device
                 js9 = [j for qi, j in sel[c0:c0 + 256]]
-                w9 = torch.softmax(Kq[js9].to(qd9) @ KKq.t() / tau, -1)
+                w9 = torch.softmax((Kq[js9].to(qd9, KKq.dtype) @ KKq.t()).float() / tau, -1)
                 we = w9 * EWq; we = we / we.sum(1, keepdim=True).clamp(min=1e-12)   # kra159d V3: CONTEXT + ENTITY PROBABILITY (trunk surprise of the span)
-                v9 = (w9 @ Vzq).cpu(); a9 = w9.argmax(1).cpu().tolist(); b9 = we.argmax(1).cpu().tolist()
+                v9 = (w9.to(Vzq.dtype) @ Vzq).float().cpu(); a9 = w9.argmax(1).cpu().tolist(); b9 = we.argmax(1).cpu().tolist()
                 if rw9 > 0:                                                    # kra165g RELATION-AWARE RECALL: among the top candidates by the name
                     try:                                                       #   key, the episode whose stored value (the state over what follows the
                         P9 = [cand[j][5] for j in js9]; hv9 = [k for k, v in enumerate(P9) if v is not None]   #   name in its sentence) matches what follows
@@ -2433,7 +2435,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                                     lx9 = bm9
                             Pq9 = F.normalize(fV(kmap(torch.stack([P9[k] for k in hv9]).float())).to(qd9), dim=-1)
                             Vn9 = F.normalize(Vzq[tn9].float(), dim=-1); rel9 = (Vn9 * Pq9[:, None, :]).sum(-1)
-                            kl9 = (KKq[tn9] * Kq[[js9[k] for k in hv9]].to(qd9)[:, None, :]).sum(-1) / tau
+                            kl9 = (KKq[tn9].float() * Kq[[js9[k] for k in hv9]].to(qd9).float()[:, None, :]).sum(-1) / tau
                             sc9 = kl9 + rw9 * rel9 / tau + (lw9 * lx9 / tau if lx9 is not None else 0.0)
                             if _EPI.get('rcol') is not None:                   # kra170: the score's parts kept for the recall fit (taught facts only)
                                 for k, j9 in enumerate(hv9): _EPI['rcol'][qs[sel[c0 + j9][0]]] = (kl9[k].float().cpu(), (rel9[k] / tau).float().cpu(), (lx9[k] / tau).float().cpu() if lx9 is not None else None, [Si[int(e)] for e in tn9[k].tolist()])

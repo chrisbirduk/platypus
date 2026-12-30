@@ -879,5 +879,7 @@
  "mem_gc": 1,
  "inf_gpu_census": 1,
  "_kra202": "kra202 = kra201b_hj + the RECURRENT QUERY CONTEXT (pre_rec gru): a LayerNorm, GRU and zero-initialised linear layer between the byte embedding and the first delta-rule block, so the fast-weight queries and keys see a running summary of the text and not only local bytes. Local binding diagnosis 30 Dec (toy, same-step and aligned writes): the memory retrieves an entity by surface match and the query carries no role; wider key convolutions, a wider state and name-shape diversity did not help; the recurrent layer did - pronoun used to pick the referent 0.77 / 0.68 (seeds 3 / 4) against 0.47-0.49, standard copy rate 0.59 / 0.47 against 0.65-0.72. The layer starts as a no-op (output weights zero).",
- "pre_rec": "gru"
+ "pre_rec": "gru",
+ "inf_epi_half": 1,
+ "_inf_epi_half": "kra202 MEMORY FIX: the episodic memory key and value tables kept in float16 on the GPU (read in float32). GPU census kra201b visit 2: the two largest live tensors were these tables, 2 x (608186, 1088) float32 = 4.93 GB (2.11 GB at visit 1), one row per name span of every kept sentence, so they grow with the store until inf_epi_n sentences are kept; garbage collection freed nothing at either visit"
 }
