@@ -2138,16 +2138,16 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         if len(txts) < 50: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few stored sentences ({len(txts)})", flush=True); return
         if ret9: print(ret9, flush=True)
         XT9 = []
-        Kr, Vr, Wb, Si, Es = [], [], [], [], []                                # raw keys, values, span bytes, sentence index, span surprise per episode
+        Kr_l, Vr_l, Wb, Si, Es = [], [], [], [], []                            # raw keys, values, span bytes, sentence index, span surprise per episode
         def ep(i, b, h, sp):                                                   # kra159b: one episode per word / unit SPAN (key = its mean state)
             Le = h.shape[0]
             if Le <= 3: return
             cs = torch.cat([torch.zeros(1, h.shape[1], device=h.device), h.cumsum(0)]); sx = _wspans(b, Le, mode, win)
             if not sx: return
             xx = torch.tensor([x for x, t in sx], device=h.device); tt = torch.tensor([t for x, t in sx], device=h.device); hi = (tt + 33).clamp(max=Le)
-            Kr.append(((cs[tt + 1] - cs[xx]) / (tt + 1 - xx)[:, None].float()).half().cpu())
+            Kr_l.append(((cs[tt + 1] - cs[xx]) / (tt + 1 - xx)[:, None].float()).half().cpu())
             v = (cs[hi] - cs[tt + 1]) / (hi - tt - 1).clamp(min=1)[:, None].float(); v = torch.where((hi - tt - 1)[:, None] > 0, v, h[tt])
-            Vr.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx); Si.extend([i] * len(sx)); XT9.extend(sx)
+            Vr_l.append(v.half().cpu()); Wb.extend(bytes(b[x:t + 1]) for x, t in sx); Si.extend([i] * len(sx)); XT9.extend(sx)
             Es.extend(float(sp[max(1, x) - 1:t].mean()) if t >= max(1, x) else 0.0 for x, t in sx)   # kra159d: the trunk's surprise at the span
         if _EPI.get('fast'):                                                   # kra177 FAST EPISODES: the same keys, values, spans and span surprise, computed for a
             R9 = [None] * len(txts)                                            #   whole batch at once (one copy to the CPU per batch, not per sentence and span)
@@ -2170,11 +2170,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             _passes_fast(model, txts, cap, ep_b)
             for i, rr in enumerate(R9):                                        # the old order: sentence by sentence
                 if rr is None: continue
-                Kr.append(rr[0]); Vr.append(rr[1]); Wb.extend(bytes(txts[i][x:t + 1]) for x, t in rr[2]); Si.extend([i] * len(rr[2])); XT9.extend(rr[2]); Es.extend(rr[3])
+                Kr_l.append(rr[0]); Vr_l.append(rr[1]); Wb.extend(bytes(txts[i][x:t + 1]) for x, t in rr[2]); Si.extend([i] * len(rr[2])); XT9.extend(rr[2]); Es.extend(rr[3])
             del R9
         else: _passes(model, txts, cap, ep)
         mk9('spans + trunk pass over the stored sentences')
-        if not Kr or sum(len(k) for k in Kr) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
+        if not Kr_l or sum(len(k) for k in Kr_l) < 200: print(f"  [EPISODIC MEMORY | visit {vis + 1}] too few episodes", flush=True); return
         lxw9 = float(getattr(cfg, 'inf_epi_recall_lex', 0.0)); LX9 = None; _EPI['join'] = bool(int(getattr(cfg, 'inf_epi_ans_join', 0))); _EPI['join_rare'] = bool(int(getattr(cfg, 'inf_epi_ans_join_rare', 0))); _EPI['learned_sep'] = bool(int(getattr(cfg, 'inf_epi_ans_learned_sep', 0))); _EPI['blob'] = (b'\n'.join(bytes(t9) for t9 in txts) if (int(getattr(cfg, 'inf_epi_ans_join_rec', 0)) or int(getattr(cfg, 'inf_epi_ans_unit', 0))) else None); _EPI['tokstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_tokstart', 0))); _EPI['qtime'] = bool(int(getattr(cfg, 'inf_epi_qtime', 0))); _EPI['unit'] = bool(int(getattr(cfg, 'inf_epi_ans_unit', 0))); _EPI['nstart'] = bool(int(getattr(cfg, 'inf_epi_ptr_nstart', 0))); _EPI['lat_nostart'] = bool(int(getattr(cfg, 'inf_epi_lattice_nostart', 0))); _EPI['joint'] = bool(int(getattr(cfg, 'inf_epi_ptr_joint', 0))); _EPI['al_subj'] = bool(int(getattr(cfg, 'inf_epi_ptr_align_subj', 0))); _EPI['wide'] = bool(int(getattr(cfg, 'inf_epi_ptr_wide', 0))); _EPI['sep'] = bool(int(getattr(cfg, 'inf_epi_recall_sep', 0))) or _EPI.get('sep', False); _EPI['joint_k'] = int(getattr(cfg, 'inf_epi_ptr_joint_k', 8)); _EPI['win'] = win
         if lxw9 > 0:                                                           # kra165m hybrid recall: the byte-token index of the stored sentences
             try: LX9 = _lex_index(txts, Si)
@@ -2188,7 +2188,7 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                     ml9 = _lat_fit(cfg, txts, LXl, win, int(cfg.seed) + 7717 + vis, excl=set(str(e.get('A', '')).encode('latin-1', 'replace') for e in (hf or [])[:300] if e.get('A')), ans=[str(e.get('A', '')).encode('latin-1', 'replace') for e in (fs or [])[:400] if e.get('A')])
                     print(f"  [ANSWER LATTICE | visit {vis + 1}] (kra165t inf_epi_lattice) {ml9}; start shortlist top {int(getattr(cfg, 'inf_epi_lattice_k', 8))}, end chooser over 1-6 tokens [{time.time() - tl9:.0f}s]", flush=True)
             except Exception as e9: _EPI['lat'] = None; print(f"  [ANSWER LATTICE | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
-        mk9('lexical index / lattice'); Kr = torch.cat(Kr).float(); Vr = torch.cat(Vr).float()
+        mk9('lexical index / lattice'); Kr = torch.cat(Kr_l).float(); Vr = torch.cat(Vr_l).float(); Kr_l.clear(); Vr_l.clear()
         uw = sorted(set(Wb)); wix = {w: i for i, w in enumerate(uw)}; Wi = torch.tensor([wix[w] for w in Wb])
         Cr = _mean_states(model, uw, cap); mk9('distinct windows re-read')    # SECOND KEY: each distinct window re-read alone
         if pers9 and int(getattr(cfg, 'inf_epi_drift_readout', 0)):          # kra163i: anchors for the next sleep's KEY DRIFT readout

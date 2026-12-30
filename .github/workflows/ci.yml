@@ -37,7 +37,7 @@ jobs:
           PY
           done
 
-      - name: Undefined names (pyflakes, minus each module's _LATE names)
+      - name: Undefined names (pyflakes)
         run: |
           pip install pyflakes
           python scripts/check_undefined.py platypus
