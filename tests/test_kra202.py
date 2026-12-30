@@ -182,3 +182,23 @@ def test_document_evidence_counts_distinct_windows():
     c = dict(A='Xavo', C='Zeno', src=(a[0], b[0]))
     out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2), S, [c], {('Xavo', 'Zeno')})
     assert len(out) == 1 and 'DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows 0' in msg and 'otherwise 1 (probe-true 1.00)' in msg
+
+
+def test_store_add_still_marks_new_sentences():
+    """kra203 regression (GPU seed 5): a comment added to the store line swallowed "S_['new'].append(i_)", so no sentence was ever new:
+    no facts, no links, no conclusions. Every stored sentence must still be queued as new, in code, not in a comment."""
+    import os
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'platypus', 'inference', 'sentences.py')).read()
+    lines = [l for l in src.splitlines() if "S_['it'].append({'s':s_" in l]
+    assert lines and all("S_['new'].append(i_)" in l.split('#')[0] for l in lines)
+
+
+def test_store_add_end_to_end_queues_new_and_window():
+    """the store writer on a tiny trunk: every stored sentence is queued as new and keeps its window"""
+    from platypus.model import Model
+    from platypus.inference import sentences as SN
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.ngram_emb = (2, 3); c.ngram_size = 1024
+    m = Model(c); txt = b'. Salqui works with Ulzogal. Ulzogal lives near Dutarzo. Nothing else happened here today. '
+    X = torch.tensor([list((txt * 3)[:129])] * 2)
+    SN.inf_store_add(m, c, X, 0); S = SN._inf_store(m)
+    assert len(S['it']) > 0 and len(S['new']) == len(S['it']) and {it['w'] for it in S['it']} == {1, 2}
