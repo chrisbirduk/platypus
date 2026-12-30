@@ -55,6 +55,7 @@ class Model(nn.Module):
                 b.pu_out=nn.Parameter(torch.zeros(ND_,k_,cfg.d_model)); b._pu_dream_grad=bool(cfg.pu_dream_grad)
                 if 0<cfg.pu_k_base<k_:
                     mk_=torch.zeros(ND_,k_); mk_[:,:int(cfg.pu_k_base)]=1.0; b.register_buffer('pu_mask',mk_)
+        from platypus.prerec import pre_rec_init; pre_rec_init(s,cfg)       # 30 Dec kra202 RECURRENT QUERY CONTEXT (None when off)
         k_=int(cfg.film_k); s.film_codes=nn.Parameter(torch.randn(_nslots(cfg),k_)*0.1)
         for b in s.blocks:
             b.film_g=nn.Parameter(torch.zeros(cfg.d_model,k_)); b.film_b=nn.Parameter(torch.zeros(cfg.d_model,k_))
@@ -146,6 +147,7 @@ class Model(nn.Module):
             distinct=None
         else: distinct=s._distinctness(h)                      # online distinctness of this content
         for b in s.blocks: b.cur_distinct=distinct
+        if s.__dict__.get('_modules',{}).get('pre_rec') is not None: h=h+s.pre_rec(h)   # kra202: recurrent context before the first block
         ac=(torch.autocast(device_type=h.device.type, dtype=torch.bfloat16) if s.cfg.amp=='bf16' else contextlib.nullcontext())
         rs_=route_scales(route) if route is not None else None      # PER-LAYER DREAMS: gradient multipliers at the block boundaries
         with ac:
