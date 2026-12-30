@@ -61,15 +61,18 @@ def span_jepa(model, x, h, cfg, step):
     if T < L + gap + 8: return None
     P = _SPJ.get('P')
     if P is None or P[0].in_features != D:
+        from platypus.common import _gpu_adam
         P = nn.Sequential(nn.Linear(D, 1024), nn.GELU(), nn.Linear(1024, D)).to(h.device); _SPJ['P'] = P
-        _SPJ['opt'] = torch.optim.Adam(P.parameters(), float(getattr(cfg, 'inf_trunk_span_lr', 3e-4)))
+        _SPJ['opt'] = _gpu_adam(P.parameters(), lr=float(getattr(cfg, 'inf_trunk_span_lr', 3e-4)))
     elif P[0].weight.grad is not None:                                 # the previous call's backward has run: step the head
         _SPJ['opt'].step(); _SPJ['opt'].zero_grad(set_to_none=True)
     g_ = _SPJ.get('gen')                                               # 28 Dec review: its own generator, so the span draws do not shift the
     if g_ is None:                                                     #   global random stream (batches, dreams) against a run without Stage 1
         g_ = torch.Generator(); g_.manual_seed(int(getattr(cfg, 'seed', 0)) + 9192); _SPJ['gen'] = g_
     s0 = int(torch.randint(4, T - L - gap, (1,), generator=g_)); mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95))
-    xm = x[:nr].clone(); xm[:, s0:s0 + L] = mask_b
+    end = s0 + L + gap
+    can_trunc = (getattr(model.cfg, 'route_mode', 'none') == 'none' and all(getattr(b, 'calib', None) is None for b in model.blocks))
+    xm = (x[:nr, :end] if can_trunc else x[:nr]).clone(); xm[:, s0:s0 + L] = mask_b
     from platypus.protection import _KF
     kf0 = _KF.get('on', False); _KF['on'] = False                     # the masked pass adds no protection statistics
     sv_ = {k: getattr(model, k).clone() for k in ('emb_usage', 'emb_drive', 'emb_drive_ema', 'emb_drive_slow', 'emb_drive_peak') if torch.is_tensor(getattr(model, k, None))}
@@ -79,7 +82,7 @@ def span_jepa(model, x, h, cfg, step):
         _KF['on'] = kf0
         for k, v in sv_.items(): getattr(model, k).copy_(v)
         if ngc_ is not None: model.__dict__['_ng_cur'] = ngc_
-    q = hm[:, s0 + L + gap - 1].float()
+    q = hm[:, end - 1].float()
     with torch.no_grad(): tz = F.layer_norm(h[:nr, s0:s0 + L].float().mean(1), (D,))
     pz = P(q); loss = F.smooth_l1_loss(pz, tz)
     if step % 50 == 0:
@@ -147,12 +150,15 @@ def ref_jepa(model, x, h, cfg, step):
     if len(rows) < 2: return None
     P = _REF.get('P')
     if P is None or P[0].in_features != D:
+        from platypus.common import _gpu_adam
         P = nn.Sequential(nn.Linear(D, 1024), nn.GELU(), nn.Linear(1024, D)).to(h.device); _REF['P'] = P
-        _REF['opt'] = torch.optim.Adam(P.parameters(), float(getattr(cfg, 'inf_trunk_ref_lr', 3e-4)))
+        _REF['opt'] = _gpu_adam(P.parameters(), lr=float(getattr(cfg, 'inf_trunk_ref_lr', 3e-4)))
     elif P[0].weight.grad is not None:
         _REF['opt'].step(); _REF['opt'].zero_grad(set_to_none=True)
     mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95)); ix = torch.tensor(rows, device=x.device)
-    xm = x[ix].clone()
+    max_end = max(pr[k][1] + L + gap for k in rows)
+    can_trunc = (getattr(model.cfg, 'route_mode', 'none') == 'none' and all(getattr(b, 'calib', None) is None for b in model.blocks))
+    xm = (x[ix, :max_end] if can_trunc else x[ix]).clone()
     for r_, k in enumerate(rows): j = pr[k][1]; xm[r_, j:j + L] = mask_b
     from platypus.protection import _KF
     kf0 = _KF.get('on', False); _KF['on'] = False                     # as the span JEPA: the masked pass adds no protection statistics,
@@ -163,7 +169,8 @@ def ref_jepa(model, x, h, cfg, step):
         _KF['on'] = kf0
         for k, v in sv_.items(): getattr(model, k).copy_(v)
         if ngc_ is not None: model.__dict__['_ng_cur'] = ngc_
-    q = torch.stack([hm[r_, pr[k][1] + L + gap - 1] for r_, k in enumerate(rows)]).float()
+    q_pos = torch.tensor([pr[k][1] + L + gap - 1 for k in rows], dtype=torch.long, device=hm.device)
+    q = hm[torch.arange(len(rows), device=hm.device), q_pos].float()
     with torch.no_grad(): tz = F.layer_norm(torch.stack([h[k, pr[k][0]:pr[k][0] + L].float().mean(0) for k in rows]), (D,))
     pz = P(q); loss = F.smooth_l1_loss(pz, tz)
     if step % 50 == 0:
@@ -234,8 +241,9 @@ def ref_behave_report(model, cfg, dom_id, vis):
         lps = []
         for s0 in range(0, len(seqs), 64):
             ch = seqs[s0:s0 + 64]; bs = [(p + c + '.').encode('latin-1', 'replace') for p, c in ch]; L = max(map(len, bs))
-            X = torch.zeros(len(bs), L, dtype=torch.long, device=dev)
-            for j, b in enumerate(bs): X[j, :len(b)] = torch.tensor(list(b), device=dev)
+            X_np = np.zeros((len(bs), L), dtype=np.int64)
+            for j, b in enumerate(bs): X_np[j, :len(b)] = np.frombuffer(b, dtype=np.uint8)
+            X = torch.from_numpy(X_np).to(dev)
             lp = torch.log_softmax(model(X[:, :-1], int(dom_id)).float(), -1)
             for j, ((p, c), b) in enumerate(zip(ch, bs)):
                 n0 = len(p.encode('latin-1', 'replace')); lps.append(float(lp[j, n0 - 1:len(b) - 1].gather(-1, X[j, n0:len(b), None]).sum()))

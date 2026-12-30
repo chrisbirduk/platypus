@@ -277,10 +277,14 @@ def _hj_apply(y,a):
     the recurrent sampler's state"""
     T=y.shape[1]
     if _HJ.get('fast'):
-        w_=1.0-(1.0-a)**(torch.arange(T,device=y.device,dtype=torch.float32)+1.0)
-        e1=_hj_ema(y,a); e2=_hj_ema(e1/w_[None,:,None],a); return e2/w_[None,:,None],e1,w_,e2
-    K_,Kr,w_=_hj_kernel(T,a,y.device)
-    e1=torch.einsum('ts,bsk->btk',Kr,y); e2=torch.einsum('ts,bsk->btk',Kr,e1/w_[None,:,None]); return e2/w_[None,:,None],e1,w_,e2
+        kw=('w',T,float(a),str(y.device)); W=_HJ['K'].get(kw)
+        if W is None:
+            w_=1.0-(1.0-a)**(torch.arange(T,device=y.device,dtype=torch.float32)+1.0)
+            W=(w_,(1.0/w_)[None,:,None]); _HJ['K'][kw]=W
+        w_,inv_w=W
+        e1=_hj_ema(y,a); e2=_hj_ema(e1*inv_w,a); return e2*inv_w,e1,w_,e2
+    K_,Kr,w_=_hj_kernel(T,a,y.device); inv_w=(1.0/w_)[None,:,None]
+    e1=torch.einsum('ts,bsk->btk',Kr,y); e2=torch.einsum('ts,bsk->btk',Kr,e1*inv_w); return e2*inv_w,e1,w_,e2
 def hj_key(b,hn,P=None,mu=None,c=None,ns_=None):
     """The key of block b for every position of hn (B, T, d) -> (B, T, k), or None before the first fit. In the recurrent sampler
     (_HJ['rec']) the two averages are carried from step to step (in-place, per block)."""
@@ -364,10 +368,17 @@ def hj_fit(model,cfg,tag=''):
         r2=float('nan')
         if int(cfg.hj_remap) and bi in _HJ['P'] and not _HJ.get('boot'):
             zo=hj_key(model.blocks[bi],Hs,_HJ['P'][bi],_HJ['mu'][bi],_HJ['c'][bi])
-            A_=torch.cat([zn.reshape(-1,k_),torch.ones(N*T,1,device=dev)],1).double(); Zo=zo.reshape(-1,k_).double()
-            M_=torch.linalg.lstsq(A_,Zo).solution; Pn=(Pn.double()@M_[:k_]).float(); cn=M_[k_].float()
-            zn=(zn.reshape(-1,k_).double()@M_[:k_]+M_[k_]).float().reshape(N,T,k_)
-            r2=1.0-float(((zn.reshape(-1,k_)-zo.reshape(-1,k_))**2).sum()/((zo.reshape(-1,k_)-zo.reshape(-1,k_).mean(0))**2).sum().clamp(min=1e-12))
+            zn_f=zn.reshape(-1,k_); zo_f=zo.reshape(-1,k_)
+            zm_=zn_f.mean(0); om_=zo_f.mean(0); Znc=zn_f-zm_; Zoc=zo_f-om_
+            tf32_=torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
+            if torch.cuda.is_available(): torch.backends.cuda.matmul.allow_tf32=False
+            try: G_=(Znc.T@Znc).double(); R_=(Znc.T@Zoc).double()
+            finally:
+                if torch.cuda.is_available(): torch.backends.cuda.matmul.allow_tf32=tf32_
+            W_=torch.linalg.lstsq(G_,R_).solution; c_=(om_.double()-zm_.double()@W_)
+            Pn=(Pn.double()@W_).float(); cn=c_.float()
+            zn=(zn_f@W_.float()+cn).reshape(N,T,k_)
+            r2=1.0-float(((zn.reshape(-1,k_)-zo_f)**2).sum()/((zo_f-om_)**2).sum().clamp(min=1e-12))
         if _HJ.get('graphs') and bi in _HJ['P'] and _HJ['P'][bi].shape==Pn.shape and not _HJ.get('boot'):   # kra163f: refit IN PLACE, so recorded
             _HJ['P'][bi].copy_(Pn); _HJ['mu'][bi].copy_(mu); _HJ['c'][bi].copy_(cn)   #   generation graphs read the new key
         else: _HJ['P'][bi]=Pn; _HJ['mu'][bi]=mu; _HJ['c'][bi]=cn

@@ -408,3 +408,253 @@ def test_ngram_lazy_step_exact_equivalence():
     W_ref[u] -= lr * up
     assert torch.allclose(E0.weight.detach(), W_ref, atol=1e-6)
 
+
+def test_span_jepa_causal_truncation_and_ref_jepa_exact():
+    torch, cfg, model = _tiny_model_and_cfg()
+    from platypus.inference.trunk_vc import _REF, _SPJ, ref_jepa, span_jepa
+
+    cfg.seq_len = 64
+    cfg.inf_trunk_span_len = 8
+    cfg.inf_trunk_span_gap = 4
+    cfg.inf_trunk_span_rows = 0.5
+    cfg.inf_trunk_ref_len = 6
+    cfg.inf_trunk_ref_gap = 4
+    cfg.inf_trunk_ref_rows = 1.0
+    model.eval()
+
+    torch.manual_seed(23)
+    x = torch.randint(32, 122, (4, 64), dtype=torch.long)
+    s0, L, gap = 12, 8, 4
+    end = s0 + L + gap
+    xm_full = x[:2].clone()
+    xm_full[:, s0:s0 + L] = 95
+    xm_trunc = xm_full[:, :end].clone()
+
+    # Exact forward & backward equivalence of causal truncation
+    model.zero_grad()
+    hf = model.features(xm_full, nstat=2)
+    qf = hf[:, end - 1].float()
+    qf.pow(2).mean().backward()
+    gf = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+
+    model.zero_grad()
+    ht = model.features(xm_trunc, nstat=2)
+    qt = ht[:, end - 1].float()
+    qt.pow(2).mean().backward()
+    gt = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+
+    assert torch.allclose(qt, qf, atol=1e-5, rtol=1e-5)
+    assert set(gf.keys()) == set(gt.keys())
+    for k in gf:
+        assert torch.allclose(gt[k], gf[k], atol=1e-5, rtol=1e-5), f"grad mismatch on {k}"
+
+    # End-to-end span_jepa + ref_jepa smoke checks
+    _SPJ.clear()
+    _REF.clear()
+    try:
+        model.zero_grad()
+        h = model.features(x)
+        loss_sp = span_jepa(model, x, h, cfg, step=0)
+        assert loss_sp is not None and torch.isfinite(loss_sp)
+        loss_sp.backward()
+
+        # Construct batch with clear repeated 6-byte mentions in every row
+        xr = x.clone()
+        for r in range(4):
+            pat = torch.tensor([65 + r, 97, 98, 99, 100, 101], dtype=torch.long)
+            xr[r, 6:12] = pat
+            xr[r, 28 + 2 * r:34 + 2 * r] = pat
+        model.zero_grad()
+        hr = model.features(xr)
+        loss_rf = ref_jepa(model, xr, hr, cfg, step=0)
+        assert loss_rf is not None and torch.isfinite(loss_rf)
+        loss_rf.backward()
+    finally:
+        _SPJ.clear()
+        _REF.clear()
+
+
+def test_jepa_emb_sorted_and_salient_single_pass_exact():
+    torch, cfg, model = _tiny_model_and_cfg()
+    import torch.nn.functional as F
+    from platypus.inference.jepa import _jepa_batch, _jepa_emb, _jepa_emb1
+    from platypus.private import _XDG
+
+    cfg.seq_len = 64
+    model.eval()
+    sc0 = _XDG['cur']
+    _XDG['cur'] = 0
+    try:
+        # 80 passages (> 64 chunk threshold) with varying lengths and duplicates
+        txts = [
+            f"Entity{i % 13} met Partner{(i * 3) % 11} " .encode("latin-1") + (b"word " * (2 + (i * 7) % 10))
+            for i in range(80)
+        ]
+
+        # 1) Mean pooling (inf_jepa_k = 0): length-sorted chunking vs single-item reference
+        cfg.inf_jepa_k = 0
+        with torch.no_grad():
+            got_mean = _jepa_emb(model, txts)
+            ref_mean = torch.cat([_jepa_emb1(model, [t]) for t in txts], dim=0)
+        assert got_mean.shape == ref_mean.shape
+        assert torch.allclose(got_mean, ref_mean, atol=1e-5, rtol=1e-5)
+
+        # 2) Salient pooling (inf_jepa_k = 8): single-pass head logits vs full two-pass model(X[:, :-1], 0)
+        cfg.inf_jepa_k = 8
+        with torch.no_grad():
+            got_sal = _jepa_emb(model, txts)
+            # Explicit reference using two full trunk passes (features + model(X[:, :-1], 0))
+            refs = []
+            for t in txts:
+                b = t[:cfg.seq_len]
+                L1 = max(8, len(b))
+                X, M = _jepa_batch([b], L1, model.embed.weight.device)
+                h = model.features(X).float()
+                lp = F.log_softmax(model(X[:, :-1], 0).float(), -1)
+                bt = -lp.gather(-1, X[:, 1:, None]).squeeze(-1)
+                sc = torch.full_like(M, -1e9)
+                sc[:, 1:] = torch.where(M[:, 1:] > 0, bt, torch.full_like(bt, -1e9))
+                W = torch.zeros_like(M)
+                tk = sc.topk(min(8, sc.shape[1]), dim=1).indices
+                W.scatter_(1, tk, 1.0)
+                W = W * M
+                refs.append((h * W[:, :, None]).sum(1) / W.sum(1, keepdim=True).clamp(min=1.0))
+            ref_sal = torch.cat(refs, dim=0)
+        assert got_sal.shape == ref_sal.shape
+        assert torch.allclose(got_sal, ref_sal, atol=1e-5, rtol=1e-5)
+
+        # 3) Autograd equivalence with length-sorted chunking (> 64 items)
+        cfg.inf_jepa_k = 0
+        model.zero_grad()
+        z_sorted = _jepa_emb(model, txts, grad_=True)
+        (z_sorted.pow(2).mean()).backward()
+        g_sorted = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+
+        model.zero_grad()
+        z_plain = torch.cat([_jepa_emb1(model, txts[o:o + 32], grad_=True) for o in range(0, len(txts), 32)], dim=0)
+        (z_plain.pow(2).mean()).backward()
+        g_plain = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+
+        for k in g_plain:
+            assert torch.allclose(g_sorted[k], g_plain[k], atol=1e-5, rtol=1e-5), f"grad mismatch on {k}"
+    finally:
+        _XDG['cur'] = sc0
+
+
+def test_hj_apply_cache_and_remap_normal_eq_exact():
+    torch = pytest.importorskip("torch")
+    from platypus.protection import _HJ, _hj_apply, _hj_ema
+
+    fast0 = _HJ.get("fast", False)
+    K0 = dict(_HJ["K"])
+    try:
+        _HJ["fast"] = True
+        _HJ["K"].clear()
+        torch.manual_seed(29)
+        for T in (32, 97, 128):
+            y = torch.randn(3, T, 8)
+            a = 0.05
+            z1, e1_1, w1, e2_1 = _hj_apply(y, a)
+            z2, e1_2, w2, e2_2 = _hj_apply(y, a)  # hits ('w', T, a, dev) cache
+            assert ("w", T, float(a), str(y.device)) in _HJ["K"]
+            w_ref = 1.0 - (1.0 - a) ** (torch.arange(T, dtype=torch.float32) + 1.0)
+            e1_ref = _hj_ema(y, a)
+            e2_ref = _hj_ema(e1_ref / w_ref[None, :, None], a)
+            z_ref = e2_ref / w_ref[None, :, None]
+            assert torch.allclose(z1, z_ref, atol=1e-6)
+            assert torch.allclose(z2, z_ref, atol=1e-6)
+            assert torch.equal(w1, w2)
+
+        # Centered k x k normal equations vs full (N*T, k+1) FP64 lstsq
+        torch.manual_seed(31)
+        N, T, k = 16, 64, 12
+        zn = torch.randn(N, T, k)
+        zn = zn / zn.reshape(-1, k).std(0).clamp(min=1e-6)
+        W_true = torch.randn(k, k) * 0.5
+        c_true = torch.randn(k) * 0.2
+        zo = zn @ W_true + c_true + 0.05 * torch.randn(N, T, k)
+
+        # Reference full FP64 lstsq
+        A_ref = torch.cat([zn.reshape(-1, k), torch.ones(N * T, 1)], 1).double()
+        Zo_ref = zo.reshape(-1, k).double()
+        M_ref = torch.linalg.lstsq(A_ref, Zo_ref).solution
+        zn_ref = (zn.reshape(-1, k).double() @ M_ref[:k] + M_ref[k]).float().reshape(N, T, k)
+
+        # Fast centered normal equations
+        zn_f = zn.reshape(-1, k)
+        zo_f = zo.reshape(-1, k)
+        zm = zn_f.mean(0)
+        om = zo_f.mean(0)
+        Znc = zn_f - zm
+        Zoc = zo_f - om
+        G = (Znc.T @ Znc).double()
+        R = (Znc.T @ Zoc).double()
+        W_fast = torch.linalg.lstsq(G, R).solution
+        c_fast = om.double() - zm.double() @ W_fast
+        zn_fast = (zn_f @ W_fast.float() + c_fast.float()).reshape(N, T, k)
+
+        assert torch.allclose(W_fast.float(), M_ref[:k].float(), atol=1e-4, rtol=1e-4)
+        assert torch.allclose(c_fast.float(), M_ref[k].float(), atol=1e-4, rtol=1e-4)
+        assert torch.allclose(zn_fast, zn_ref, atol=1e-4, rtol=1e-4)
+    finally:
+        _HJ["fast"] = fast0
+        _HJ["K"].clear()
+        _HJ["K"].update(K0)
+
+
+def test_jd_train_dedup_and_heldhn_end_to_end():
+    torch, cfg, model = _tiny_model_and_cfg()
+    from platypus.inference.jepa import _jd_train
+    from platypus.private import _XDG
+
+    cfg.seq_len = 64
+    cfg.inf_jd_min = 20
+    cfg.inf_jd_steps = 4
+    cfg.inf_jd_hn = 2
+    cfg.inf_jd_k = 8
+    cfg.inf_jd_dim = 16
+    cfg.inf_jd_drop = 2
+    cfg.inf_jd_pool = "salient"
+    cfg.inf_jd_real = 0
+    cfg.inf_jd_judge = 0
+    cfg.inf_jd_outcome = 0
+    cfg.inf_jd_entpairs = 0
+    cfg.inf_df = 50
+    model.eval()
+
+    # Build a small synthetic store with repeated sentences and shared rare names (triggers dedup + hard negatives)
+    names = ["Zorba", "Velko", "Tarna", "Mirek", "Kalen", "Borka", "Nestra", "Dalen", "Sorin", "Pelta"]
+    it = []
+    idx = {}
+    df = {}
+    for k in range(30):
+        n1 = names[k % len(names)]
+        n2 = names[(k + 1) % len(names)]
+        s = f"{n1} visited {n2} at harbour {k} in the morning.".encode("latin-1")
+        it.append({"s": s, "k": "real", "d": 0, "v": 1})
+        for nm in (n1.encode("latin-1"), n2.encode("latin-1")):
+            idx.setdefault(nm, []).append(k)
+            df[nm] = df.get(nm, 0) + 1
+            df[nm.lower()] = df.get(nm.lower(), 0) + 1
+
+    # 36 conclusion pairs reusing the 30 stored sentences heavily
+    conc = [{"src": (k % 30, (k * 3 + 1) % 30)} for k in range(36) if (k % 30) != ((k * 3 + 1) % 30)]
+    S = {"it": it, "conc": conc, "facts": [], "idx": idx, "df": df}
+
+    sc0 = _XDG["cur"]
+    _XDG["cur"] = 0
+    try:
+        for obj in ("hybrid", "lejepa"):
+            cfg.inf_jd_obj = obj
+            model.__dict__.pop("_jdS", None)
+            _jd_train(model, cfg, S)
+            assert "_jdS" in model.__dict__
+            assert "_jdenc" in model.__dict__
+            g_, gt_, Pq_, _ = model.__dict__["_jdS"]
+            for p in list(g_.parameters()) + list(Pq_.parameters()):
+                assert torch.isfinite(p).all()
+    finally:
+        _XDG["cur"] = sc0
+
+
+

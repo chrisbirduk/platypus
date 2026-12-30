@@ -35,16 +35,36 @@ from platypus.inference.selftaught import (
     _inf_cond_bytes, _mix_mask,
 )
 
+def _jepa_batch(bs_,L_,dev_,pad_=32):
+    """Build padded byte-token tensor and validity mask in NumPy with a single H2D copy."""
+    nb_=len(bs_); Xn_=np.full((nb_,L_),pad_,dtype=np.int64); Mn_=np.zeros((nb_,L_),dtype=np.float32)
+    for j_,b_ in enumerate(bs_):
+        if b_:
+            n_=len(b_)
+            Xn_[j_,:n_]=np.frombuffer(b_,dtype=np.uint8) if isinstance(b_,(bytes,bytearray,memoryview)) else np.asarray(b_,dtype=np.int64)
+            Mn_[j_,:n_]=1.0
+    return torch.from_numpy(Xn_).to(dev_),torch.from_numpy(Mn_).to(dev_)
 def _jepa_emb(model,txts_,grad_=False):
-    """cg22: in chunks of 64 passages, each chunk padded only to its longest passage (same codes, bounded memory)"""
-    if len(txts_)<=64: return _jepa_emb1(model,txts_,grad_)
-    return torch.cat([_jepa_emb1(model,txts_[o_:o_+64],grad_) for o_ in range(0,len(txts_),64)])
+    """cg22: length-sorted chunks padded only to each chunk's longest passage, restored to input order (exact codes, minimal padding)"""
+    n_=len(txts_)
+    if n_<=64: return _jepa_emb1(model,txts_,grad_)
+    indep_=(getattr(model.cfg,'route_mode','none')=='none' and all(getattr(b,'calib',None) is None for b in model.blocks))
+    if not indep_:
+        return torch.cat([_jepa_emb1(model,txts_[o_:o_+64],grad_) for o_ in range(0,n_,64)])
+    L0_=int(cfg_seq_(model)); order_=sorted(range(n_),key=lambda i_: min(len(txts_[i_]),L0_))
+    stx_=[txts_[i_] for i_ in order_]; max_b_=64 if grad_ else 128; tok_cap_=65536
+    chunks_=[]; o_=0
+    while o_<n_:
+        e_=min(o_+max_b_,n_)
+        while e_>o_+1 and (e_-o_)*max(8,min(len(stx_[e_-1]),L0_))>tok_cap_: e_=max(o_+1,(e_+o_)//2)
+        chunks_.append(_jepa_emb1(model,stx_[o_:e_],grad_)); o_=e_
+    out_=torch.cat(chunks_,dim=0); inv_=[0]*n_
+    for pos_,orig_ in enumerate(order_): inv_[orig_]=pos_
+    return out_[torch.tensor(inv_,dtype=torch.long,device=out_.device)]
 def _jepa_emb1(model,txts_,grad_=False):
     """passage representation: the trunk's hidden states (store off, no carried context) averaged over the passage's own bytes"""
     L0_=int(cfg_seq_(model)); dev_=model.embed.weight.device; bs_=[t_[:L0_] for t_ in txts_]; L0_=max(8,max((len(b_) for b_ in bs_),default=8))
-    X_=torch.full((len(bs_),L0_),32,dtype=torch.long,device=dev_); M_=torch.zeros(len(bs_),L0_,device=dev_)
-    for j_,b_ in enumerate(bs_):
-        if b_: X_[j_,:len(b_)]=torch.tensor(list(b_),device=dev_); M_[j_,:len(b_)]=1.0
+    X_,M_=_jepa_batch(bs_,L0_,dev_,pad_=32)
     sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); fz_=_INFM.get('force'); _INFM['force']=False
     try:
         with torch.set_grad_enabled(grad_): h_=model.features(X_)
@@ -59,13 +79,31 @@ def _jepa_emb1(model,txts_,grad_=False):
         return (h_*w9_[:,:,None]).sum(1)
     k9_=int(getattr(model.cfg,'inf_jepa_k',0))
     if k9_>0:                                                                   # SALIENT POOLING (v2): average the hidden states at the passage's k MOST SURPRISING
-        sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); _INFM['force']=False   #   bytes (the trunk's own error picks them - names, rare content), not over every byte
-        try:
-            with torch.no_grad(): lp_=F.log_softmax(model(X_[:,:-1],_XDG['cur']).float(),-1); bt_=-lp_.gather(-1,X_[:,1:,None]).squeeze(-1)   # bits of byte j+1
-        finally:
-            _carry_load(sv4_)
-            if fz_ is None: _INFM.pop('force',None)
-            else: _INFM['force']=fz_
+        sl_=int(_XDG['cur'])                                                    #   bytes (the trunk's own error picks them - names, rare content), not over every byte
+        fast_head_=(
+            not (model.cfg.slot_mem and sl_ in model.__dict__.get('_smem',{}))
+            and not (model.cfg.side_w>0 and model.__dict__.get('_side_on'))
+            and not model.__dict__.get('_bl_ad')
+            and getattr(model.cfg,'route_mode','none')=='none'
+            and all(getattr(b,'calib',None) is None for b in model.blocks)
+            and model.__dict__.get('_s0_dom') is None
+        )
+        if fast_head_:                                                          # reuse causal h_[:,:-1] instead of running a second full trunk forward pass
+            from platypus.private import _BUFDET, priv
+            with torch.no_grad():
+                z_=h_[:,:-1].detach()
+                if (model.cfg.ngp and model.__dict__.get('_ngp') is not None) or (model.cfg.fcp_tables and model.__dict__.get('_fcp') is not None):
+                    z_=priv(model,X_[:,:-1],z_,sl_)
+                hd_=model.heads[sl_]; lg_=(hd_.detached(z_) if _BUFDET['on'] else hd_(z_)).float()
+                lp_=F.log_softmax(lg_,-1); bt_=-lp_.gather(-1,X_[:,1:,None]).squeeze(-1)   # bits of byte j+1
+        else:
+            sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); _INFM['force']=False
+            try:
+                with torch.no_grad(): lp_=F.log_softmax(model(X_[:,:-1],sl_).float(),-1); bt_=-lp_.gather(-1,X_[:,1:,None]).squeeze(-1)   # bits of byte j+1
+            finally:
+                _carry_load(sv4_)
+                if fz_ is None: _INFM.pop('force',None)
+                else: _INFM['force']=fz_
         sc_=torch.full_like(M_,-1e9); sc_[:,1:]=torch.where(M_[:,1:]>0,bt_,torch.full_like(bt_,-1e9))   # surprise of byte j, at position j
         W_=torch.zeros_like(M_); tk_=sc_.topk(min(k9_,sc_.shape[1]),dim=1).indices; W_.scatter_(1,tk_,1.0); W_=W_*M_
         return (h_*W_[:,:,None]).sum(1)/W_.sum(1,keepdim=True).clamp(min=1.0)
@@ -245,8 +283,7 @@ def _jx_emb_mid(model,txts_):
         hk_=bl_.register_forward_hook(hook_); L0_=int(cfg_seq_(model)); dev_=model.embed.weight.device; out_=[]
         for o9_ in range(0,len(txts_),64):
             bs_=[t_[:L0_] for t_ in txts_[o9_:o9_+64]]; L1_=max(8,max(len(b_) for b_ in bs_))
-            X_=torch.full((len(bs_),L1_),32,dtype=torch.long,device=dev_); M_=torch.zeros(len(bs_),L1_,device=dev_)
-            for j_,b_ in enumerate(bs_): X_[j_,:len(b_)]=torch.tensor(list(b_),device=dev_); M_[j_,:len(b_)]=1.0
+            X_,M_=_jepa_batch(bs_,L1_,dev_,pad_=32)
             sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); fz_=_INFM.get('force'); _INFM['force']=False
             try:
                 with torch.no_grad(): model.features(X_)
@@ -739,7 +776,14 @@ def _jd_train(model,cfg,S_):
                     for h_ in range(len(L_)): NI_[j_,h_]=o_; o_+=1
             else: hn_=0
         except Exception as e_: _fail('inference.jepa:725'); print(f"  [inference JEPA DREAMS | TRAIN] hard negatives unavailable ({type(e_).__name__}: {e_})"[:200],flush=True); hn_=0
-    ZA_=_jd_codes(model,cfg,[a_ for a_,_ in P2_]); ZB_=_jd_codes(model,cfg,[b_ for _,b_ in P2_]); kd_=int(getattr(cfg,'inf_jd_drop',3))
+    uniq_=[]; uix_={}
+    def _uid(t_):
+        i_=uix_.get(t_)
+        if i_ is None: i_=len(uniq_); uix_[t_]=i_; uniq_.append(t_)
+        return i_
+    ia_=[_uid(a_) for a_,_ in P2_]; ib_=[_uid(b_) for _,b_ in P2_]; ifl_=[_uid(t_) for t_ in fl_] if (hn_>0 and fl_) else []
+    Zu_=_jd_codes(model,cfg,uniq_)
+    ZA_=Zu_[torch.tensor(ia_,dtype=torch.long,device=Zu_.device)]; ZB_=Zu_[torch.tensor(ib_,dtype=torch.long,device=Zu_.device)]; kd_=int(getattr(cfg,'inf_jd_drop',3))
     sm9_=float(getattr(cfg,'inf_jd_statm',0.0))
     if sm9_>0:                                                                  # cg26j RUNNING INPUT STATISTICS: mean, variance and covariance are averaged across sleeps
         Ztr_=torch.cat([ZA_[nh_:],ZB_[nh_:]]).double(); m1_=Ztr_.mean(0); S1_=(Ztr_.T@Ztr_)/len(Ztr_)   #   (the heads persist, so their input frame must not jump each sleep), from the
@@ -774,17 +818,16 @@ def _jd_train(model,cfg,S_):
     if obj_=='lejepa': qf_=lambda x_: g_(x_); kf_=lambda x_: g_(x_)            # cg26k LeJEPA OBJECTIVE: one embedding for both views, no predictor, no EMA teacher
     else: qf_=lambda x_: Pq_(g_(x_)); kf_=lambda x_: gt_(x_)                   #   (hybrid: predictor on the online head against the EMA target, as before)
     if hn_>0:
-        xn_=enc_(_jd_codes(model,cfg,fl_)); NI_=NI_.to(xn_.device); tau_=float(getattr(cfg,'inf_jd_tau',0.1)); whn_=float(getattr(cfg,'inf_jd_hnw',0.5))
+        xn_=enc_(Zu_[torch.tensor(ifl_,dtype=torch.long,device=Zu_.device)]); NI_=NI_.to(xn_.device); tau_=float(getattr(cfg,'inf_jd_tau',0.1)); whn_=float(getattr(cfg,'inf_jd_hnw',0.5))
     def heldhn_():                                                              # held-out: does the JEPA pick the partner among it + its name-sharing negatives?
         if hn_<=0 or nh_<1: return float('nan'),0,float('nan')
-        ok_=[];ch_=[]
         with torch.no_grad():
-            for j_ in range(nh_):
-                v_=[int(x_) for x_ in NI_[j_].tolist() if x_>=0]
-                if not v_: continue
-                q_=F.normalize(qf_(ha_[j_:j_+1]),dim=-1); K_=F.normalize(kf_(torch.cat([hb_[j_:j_+1],xn_[v_]])),dim=-1)
-                ok_.append(float((q_@K_.T).argmax(1).item()==0)); ch_.append(1.0/(1+len(v_)))
-        return (float(np.mean(ok_)) if ok_ else float('nan')),len(ok_),(float(np.mean(ch_)) if ch_ else float('nan'))
+            Ni_=NI_[:nh_]; vm_=Ni_>=0; cnt_=vm_.sum(1); keep_=cnt_>0
+            if not bool(keep_.any()): return float('nan'),0,float('nan')
+            q_=F.normalize(qf_(ha_[keep_]),dim=-1); kp_=F.normalize(kf_(hb_[keep_]),dim=-1)
+            kn_=F.normalize(kf_(xn_[Ni_[keep_].clamp_min(0)]),dim=-1)
+            sc_=torch.cat([(q_*kp_).sum(-1,keepdim=True),torch.einsum('bd,bhd->bh',q_,kn_).masked_fill(~vm_[keep_],float('-inf'))],1)
+            return float(sc_.argmax(1).eq(0).float().mean()),int(keep_.sum()),float((1.0/(1.0+cnt_[keep_].float())).mean())
     def held_():
         if nh_<4: return float('nan')
         with torch.no_grad():
@@ -825,16 +868,18 @@ def _jd_train(model,cfg,S_):
     with torch.enable_grad():
         for stp_ in range(1,int(getattr(cfg,'inf_jd_steps',300))+1):
             b_=torch.as_tensor(rs_.choice(trn_,min(128,len(trn_),int((pw9_>0).sum()) if pw9_ is not None else len(trn_)),replace=False,p=pw9_),device=ZA_.device); a1_,b1_=xa_[b_],xb_[b_]   # FIX (review): no repeats in a batch
+            za_=g_(a1_); zb_=g_(b1_)
             if obj_=='lejepa':                                                  # cg26k LeJEPA: centre of the two views mu = (zA + zB)/2, prediction loss = mean over views and
-                za_=g_(a1_); zb_=g_(b1_); lp_=2*((za_-zb_)**2).mean(-1).mean()/4  #   dimensions of (mu - z)^2 (= (zA - zB)^2 / 4; x2 here so that lp_/2 below is that loss);
+                lp_=2*((za_-zb_)**2).mean(-1).mean()/4                          #   dimensions of (mu - z)^2 (= (zA - zB)^2 / 4; x2 here so that lp_/2 below is that loss);
                 sg_=(_jd_reg(cfg,za_)+_jd_reg(cfg,zb_))/2; loss_=(1-llam_)*lp_/2+llam_*sg_; sgl_.append(float(sg_.detach()))   #   SIGReg on each view, averaged
             else:
-                lp_=((F.normalize(Pq_(g_(a1_)),dim=-1)-F.normalize(gt_(b1_),dim=-1))**2).sum(-1).mean()+((F.normalize(Pq_(g_(b1_)),dim=-1)-F.normalize(gt_(a1_),dim=-1))**2).sum(-1).mean()
+                npa_=F.normalize(Pq_(za_),dim=-1); ntb_=F.normalize(gt_(b1_),dim=-1)
+                lp_=((npa_-ntb_)**2).sum(-1).mean()+((F.normalize(Pq_(zb_),dim=-1)-F.normalize(gt_(a1_),dim=-1))**2).sum(-1).mean()
                 if lmode_=='lejepa':                                            # cg26j LeJEPA weighting: (1 - lambda) x prediction + lambda x SIGReg (statistic scaled by N),
-                    sg_=(_sigreg_le(g_(a1_))+_sigreg_le(g_(b1_)))/2; loss_=(1-llam_)*lp_/2+llam_*sg_; sgl_.append(float(sg_.detach()))   #   FIX: per view, averaged (pooled doubled N)
-                else: loss_=lp_/2+lam_*_jx_sigreg(g_(torch.cat([a1_,b1_])))
+                    sg_=(_sigreg_le(za_)+_sigreg_le(zb_))/2; loss_=(1-llam_)*lp_/2+llam_*sg_; sgl_.append(float(sg_.detach()))   #   FIX: per view, averaged (pooled doubled N)
+                else: loss_=lp_/2+lam_*_jx_sigreg(torch.cat([za_,zb_]))
             if hn_>0:                                                           # cg26f contrastive term: partner vs its name-sharing negatives vs other partners in the batch
-                qh_=F.normalize(qf_(a1_),dim=-1); kp_=F.normalize(kf_(b1_),dim=-1); Ni_=NI_[b_+nh_]; vm_=Ni_>=0
+                qh_=F.normalize(za_,dim=-1) if obj_=='lejepa' else npa_; kp_=F.normalize(zb_,dim=-1) if obj_=='lejepa' else ntb_; Ni_=NI_[b_+nh_]; vm_=Ni_>=0
                 kn_=F.normalize(kf_(xn_[Ni_.clamp_min(0)]),dim=-1); tb9_=TB_[b_]
                 ta9_=TA_[b_]; cd9_=ta9_[:,None]*nT9_+tb9_[None,:]                  # FIX (review): an in-batch partner is not a negative when it has the same text as the
                 same9_=(tb9_[:,None]==tb9_[None,:])|(ta9_[:,None]==ta9_[None,:])|torch.isin(cd9_,KLc_)   #   positive, belongs to the same cue text, or is a known link of the cue
