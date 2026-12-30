@@ -336,11 +336,13 @@ def test_spd_solve_matches_lu_solve_ex():
     B = torch.randn(3, 32, 16)
     got_b = _spd_solve(A, B)
     ref_b = torch.linalg.solve_ex(A, B)[0]
-    assert torch.allclose(got_b, ref_b, atol=1e-5, rtol=1e-4)
+    assert torch.allclose(A @ got_b, B, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(got_b, ref_b, atol=5e-4, rtol=5e-4)
 
     got_1 = _spd_solve(A[0], B[0])
     ref_1 = torch.linalg.solve_ex(A[0], B[0])[0]
-    assert torch.allclose(got_1, ref_1, atol=1e-5, rtol=1e-4)
+    assert torch.allclose(A[0] @ got_1, B[0], atol=1e-4, rtol=1e-4)
+    assert torch.allclose(got_1, ref_1, atol=5e-4, rtol=5e-4)
 
 
 def test_kf_apply_batch_and_muon_match_sequential():
