@@ -1,0 +1,5 @@
+{
+  "_comment": "Plain sequential baseline (no continual-learning protections, same trunk and schedule as kra201b).",
+  "extends": "kra201b_bench.overrides.json",
+  "bl_plain": 1
+}

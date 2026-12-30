@@ -1,0 +1,6 @@
+{
+  "_comment": "Experience replay baseline (Chaudhry et al. 2019) on the kra201b trunk and schedule.",
+  "extends": "baseline_plain.overrides.json",
+  "bl_er": 1.0,
+  "replay_buffer_batches": 64
+}

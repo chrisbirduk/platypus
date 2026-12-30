@@ -53,7 +53,8 @@ def scan_file(path, hits):
                 if b"\0" not in data[:4096]:
                     scan_text(f"{path}!{info.filename}", data.decode("utf-8", "replace"), hits)
         return
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     if b"\0" in data[:4096]:
         return
     scan_text(path, data.decode("utf-8", "replace"), hits)

@@ -30,21 +30,14 @@ class Head(nn.Linear):
 # ---------------- DELTA-RULE CORE: torch WY solve, or the Triton chunked kernel (flash-linear-attention) ----------------
 _FLA={'fn':None,'tried':False,'err':None,'dtype':torch.float32,'checked':{}}
 def _fla_get():
-    """chunk_gated_delta_rule from flash-linear-attention (pip install flash-linear-attention), or None."""
+    """chunk_gated_delta_rule from flash-linear-attention (optional; install via pip install fla-core einops), or None."""
     if not _FLA['tried']:
         _FLA['tried']=True
-        for attempt in (0,1):
-            try:
-                from fla.ops.gated_delta_rule import chunk_gated_delta_rule as f_; _FLA['fn']=f_; _FLA['err']=None; break
-            except Exception as e:
-                _fail('layers:38')
-                _FLA['err']=repr(e)[:300]
-                if attempt==0 and isinstance(e,ModuleNotFoundError) and torch.cuda.is_available() and os.environ.get('FLA_AUTO_INSTALL','1')!='0':
-                    import subprocess, importlib, sys as _sys    # kernels only (fla-core, no dependencies: never touches torch/triton)
-                    print("  [kernel] installing the Triton kernels: pip install --no-deps fla-core einops ...", flush=True)
-                    subprocess.run([_sys.executable,'-m','pip','install','-q','--no-deps','fla-core','einops'],check=False)
-                    importlib.invalidate_caches()
-                else: break
+        try:
+            from fla.ops.gated_delta_rule import chunk_gated_delta_rule as f_; _FLA['fn']=f_; _FLA['err']=None
+        except Exception as e:
+            _fail('layers:38')
+            _FLA['err']=repr(e)[:300]
     return _FLA['fn']
 
 _WIN={'W':0}                   # windowed WY solve (mix_window); set by setup_kernel
@@ -626,50 +619,8 @@ def setup_kernel(model, cfg):
     _WIN['W']=int(getattr(cfg,'mix_window',0) or 0); _SAMP['W']=int(getattr(cfg,'samp_window',0) or 0); _SAMP['bf16']=bool(getattr(cfg,'samp_bf16',False)); _SAMP['mm']=bool(getattr(cfg,'samp_lowp_mm',False))
     _SAMP['graph']=bool(getattr(cfg,'samp_graph',False)); _SAMP['gwarm']=int(getattr(cfg,'samp_graph_warm',64))
     _SAMP['rescore']=bool(getattr(cfg,'samp_rescore',True))
-    """Choose the delta-rule kernel per block; the Triton kernel only after it matched the torch solve (values + gradients)."""
     for b in model.blocks: b._kern='torch'
     return
-    fn=_fla_get()
-    if fn is None:
-        print(f"  [kernel] flash-linear-attention not available ({_FLA['err']}); torch solve everywhere. Install: pip install flash-linear-attention"); return
-    dev=model.embed.weight.device; msg=[]
-    for li,b in enumerate(model.blocks):
-        mh=getattr(b,'mh',1); dh=b.d_state//mh
-        if getattr(b,'loc',False): msg.append(f"b{li} local filter (no solve)"); continue
-        if getattr(b,'mq',False): msg.append(f"b{li} torch (separate query)"); continue
-        if dh>256: msg.append(f"b{li} torch (head dim {dh} > 256)"); continue
-        key=(dh,mh)
-        if key not in _FLA['checked']:
-            err=None
-            dts_=(torch.float32,torch.bfloat16)
-            for dt in (dts_ if dev.type=='cuda' else (torch.float32,)):
-                _FLA['dtype']=dt
-                try: e_=max(_kernel_check(dh,mh,T_,getattr(b,'bmax',1.0),dev,getattr(b,'md',False)) for T_ in sorted({cfg.seq_len,min(cfg.dream_len,cfg.seq_len)}))
-                except Exception as ex: err=repr(ex)[:200]; continue
-                tol=2e-2 if dt==torch.float32 else 5e-2
-                if e_<tol: _FLA['checked'][key]=(True,dt,e_); break
-                err=f"rel. error {e_:.1e} ({str(dt)[6:]})"
-            else: _FLA['checked'][key]=(False,None,err)
-        ok,dt,e_=_FLA['checked'][key]
-        if ok: _FLA['dtype']=dt; b._kern='fla'; msg.append(f"b{li} Triton ({str(dt)[6:]}, max rel. error vs torch {e_:.1e})")
-        else: msg.append(f"b{li} torch (kernel check failed: {e_})")
-    print("  [kernel] delta-rule solve per block: "+" | ".join(msg))
-    if dev.type=='cuda' and any(b._kern=='fla' for b in model.blocks):      # one-off micro-benchmark on the real shape
-        seen_=set()
-        for b in [b_ for b_ in model.blocks if b_._kern=='fla']:
-            mh=b.mh; C=b.d_state; B,T=int(cfg.batch_size)+int(cfg.dream_batch),cfg.seq_len
-            if (mh,C) in seen_: continue
-            seen_.add((mh,C))
-            z=[torch.randn(B,T,C,device=dev,requires_grad=True) for _ in range(2)]; bt=torch.rand(B,T,mh,device=dev)
-            la=-torch.rand(B,T,mh,device=dev)*0.01
-            tm={}
-            for kern in ('torch','fla'):
-                for it in range(8):
-                    if it==3: torch.cuda.synchronize(); t0=time.perf_counter()
-                    _delta_core(z[0],z[1],bt,la,mh,None,B,T,kern).float().sum().backward()
-                torch.cuda.synchronize(); tm[kern]=(time.perf_counter()-t0)/5*1000
-            del z; torch.cuda.empty_cache()
-            print(f"  [kernel] forward+backward of one mixer solve ({B}x{T}, {mh} heads x {C//mh}): torch {tm['torch']:.1f} ms, Triton {tm['fla']:.1f} ms")
 
 class DeltaBlock(nn.Module):
     def __init__(s, d_model, d_state, mlp_hidden=None):

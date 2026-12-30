@@ -1,0 +1,54 @@
+# Runs on every push and pull request, on CPU only:
+#   1. package compiles and NAME strings have no apostrophes
+#   2. no undefined names (pyflakes, minus each module's _LATE names)
+#   3. secret scan of the repository
+#   4. full test suite via pytest (discovers both unittest.TestCase and pytest test_* files)
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile builds and check NAME strings
+        run: |
+          shopt -s nullglob
+          python -m compileall -q platypus
+          for f in platypus/presets.py platypus/__main__.py; do
+            python -m py_compile "$f"
+            python - "$f" <<'PY'
+          import ast, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              t = ast.parse(fh.read())
+          bad = [n.lineno for n in ast.walk(t) if isinstance(n, ast.Assign)
+                 and any(isinstance(x, ast.Name) and x.id in ("NAME", "BUILD_NAME", "BASE_NAME") for x in n.targets)
+                 and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str) and "'" in n.value.value]
+          sys.exit(f"{sys.argv[1]}: apostrophe in NAME at {bad}" if bad else 0)
+          PY
+          done
+
+      - name: Undefined names (pyflakes, minus each module's _LATE names)
+        run: |
+          pip install pyflakes
+          python scripts/check_undefined.py platypus
+
+      - name: Secret scan
+        run: python scripts/scan_secrets.py .
+
+      - name: Install CPU torch and test dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy scipy pytest
+
+      - name: Run full test suite (pytest)
+        run: pytest tests -v

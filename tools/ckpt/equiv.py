@@ -26,7 +26,7 @@ os.makedirs(OUT, exist_ok=True)
 
 def env_for(ckpt, stop=None):
     e = dict(os.environ)
-    for line in open(os.path.join(REPO, os.environ.get('PRESET', 'configs/presets/cg26q.env'))):
+    for line in open(os.path.join(REPO, os.environ.get('PRESET', 'configs/presets/cg27a_kra201b_hj_pass1.env'))):
         line = line.strip()
         if line and not line.startswith('#') and '=' in line:
             k, v = line.split('=', 1); e.setdefault(k, v)

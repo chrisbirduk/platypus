@@ -1,0 +1,5 @@
+{
+  "_comment": "Fast benchmark preset based on kra201b: diagnostic-only readouts off (diag_level 0); training identical to cg27a_kra201b_hj.",
+  "extends": "cg27a_kra201b_hj.overrides.json",
+  "diag_level": 0
+}

@@ -1,0 +1,5 @@
+{
+  "_comment": "Per-episode low-rank adapter baseline (Houlsby et al. 2019) on the kra201b trunk and schedule.",
+  "extends": "baseline_plain.overrides.json",
+  "bl_adapter": 64
+}

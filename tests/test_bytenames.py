@@ -8,10 +8,11 @@ from platypus.inference import bytenames as bn
 class Cfg: inf_bytes_refresh = 1500; inf_bytes_common = 300; inf_bytes_iters = 6; inf_wordfree_spell = 4.0
 
 
-def main():
+def main(distant_path=None):
     t0 = time.time(); rs = random.Random(0); sents = []
-    if len(sys.argv) > 1:
-        docs = json.load(gzip.open(sys.argv[1]))[:int(os.environ.get('BN_DOCS', 400))]
+    if distant_path:
+        with gzip.open(distant_path) as fh:
+            docs = json.load(fh)[:int(os.environ.get('BN_DOCS', 400))]
         for d in docs:
             for s in d['sents']: sents.append(' '.join(s).encode('latin-1', 'replace'))
     syl = ['ka','to','mi','ra','ve','lo','du','sen','tar','bel','nor','qui','fa','zo','pel','dra','mon','ris','tev','gal','hun','cor','vin','sal','bri','ed','an','ul','or','is']
@@ -38,4 +39,8 @@ def main():
     print(f"OK ({time.time() - t0:.0f}s)")
 
 
-if __name__ == '__main__': main()
+def test_bytenames_synthetic():
+    main(distant_path=None)
+
+
+if __name__ == '__main__': main(sys.argv[1] if len(sys.argv) > 1 else None)

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "platypus"
+version = "0.201.0"
+description = "An end-to-end continual-learning byte-level language model trained from scratch with sleep consolidation and episodic/latent memory."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Christian Bird" }]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.26",
+    "datasets>=2.19",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "fla-core",
+    "einops",
+]
+dev = [
+    "pytest>=8.0",
+    "pyflakes>=3.2",
+    "ruff>=0.6",
+    "scipy>=1.11",
+]
+
+[tool.setuptools.packages.find]
+include = ["platypus*"]
+
+[tool.setuptools.package-data]
+"platypus.assets" = ["*.b85"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E701", "E702"]

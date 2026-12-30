@@ -1,0 +1,5 @@
+{
+  "_comment": "Online EWC baseline (Kirkpatrick et al. 2017 / Schwarz et al. 2018) on the kra201b trunk and schedule.",
+  "extends": "baseline_plain.overrides.json",
+  "bl_ewc": 100.0
+}
