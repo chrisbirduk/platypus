@@ -48,7 +48,7 @@ jobs:
       - name: Install CPU torch and test dependencies
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy scipy pytest
+          pip install numpy scipy scikit-learn pytest
 
       - name: Run full test suite (pytest)
         run: pytest tests -v

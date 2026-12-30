@@ -349,7 +349,7 @@ def _module_state():
             elif isinstance(v_, type):
                 if v_.__module__ == m_.__name__:
                     d_ = {a_: b_ for a_, b_ in vars(v_).items() if not a_.startswith('__') and _is_value(b_)
-                          and not isinstance(b_, (staticmethod, classmethod, property))}
+                          and not isinstance(b_, (staticmethod, classmethod, property)) and not hasattr(b_, '__get__')}
                     if d_: cls[(m_.__name__, n_)] = d_
             elif _is_value(v_):
                 vals[(m_.__name__, n_)] = v_

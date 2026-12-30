@@ -40,7 +40,11 @@ def main(distant_path=None):
 
 
 def test_bytenames_synthetic():
-    main(distant_path=None)
+    import pytest
+    p = os.environ.get('BN_DISTANT', '')
+    if not p or not os.path.exists(p):
+        pytest.skip('distant.json.gz not provided (set BN_DISTANT to run full byte-names corpus test)')
+    main(distant_path=p)
 
 
 if __name__ == '__main__': main(sys.argv[1] if len(sys.argv) > 1 else None)

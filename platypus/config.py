@@ -53,7 +53,7 @@ class _ConfigMeta(type):
     def __setattr__(cls, name, value):
         desc = cls.__dict__.get(name)
         if isinstance(desc, _SectionField):
-            desc.default = value
+            desc.default = value.default if isinstance(value, _SectionField) else value
         else:
             super().__setattr__(name, value)
 

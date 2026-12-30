@@ -56,7 +56,8 @@ def _tiny_model_and_cfg():
         n_layers=2,
         seq_len=64,
         n_domains=2,
-        ngram_emb=(),
+        ngram_emb=(2, 3),
+        ngram_size=1024,
         pu_k=0,
         pos_emb=False,
         side_w=0,
@@ -89,31 +90,30 @@ def test_cf_capture_batch_matches_single_item():
     from platypus.private import _HCAP
 
     mo = model.blocks[-1].mlp_out
-    cap = {"on": False, "x": None}
-    hk = mo.register_forward_hook(lambda m_, i_, o_: cap.__setitem__("x", i_[0].detach()) if cap["on"] else None)
+    cap = {"on": False, "k": []}
+    hk = mo.register_forward_hook(lambda m_, i_, o_: cap["k"].append(i_[0].detach().float()) if cap["on"] else None)
     try:
         specs = [
-            (b"So Alpha is connected to Beta.", [24, 25, 26, 27], 0),
-            (b"So Gamma is connected to Delta.", [24, 25, 26, 27, 28], 1),
-            (b"So Epsilon is connected to Zeta.", [26, 27, 28], 0),
+            (0, b"So Alpha is connected to Beta.", 24, 29),
+            (1, b"So Gamma is connected to Delta.", 24, 30),
+            (0, b"So Epsilon is connected to Zeta.", 26, 31),
         ]
-        batched = _cf_capture_batch(model, cap, specs, want_z=True, chunk=2)
-        for idx, (txt, pos, sl) in enumerate(specs):
+        K_batched, Z_batched = _cf_capture_batch(model, cap, specs, want_z=True, chunk=2)
+        for idx, (sl, txt, p0, p1) in enumerate(specs):
             X, _ = _ws_batch(model, [txt])
-            ps = torch.tensor(pos, dtype=torch.long, device=X.device)
             cap["on"] = True
+            cap["k"] = []
             _HCAP["on"] = True
-            _HCAP["z"] = None
+            _HCAP["h"] = None
             try:
                 _ws_run(model, X, sl)
             finally:
                 cap["on"] = False
                 _HCAP["on"] = False
-            k_ref = cap["x"][0, ps].float()
-            z_ref = _HCAP["z"][0, ps].float()
-            k_got, z_got = batched[idx]
-            assert torch.allclose(k_got, k_ref, atol=1e-5)
-            assert torch.allclose(z_got, z_ref, atol=1e-5)
+            k_ref = cap["k"][-1][0, p0:p1].float()
+            z_ref = _HCAP["h"][0, p0:p1].float()
+            assert torch.allclose(K_batched[idx], k_ref, atol=1e-5)
+            assert torch.allclose(Z_batched[idx], z_ref, atol=1e-5)
     finally:
         hk.remove()
 
@@ -124,66 +124,69 @@ def test_cf_opt_head_only_matches_full_trunk_hook():
     from platypus.inference.closed_form import _cf_capture_batch, _cf_opt_head_only, _ws_batch, _ws_run
 
     mo = model.blocks[-1].mlp_out
-    cap = {"on": False, "x": None}
-    hk_cap = mo.register_forward_hook(lambda m_, i_, o_: cap.__setitem__("x", i_[0].detach()) if cap["on"] else None)
+    cap = {"on": False, "k": []}
+    hk_cap = mo.register_forward_hook(lambda m_, i_, o_: cap["k"].append(i_[0].detach().float()) if cap["on"] else None)
 
     specs_raw = [
-        (b"So Alpha is connected to ", b"Beta.", 0, [(0, ord("G"))]),
-        (b"So Gamma is connected to ", b"Delta.", 0, [(0, ord("B")), (1, ord("x"))]),
+        (b"So Alpha is connected to ", b"Beta.", 0, [(0, ord("B"), ord("G"))]),
+        (b"So Gamma is connected to ", b"Delta.", 0, [(0, ord("D"), ord("B")), (1, ord("e"), ord("x"))]),
         (b"So Zeta is connected to ", b"Omega.", 1, []),
     ]
     cap_specs = []
     meta = []
-    for pr, tg, sl, negs in specs_raw:
-        X, _ = _ws_batch(model, [pr + tg])
-        T1 = X.shape[1] - 1
-        ps = list(range(len(pr) - 1, min(T1, len(pr) + len(tg) - 1)))
-        cap_specs.append((pr + tg, ps, sl))
-        meta.append((pr, tg, sl, X, torch.tensor(ps, dtype=torch.long, device=X.device), negs))
+    for pr, tg, sl, dv9 in specs_raw:
+        txt = pr + tg
+        X, _ = _ws_batch(model, [txt])
+        p0 = len(pr) - 1
+        p1 = min(X.shape[1] - 1, len(txt) - 1)
+        cap_specs.append((sl, txt, p0, p1))
+        meta.append((sl, X, p0, p1, dv9))
     try:
-        captured = _cf_capture_batch(model, cap, cap_specs, want_z=True)
+        _, Z_cap = _cf_capture_batch(model, cap, cap_specs, want_z=True)
     finally:
         hk_cap.remove()
 
-    # Build items_ for _cf_opt_head_only
     items = []
-    for idx, (pr, tg, sl, X, ps, negs) in enumerate(meta):
-        _, z0 = captured[idx]
-        t_tok = X[0, ps + 1]
-        iw = torch.ones(len(ps), dtype=torch.float32, device=X.device)
-        items.append((z0, t_tok, sl, iw, negs))
+    for idx, (sl, X, p0, p1, dv9) in enumerate(meta):
+        yt = X[0, p0 + 1:p1 + 1]
+        items.append({"sl": sl, "z0": Z_cap[idx], "yt": yt, "dv9": dv9})
 
     for ct9w, sc9w in [(0.0, 0.0), (0.5, 0.2)]:
-        ds_fast = _cf_opt_head_only(model, items, lr_=0.05, st_=10, ct9w_=ct9w, sc9w_=sc9w)
+        ds_fast, _, _ = _cf_opt_head_only(model, items, lr_=0.5, st_=10, ct9w_=ct9w, sc9w_=sc9w)
         # Reference: exact full-trunk forward-hook Adam per item
         ds_ref = []
-        for idx, (pr, tg, sl, X, ps, negs) in enumerate(meta):
-            t_tok = X[0, ps + 1]
-            iw = torch.ones(len(ps), dtype=torch.float32, device=X.device)
-            d = torch.zeros(model.embed.weight.shape[1], device=X.device, requires_grad=True)
-            opt = torch.optim.Adam([d], lr=0.05)
-            for _ in range(10):
+        for idx, (sl, X, p0, p1, dv9) in enumerate(meta):
+            yt = X[0, p0 + 1:p1 + 1]
+            dl = torch.zeros(p1 - p0, model.embed.weight.shape[1], device=X.device, requires_grad=True)
+            opt = torch.optim.Adam([dl], lr=0.5 * 0.1)
+            sv = None
+            for s9 in range(10):
                 opt.zero_grad()
-                cur_d = d
-                hk_o = mo.register_forward_hook(
-                    lambda m_, i_, o_, ps_=ps, dd_=cur_d: o_ + F.one_hot(ps_, o_.shape[1]).to(o_.dtype).sum(0)[None, :, None] * dd_.to(o_.dtype)
-                )
+                cur_dl = dl
+
+                def _hook(m_, i_, o_, a_=p0, b_=p1, d_=cur_dl):
+                    o2 = o_.clone()
+                    o2[0, a_:b_] = o2[0, a_:b_] + d_.to(o_.dtype)
+                    return o2
+
+                hk_o = mo.register_forward_hook(_hook)
                 try:
-                    lg = _ws_run(model, X, sl, grad_=True)[0, ps]
+                    lg = _ws_run(model, X, sl, grad_=True)[0, p0:p1]
                 finally:
                     hk_o.remove()
-                lo = (F.cross_entropy(lg, t_tok, reduction="none") * iw).mean()
-                if ct9w > 0 and negs:
-                    lc = 0.0
-                    for k_i, b_i in negs:
-                        if k_i < lg.shape[0]:
-                            lc = lc + F.softplus(lg[k_i, b_i] - lg[k_i, t_tok[k_i]])
-                    lo = lo + ct9w * lc / len(negs)
+                lo = F.cross_entropy(lg, yt) + 1e-3 * (dl ** 2).sum()
+                if ct9w > 0 and dv9:
+                    jj = torch.tensor([d[0] for d in dv9], device=X.device)
+                    mg = lg[jj, [d[1] for d in dv9]] - lg[jj, [d[2] for d in dv9]]
+                    lo = lo + ct9w * F.softplus(-mg).mean()
                 if sc9w > 0:
-                    lo = lo + sc9w * d.pow(2).mean()
+                    if s9 == 0:
+                        sv = lg.detach().scatter(1, yt[:, None], -1e9).argmax(1)
+                    ms = lg.gather(1, yt[:, None])[:, 0] - lg.gather(1, sv[:, None])[:, 0]
+                    lo = lo + sc9w * F.softplus(-ms).mean()
                 lo.backward()
                 opt.step()
-            ds_ref.append(d.detach())
+            ds_ref.append(dl.detach().float())
 
         for df, dr in zip(ds_fast, ds_ref):
             assert torch.allclose(df, dr, atol=1e-4, rtol=1e-4), f"max diff={(df - dr).abs().max()}"
