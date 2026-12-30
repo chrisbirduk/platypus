@@ -93,6 +93,32 @@ def _inf_prune(model,cfg,S_,allc_,S_slot,Lr_,filler,feats,rs_,dev_,beta_):
     t2_,t3_=_inf_truth(cfg); pr_=sum(1 for c_ in cand_ if (c_['A'],c_['C']) in t2_|t3_)
     return f" | PRUNED {len(cand_)} unused conclusions ({pr_} of them true probe chains; total pruned {sum(int(c_.get('pruned',False)) for c_ in allc_)} of {len(allc_)})"
 
+def _extract_why(S_,x_,y_):
+    """30 Dec kra203 EXTRACTION AUDIT: (reason, example) for a link whose two names x_, y_ (bytes) share read sentences but no fact record.
+    Reasons, first that applies over those sentences: a name never found as its own span (glued into a longer span / split into pieces),
+    both found but the fact reader took two other names as the arguments, the triple found but below the repeat count (pending), or found
+    and pending but a name refused by the rarity filter."""
+    from platypus.inference import units as _u
+    it_=S_['it']; ids_=sorted(set(S_['idx'].get(x_,[]))&set(S_['idx'].get(y_,[])))[:6]; df_=S_.get('df') or {}; pd_=S_.get('fpend') or {}
+    best_=None; rank_={'a name never found as its own span':0,'both names found, the fact reader took two other names':1,'triple found, below the repeat count':2,'triple found, never counted (a name too common, or the relation only function words)':3,'triple found, recorded under another wording':4}
+    for i_ in ids_:
+        sb_=it_[i_]['s']; sp_=[m_.group(0) for m_ in _u._INF_NAME.finditer(sb_)]
+        if x_ not in sp_ or y_ not in sp_:
+            z_=x_ if x_ not in sp_ else y_; g_=[w_ for w_ in sp_ if z_ in w_ and w_!=z_]; pc_=[w_ for w_ in sp_ if w_ in z_ and w_!=z_]
+            w_=('a name never found as its own span',f"{z_.decode('latin-1','replace')} "+(f"glued into {g_[0].decode('latin-1','replace')}" if g_ else f"split into {[q_.decode('latin-1','replace') for q_ in pc_]}" if pc_ else "not a name here")+f" in {sb_[:90]!r}")
+        else:
+            tr_=[(m_.group(1),m_.group(2),m_.group(3)) for m_ in _u._INF_TRIP.finditer(sb_)]; hit_=[t_ for t_ in tr_ if {t_[0],t_[2]}=={x_,y_}]
+            if not hit_:
+                w_=('both names found, the fact reader took two other names',f"took {[(t_[0].decode('latin-1','replace'),t_[2].decode('latin-1','replace')) for t_ in tr_][:2]} in {sb_[:90]!r}")
+            else:
+                k_=tuple(v_.decode('latin-1','replace') for v_ in hit_[0]); c_=pd_.get(k_,0)
+                if k_ in (S_.get('fkey') or {}): w_=('triple found, recorded under another wording',f"{k_}")
+                elif c_>0: w_=('triple found, below the repeat count',f"{k_} read {c_} time(s) so far")
+                else: w_=('triple found, never counted (a name too common, or the relation only function words)',f"{k_}: name counts {df_.get(hit_[0][0],0)} / {df_.get(hit_[0][2],0)}")
+        if best_ is None or rank_[w_[0]]>rank_[best_[0]]: best_=w_                     # the furthest any sentence got
+    return best_ or ('no shared sentence found','')
+
+
 def _inf_abstain_sources(S_,cr_,tag):
     """(1) ANSWER OR ABSTAIN: accuracy on the questions answered vs the share answered, for three policies; bluffs = answers to chains the
     system never found. (2) SHOW SOURCES: answers backed by a stored conclusion cite its two verified source sentences; checked against the truth"""
@@ -141,7 +167,7 @@ def _inf_abstain_sources(S_,cr_,tag):
             dd_.append(f"{A_.decode('latin-1','replace')}-{B_.decode('latin-1','replace')}-{C_.decode('latin-1','replace')}: df {df0_.get(A_,0)}/{df0_.get(B_,0)}/{df0_.get(C_,0)}, bridge rare {int(bool(_INF_NAME.fullmatch(B_)))}, sentences A+B {ab_} B+C {bc_}, fact records A-B {fab_} B-C {fbc_}, bridge partners {fan_}, pair tried {int((min(r_[4],r_[6]),max(r_[4],r_[6])) in S_.get('pairs',set()) or (min(A_,C_),max(A_,C_)) in S_.get('pairs',set()))}")
         if dd_: print(f"  [inference DISCOVERY DETAIL | {tag}] "+" || ".join(dd_),flush=True)
         try:                                                                    # 30 Dec kra202 TWO-HOP FUNNEL: every unfound probe chain by the FIRST stage it fails at
-            ix_=S_['idx']; fp_=set(frozenset((f_['A'],f_['B'])) for f_ in S_.get('facts',[])); pt_=S_.get('pairs',set()); st_={}; nf_=0
+            ix_=S_['idx']; fp_=set(frozenset((f_['A'],f_['B'])) for f_ in S_.get('facts',[])); pt_=S_.get('pairs',set()); st_={}; nf_=0; ex_={}
             for r_ in cr_:
                 k2_=frozenset((r_[4],r_[6]))
                 if k2_ in cm_ or r_[4] not in pr0_: continue
@@ -153,6 +179,12 @@ def _inf_abstain_sources(S_,cr_,tag):
                 elif not ((min(r_[4],r_[6]),max(r_[4],r_[6])) in pt_ or (min(A_,C_),max(A_,C_)) in pt_): s_='5 both recorded, pair never tried'
                 else: s_='6 tried, not proposed'
                 st_[s_]=st_.get(s_,0)+1
+                if s_[0] in '34':                                               # kra203 EXTRACTION AUDIT: why a read link never became a fact record
+                    x_,y_=((A_,B_) if s_[0]=='3' else (B_,C_)); ex_.setdefault('n',0); ex_['n']+=1
+                    ws_=_extract_why(S_,x_,y_); ex_.setdefault('why',{}).setdefault(ws_[0],[]).append(ws_[1])
+            if ex_.get('n'):
+                print(f"  [inference EXTRACTION AUDIT | {tag}] (kra203) {ex_['n']} links read but never recorded as a fact, by the first reason in their sentences: "
+                      +" | ".join(f"{k_} {len(v_)} (e.g. {v_[0]})" for k_,v_ in sorted(ex_['why'].items(),key=lambda z_: -len(z_[1]))),flush=True)
             if nf_: print(f"  [inference TWO-HOP FUNNEL | {tag}] {nf_} unfound probe chains by the first stage lost (reading > recording > pairing > proposing): "
                           +" | ".join(f"{k_[2:]} {v_}" for k_,v_ in sorted(st_.items())),flush=True)
         except Exception as e_: print(f"  [inference TWO-HOP FUNNEL | {tag}] skipped ({repr(e_)[:120]})",flush=True)

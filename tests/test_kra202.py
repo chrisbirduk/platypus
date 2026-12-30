@@ -62,6 +62,12 @@ def test_two_hop_funnel_readout(capsys):
     out = [l for l in capsys.readouterr().out.splitlines() if 'TWO-HOP FUNNEL' in l][0]
     assert '4 unfound probe chains' in out and 'first link never read (no sentence with both names) 1' in out
     assert 'second link never read 1' in out and 'second link not recorded as a fact 1' in out and 'pair never tried 1' in out
+    au = [l for l in capsys.readouterr().out.splitlines() if 'EXTRACTION AUDIT' in l]
+    S['fpend'] = {('Bexo', 'met', 'Cyro'): 1}; _INFM['gap_dbg'] = True; _INF['probes'] = probes
+    try: audit._inf_abstain_sources(S, cr, 'test')
+    finally: _INFM['gap_dbg'], _INF['probes'] = old
+    au = [l for l in capsys.readouterr().out.splitlines() if 'EXTRACTION AUDIT' in l][0]
+    assert '1 links read but never recorded' in au and 'triple found, below the repeat count 1' in au and "read 1 time(s)" in au
 
 
 def _mdl_model():
