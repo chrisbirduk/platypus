@@ -96,7 +96,7 @@ def inf_store_add(model,cfg,X,dom,mask=None):
             if S_.get('nlive',len(S_['it']))>=cap_:
                 if not int(getattr(cfg,'inf_store_roll',0)) or not _inf_store_evict(cfg,S_,model): continue   # ROLLING STORE: evict old unreferenced sentences
             S_['nlive']=S_.get('nlive',len(S_['it']))+1
-            i_=len(S_['it']); S_['it'].append({'s':s_,'d':int(dom),'k':'real' if mask is None else 'ver','dep':0,'v':int(model.__dict__.get('_visit',0))}); S_['new'].append(i_)
+            i_=len(S_['it']); S_['it'].append({'s':s_,'d':int(dom),'k':'real' if mask is None else 'ver','dep':0,'v':int(model.__dict__.get('_visit',0)),'w':int(S_['nwin'])})   # kra203: 'w' = the window read (distinct documents); S_['new'].append(i_)
             if _UNITS.get('all') and _UNITS.get('rdem'):                        # slot statistics: how often each word is an ARGUMENT vs inside a RELATION
                 for m4_ in _INF_TRIP.finditer(s_):
                     for w4_ in (m4_.group(1),m4_.group(3)): c4_=_UNITS['slotc'].setdefault(w4_,[0,0]); c4_[0]+=1

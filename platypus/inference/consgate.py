@@ -27,6 +27,21 @@ def _support(S_, i, cache):
     cache[i] = n; return n
 
 
+def _docs(S_, i, cache):
+    """30 Dec kra203 DOCUMENT EVIDENCE: the number of DISTINCT WINDOWS (independent stretches of text read; each stored sentence keeps the
+    window it came from) among the live read sentences stating premise i's (subject, relation, object). Local DocRED test: links whose pair
+    is named in another document were gold 0.28 against 0.12; chains with both links so confirmed 0.25 against 0.03."""
+    if ('w', i) in cache: return cache[('w', i)]
+    it = S_['it']
+    if not (0 <= i < len(it)): cache[('w', i)] = 0; return 0
+    s = it[i]['s']; m = _INF_TRIP.search(s); R = S_.get('rel') or {}
+    live = lambda j: 0 <= j < len(it) and it[j].get('k') != 'inf' and not it[j].get('sup') and not it[j].get('unc') and not it[j].get('gone')
+    if m is not None and (m.group(1), m.group(2)) in R: ids = (R[(m.group(1), m.group(2))] or {}).get(m.group(3)) or []
+    else:
+        nm = s.split(b' ')[0]; ids = [j for j in ((S_.get('idx') or {}).get(nm.decode('latin-1', 'replace'), []) or (S_.get('idx') or {}).get(nm, [])) if 0 <= j < len(it) and it[j]['s'] == s]
+    n = len({it[j].get('w', ('i', j)) for j in set(ids) if live(j)}); cache[('w', i)] = n; return n
+
+
 def _premise(S_, i, cache):
     """30 Dec kra202: (support, contested, status) of premise sentence i. status: live | uncertain | superseded | evicted | own note |
     missing. contested: another object of the same (subject, relation) has live read support and the relation was learned single-valued
@@ -81,6 +96,10 @@ def cons_gate(cfg, S_, pool, truth=None):
                                 ('premise ' + p[2] if p[2] != 'live' else 'support 0')) for p in P if p[0] < k), default='other'))
             why.setdefault(w, []).append(c)
         else: ok.append(c)
+    dok, dno = [], []
+    for c in pool:
+        src = [int(i) for i in (c.get('src') or ())]
+        (dok if (src and min(_docs(S_, i, cache) for i in src) >= 2) else dno).append(c)
     tr = (lambda c: (c['A'], c['C']) in truth) if truth is not None else None
     sh = lambda L: (f"{sum(map(tr, L)) / len(L):.2f}" if (tr and L) else 'n/a')
     msg = (f"  [inference CONCLUSION REPLAY GATE] (kra200/202, inf_cons_gate {mode}: {'FILTERS' if mode == 1 else 'REPORT ONLY'}, rule {rule}) premises stated by >= {k} "
@@ -89,5 +108,6 @@ def cons_gate(cfg, S_, pool, truth=None):
            f" || WHY HELD (probe-true): " + (' | '.join(f"{w} {len(L)} ({sh(L)})" for w, L in sorted(why.items(), key=lambda z: -len(z[1]))) or 'none')
            + f" || BOTH RULES: count rule would hold back {len(held_c)} ({sh(held_c)}), uncontested rule {len(held_u)} ({sh(held_u)})"
            + f" || TRANSITIVE (kra203, {'ON' if trn else 'readout'}): count rule with own notes counted through their grounds would hold back {len(held_t)} ({sh(held_t)})"
-           + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else ""))
+           + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else "")
+           + f" || DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows {len(dok)} (probe-true {sh(dok)}), otherwise {len(dno)} (probe-true {sh(dno)})")
     return (ok if mode == 1 else pool), msg

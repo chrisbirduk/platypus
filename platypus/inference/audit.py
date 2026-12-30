@@ -125,7 +125,14 @@ def _inf_abstain_sources(S_,cr_,tag):
     cm_={frozenset((c_['A'],c_['C'])):c_ for c_ in S_['conc'] if not c_.get('freed')}
     ok_=np.array([r_[0] for r_ in cr_],bool); cf_=np.array([r_[1] for r_ in cr_]); hit_=np.array([r_[3] for r_ in cr_],bool)
     fnd_=np.array([frozenset((r_[4],r_[6])) in cm_ for r_ in cr_],bool); cite_=np.array([frozenset((r_[4],r_[5])) in cm_ for r_ in cr_],bool)
-    pol_={'answer always':np.ones(len(cr_),bool),'answer if confidence >= 0.5':cf_>=0.5,'answer if a stored conclusion backs the answer':cite_,'backed and confidence >= 0.5':cite_&(cf_>=0.5)}
+    from platypus.inference.consgate import _docs as _docs9; dc9_={}
+    def _dok9(r_):                                                              # kra203: the backing conclusion's premises read in 2+ distinct windows
+        c9_=cm_.get(frozenset((r_[4],r_[5])))
+        src9_=[int(i9_) for i9_ in ((c9_ or {}).get('src') or ())]
+        return bool(src9_) and min(_docs9(S_,i9_,dc9_) for i9_ in src9_)>=2
+    dk_=np.array([_dok9(r_) for r_ in cr_],bool) if cr_ else np.zeros(0,bool)
+    pol_={'answer always':np.ones(len(cr_),bool),'answer if confidence >= 0.5':cf_>=0.5,'answer if a stored conclusion backs the answer':cite_,'backed and confidence >= 0.5':cite_&(cf_>=0.5),
+          'backed, both premises read in 2+ documents (kra203)':cite_&dk_}
     seg_=[]
     for k_,a_ in pol_.items():
         seg_.append(f"{k_}: answers {a_.mean():.2f}, accuracy when answering {ok_[a_].mean() if a_.any() else float('nan'):.2f}, bluffs on unfound chains {(a_&~fnd_&~ok_).sum()}/{int((~fnd_).sum())}")

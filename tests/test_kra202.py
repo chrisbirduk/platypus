@@ -165,3 +165,20 @@ def test_step_matches_forward_and_teacher_sampler_state(kind):
             assert torch.allclose(g1, g2); got.append(g1)
         ref = torch.cat(base, 1); ref = ref + M.pre_rec(ref)
     assert torch.allclose(torch.cat(got, 1), ref, atol=1e-5)
+
+
+def test_document_evidence_counts_distinct_windows():
+    """kra203: a premise read twice in ONE window is one document; read in two windows, two (the replay gate's DOCUMENTS readout)."""
+    from types import SimpleNamespace
+    from platypus.inference.consgate import cons_gate, _docs
+    it, rel = [], {}
+    def add(s, w):
+        i = len(it); it.append(dict(s=s.encode(), k='real', d=0, w=w)); ws = s.rstrip('.').split(' ')
+        rel.setdefault((ws[0].encode(), ' '.join(ws[1:-1]).encode()), {}).setdefault(ws[-1].encode(), []).append(i); return i
+    a = [add('Xavo is a child of Yuli.', 7), add('Xavo is a child of Yuli.', 7)]          # one window
+    b = [add('Yuli is a child of Zeno.', 1), add('Yuli is a child of Zeno.', 2)]          # two windows
+    S = dict(it=it, rel=rel, idx={}, conc=[])
+    assert _docs(S, a[0], {}) == 1 and _docs(S, b[0], {}) == 2
+    c = dict(A='Xavo', C='Zeno', src=(a[0], b[0]))
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2), S, [c], {('Xavo', 'Zeno')})
+    assert len(out) == 1 and 'DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows 0' in msg and 'otherwise 1 (probe-true 1.00)' in msg
