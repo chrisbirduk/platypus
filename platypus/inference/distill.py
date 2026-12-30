@@ -4686,11 +4686,13 @@ def distill_wake_loss(model, cfg, bwd_w=None):
                             for j, r in enumerate(gs9['rels']):
                                 if r in o9: Cn[j] = GP['C'][o9[r]].detach()
                         Cn.requires_grad_(True)
+                        from platypus.common import _gpu_adam
                         GP = _GistShared(Us=GP['Us'], Vs=GP['Vs'], C=Cn, rels=list(gs9['rels']), shared=1, leaf=GP['Us'], params=[GP['Us'], GP['Vs'], Cn],
-                                         opt=torch.optim.Adam([GP['Us'], GP['Vs'], Cn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))); model.__dict__['_gistP'] = GP
+                                         opt=_gpu_adam([GP['Us'], GP['Vs'], Cn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))); model.__dict__['_gistP'] = GP
                     else:
+                        from platypus.common import _gpu_adam
                         Un.requires_grad_(True); Vn.requires_grad_(True)
-                        GP = {'U': Un, 'V': Vn, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([Un, Vn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
+                        GP = {'U': Un, 'V': Vn, 'rels': list(gs9['rels']), 'opt': _gpu_adam([Un, Vn], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}; model.__dict__['_gistP'] = GP
                 if GP is not None and (GP['leaf'] if GP.get('shared') else GP['U']).grad is not None:                #   compose (offline: learned codes + noise, direct two steps on new people 0.79-0.83)
                     GP['opt'].step(); GP['opt'].zero_grad()                    # the predictor's own step for the last wake step's gradient
                 fz9 = gs9['facts']; it9 = [fz9[int(i)] for i in rs.choice(len(fz9), min(kg9, len(fz9)), replace=False)]
@@ -4727,12 +4729,14 @@ def distill_wake_loss(model, cfg, bwd_w=None):
                         V9 = (0.01 * torch.randn(len(gs9['rels']), d9, k9g, generator=g9)).to(zc9.device).requires_grad_(True)
                         KS9 = int(getattr(cfg, 'inf_gist_shared', 0))
                         if KS9 > 0:                                            # kra184 SHARED BASIS (see _GistShared)
+                            from platypus.common import _gpu_adam
                             Us9 = (0.01 * torch.randn(d9, KS9, generator=g9)).to(zc9.device).requires_grad_(True); Vs9 = (0.01 * torch.randn(d9, KS9, generator=g9)).to(zc9.device).requires_grad_(True)
                             Cs9 = torch.ones(len(gs9['rels']), KS9, device=zc9.device).requires_grad_(True)
                             GP = _GistShared(Us=Us9, Vs=Vs9, C=Cs9, rels=list(gs9['rels']), shared=1, leaf=Us9, params=[Us9, Vs9, Cs9],
-                                             opt=torch.optim.Adam([Us9, Vs9, Cs9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))))
+                                             opt=_gpu_adam([Us9, Vs9, Cs9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))))
                         else:
-                            GP = {'U': U9, 'V': V9, 'rels': list(gs9['rels']), 'opt': torch.optim.Adam([U9, V9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}
+                            from platypus.common import _gpu_adam
+                            GP = {'U': U9, 'V': V9, 'rels': list(gs9['rels']), 'opt': _gpu_adam([U9, V9], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3)))}
                         model.__dict__['_gistP'] = GP
                     ia9 = torch.tensor([ui9[a] for a, r, b in it9], device=zc9.device); ib9 = torch.tensor([ui9[b] for a, r, b in it9], device=zc9.device)
                     ir9 = torch.tensor([r for a, r, b in it9], device=zc9.device)

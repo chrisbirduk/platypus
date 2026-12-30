@@ -166,7 +166,8 @@ def _cf_opt_head_only(model, items_, lr_, st_, ct9w_, sc9w_):
         hd_=model.heads[sl_]; z0s_=[]; slices_=[]; pos_=0
         for idx_,it_ in grp_:
             n_=int(it_['z0'].shape[0]); z0s_.append(it_['z0'].to(dev_).float()); slices_.append((idx_,it_,pos_,pos_+n_)); pos_+=n_
-        Z0_=torch.cat(z0s_,0); DL_=torch.zeros_like(Z0_,requires_grad=True); op_=torch.optim.Adam([DL_],lr=lr_*0.1)
+        from platypus.common import _gpu_adam
+        Z0_=torch.cat(z0s_,0); DL_=torch.zeros_like(Z0_,requires_grad=True); op_=_gpu_adam([DL_],lr=lr_*0.1)
         sv_map_={}
         for s9_ in range(st_):
             lg_all_=hd_.detached(Z0_+DL_).float()

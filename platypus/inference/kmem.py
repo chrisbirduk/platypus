@@ -205,7 +205,8 @@ def _kmi_state(model, cfg, V):
         K = dict(n=n, d=d, V=V, k1=F.normalize(torch.randn(n, _KM_DK, generator=g), dim=-1).to(dev), k2=F.normalize(torch.randn(n, _KM_DK, generator=g), dim=-1).to(dev),
                  R1=(torch.randn(d, _KM_DK, generator=g) / math.sqrt(d)).to(dev), EOFF=F.normalize(torch.randn(_KMI_MAXO + 1, _KM_DK, generator=g), dim=-1).to(dev),
                  v=torch.zeros(n * n, V, device=dev, requires_grad=True), head=None, mu=None, nk={}, wk={}, nmu=None, steps=0, rows=0, hit=0, loss=[], touched=set())
-        K['opt'] = torch.optim.Adam([K['v']], lr=float(getattr(cfg, 'inf_kmi_lr', 0.02))); model.__dict__['_kmi'] = K
+        from platypus.common import _gpu_adam
+        K['opt'] = _gpu_adam([K['v']], lr=float(getattr(cfg, 'inf_kmi_lr', 0.02))); model.__dict__['_kmi'] = K
         K['namekey'] = str(getattr(cfg, 'inf_kmi_namekey', 'trunk')); K['HN'] = 1 << 16; K['gate'] = int(getattr(cfg, 'inf_kmi_gate', 0))
         K['allt'] = int(getattr(cfg, 'inf_kma', 0)); K['gatew'] = float(getattr(cfg, 'inf_kmi_gatew', 0.5))   # 15 Nov ALL-TEXT address; gate weight
         if K['allt']: K['namekey'] = 'hash'                                     #   (all text: the identity hash, never the trunk's moving name codes)
@@ -507,7 +508,8 @@ def _kma_refresh(model, cfg, K, fs, FR, vis, S_slot):
     FT = torch.stack(Z)
     if K['head'] is None:
         K['mu'] = (FT.mean(0), FT.std(0) + 1e-6)
-        K['head'] = torch.nn.Sequential(torch.nn.Linear(FT.shape[1], 256), torch.nn.GELU(), torch.nn.Linear(256, _KM_DK)).to(dev); K['hopt'] = torch.optim.Adam(K['head'].parameters(), lr=1e-3)
+        from platypus.common import _gpu_adam
+        K['head'] = torch.nn.Sequential(torch.nn.Linear(FT.shape[1], 256), torch.nn.GELU(), torch.nn.Linear(256, _KM_DK)).to(dev); K['hopt'] = _gpu_adam(K['head'].parameters(), lr=1e-3)
     FTn = (FT - K['mu'][0]) / K['mu'][1]; idx = {}
     for q, (ri, A, k) in enumerate(lab): idx.setdefault(ri, []).append(q)
     RL = [ri for ri in idx if len({lab[q][1] for q in idx[ri]}) >= 2]
@@ -536,7 +538,8 @@ def kmi_refresh(model, cfg, ents, held, vis, S_slot=None):
     tx = [f.format(A='someone', r=r) for r in rels for f in FR]; pm, pl = _km_prefix_states(model, tx); PC = torch.cat([pm, pl], -1)
     if K['head'] is None:
         K['mu'] = (PC.mean(0), PC.std(0) + 1e-6)
-        K['head'] = torch.nn.Sequential(torch.nn.Linear(PC.shape[1], 256), torch.nn.GELU(), torch.nn.Linear(256, _KM_DK)).to(dev); K['hopt'] = torch.optim.Adam(K['head'].parameters(), lr=1e-3)
+        from platypus.common import _gpu_adam
+        K['head'] = torch.nn.Sequential(torch.nn.Linear(PC.shape[1], 256), torch.nn.GELU(), torch.nn.Linear(256, _KM_DK)).to(dev); K['hopt'] = _gpu_adam(K['head'].parameters(), lr=1e-3)
     PCn = (PC - K['mu'][0]) / K['mu'][1]; g = np.random.RandomState(int(cfg.seed) + 5252 + vis)
     if NR >= 2 and TI >= 2:
         for st in range(1500 if vis == 0 or 'trained' not in K else 300):
@@ -1643,7 +1646,8 @@ def kma_rule_compose(model, cfg, K, S_slot, fs, vis):
                                     fs9 = [(Is9[a], rx9[RL9[ri]], Is9[b]) for a, ri, b in GF9 if RL9[ri] in rx9 and a in Is9 and b in Is9]
                                     chS = {rx9[r3]: (rx9[r1], rx9[r2]) for r3, (r1, r2) in rules.items() if r3 in rx9 and r1 in rx9 and r2 in rx9 and r3 not in (r1, r2)} if int(getattr(cfg, 'inf_gist_chain', 0)) else {}
                                     if fs9 and gpS['U'].shape[1] == Zs9.shape[1]:
-                                        U_ = gpS['U']; V_ = gpS['V']; os9 = torch.optim.Adam(gpS['params'] if gpS.get('shared') else [U_, V_], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))); gS = torch.Generator().manual_seed(int(cfg.seed) + 177 + vis)
+                                        from platypus.common import _gpu_adam
+                                        U_ = gpS['U']; V_ = gpS['V']; os9 = _gpu_adam(gpS['params'] if gpS.get('shared') else [U_, V_], lr=float(getattr(cfg, 'inf_gist_lr', 1e-3))); gS = torch.Generator().manual_seed(int(cfg.seed) + 177 + vis)
                                         nzS = float(getattr(cfg, 'inf_gist_noise', 0.5)); tS = float(getattr(cfg, 'inf_gist_tau', 0.1)); lS = []
                                         Ft9 = torch.tensor(fs9, device=Zs9.device)
                                         for st9 in range(nsf9):

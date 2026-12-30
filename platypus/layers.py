@@ -156,14 +156,19 @@ _BLK={'prec':'tf32','emu':False}      # blocked solve: GEMM precision ('fp32' | 
 def _tf32_round(x):
     i=x.contiguous().view(torch.int32); return (i & ~0x1FFF).view(torch.float32)
 def _mm(a,b):
-    """bmm in the solve's GEMM precision: fp32 | tf32 (tensor cores, fp32 in/out) | bf16 (tensor cores, fp32 out via upcast)"""
+    """bmm in the solve's GEMM precision: fp32 (strict IEEE) | tf32 (tensor cores, fp32 in/out) | bf16 (tensor cores, fp32 out via upcast)"""
     p=_BLK['prec']
     if p=='bf16': return torch.bmm(a.bfloat16(),b.bfloat16()).float()
     if p=='tf32' and _BLK['emu']: return torch.bmm(_tf32_round(a.float()),_tf32_round(b.float()))
-    if p=='tf32' and a.is_cuda:                                        # TF32 for THIS product only (the small diagonal-block products stay fp32)
-        pv_=torch.backends.cuda.matmul.allow_tf32; torch.backends.cuda.matmul.allow_tf32=True
+    if p=='tf32' and a.is_cuda:
+        if torch.backends.cuda.matmul.allow_tf32: return torch.bmm(a,b)
+        torch.backends.cuda.matmul.allow_tf32=True
         try: return torch.bmm(a,b)
-        finally: torch.backends.cuda.matmul.allow_tf32=pv_
+        finally: torch.backends.cuda.matmul.allow_tf32=False
+    if p=='fp32' and a.is_cuda and torch.backends.cuda.matmul.allow_tf32:
+        torch.backends.cuda.matmul.allow_tf32=False
+        try: return torch.bmm(a,b)
+        finally: torch.backends.cuda.matmul.allow_tf32=True
     return torch.bmm(a,b)
 class _DeltaBlocked(torch.autograd.Function):
     """Delta rule with decay, read before write, as the FULL WY system (I+M) r = v, out = v - r, M_ts = beta_s exp(g_t-g_s) k_t.k_s (s<t),
@@ -512,7 +517,7 @@ def _time_qpath(mh, C, B, T, Bn, dev, Bs=None):
     (row groups under mix_query_chunk_mb, checkpointed) vs the blocked query path (blocks 128 / 256, TF32 or fp32 GEMMs). A form is kept only if
     its output is within 1e-3 (relative) of the full solve; returns {'g': (b, prec) or None, 'ng': ...}"""
     dh=C//mh; g_=torch.Generator(device='cpu').manual_seed(1); mk=lambda *s_: torch.randn(*s_,generator=g_).to(dev)
-    cands=[None]+[(b,p) for b in (128,256) for p in ('tf32','fp32') if b<=T]; nm=lambda f: 'full' if f is None else f"blocked {f[0]} {f[1]}"
+    cands=[None]+[(b,p) for b in (128,256) for p in ('bf16','tf32','fp32') if b<=T]; nm=lambda f: 'full' if f is None else f"blocked {f[0]} {f[1]}"
     INP={}
     def run(f, n, grad):
         _QBLK['by']={} if f is None else {dh:{'g':f,'ng':f}}
@@ -614,7 +619,7 @@ def setup_kernel(model, cfg):
         S0_=_CHUNK['by'].get(model.blocks[0].d_state//getattr(model.blocks[0],'mh',1)) or next(iter(_CHUNK['by'].values()),{'C':0,'B':None,'Cng':0,'Bng':None})
         _CHUNK['C'],_CHUNK['B'],_CHUNK['Cng'],_CHUNK['Bng']=S0_['C'],S0_['B'],S0_['Cng'],S0_['Bng']    # default for any other shape
     if torch.cuda.is_available():
-        torch.backends.cuda.matmul.allow_tf32=False; torch.backends.cudnn.allow_tf32=False
+        torch.backends.cuda.matmul.allow_tf32=True; torch.backends.cudnn.allow_tf32=True
     _PREC['p']=float(getattr(cfg,'mix_precond',0.0) or 0.0)
     _WIN['W']=int(getattr(cfg,'mix_window',0) or 0); _SAMP['W']=int(getattr(cfg,'samp_window',0) or 0); _SAMP['bf16']=bool(getattr(cfg,'samp_bf16',False)); _SAMP['mm']=bool(getattr(cfg,'samp_lowp_mm',False))
     _SAMP['graph']=bool(getattr(cfg,'samp_graph',False)); _SAMP['gwarm']=int(getattr(cfg,'samp_graph_warm',64))

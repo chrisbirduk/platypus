@@ -536,6 +536,8 @@ def kf_build(model,cfg,d,live=None,quiet=False):
         for jb_ in nsj_.values():
             for (k_,si_,_,_),Z_ in zip(jb_,_isqrt_ns_batch([j_[2] for j_ in jb_],[j_[3] for j_ in jb_])): P_[k_][si_]=Z_.float()
         P_={k_:tuple(v_) for k_,v_ in P_.items()}
+    if _KF.get('wbf16'):                                               # pre-cast K-FAC factors to bf16 ONCE per build (avoids 48 casts/step)
+        P_={k_:(tuple(t_.to(torch.bfloat16) if (torch.is_tensor(t_) and t_.is_cuda and t_.is_floating_point()) else t_ for t_ in v_)) for k_,v_ in P_.items()}
     if P_ and next(iter(P_.values()))[-1].is_cuda: torch.cuda.synchronize()
     st_=model.__dict__.setdefault('_kfbt',[0.0,0]); st_[0]+=time.time()-t0_; st_[1]+=1
     model.__dict__['_kf_P']=P_
@@ -556,47 +558,58 @@ def _kf_apply(P,u):
         return x.float()
     PG_,PA_=P
     if _KF.get('wbf16') and u.is_cuda:                                  # bf16 whitening (tensor cores), fp32 result
-        x=u.to(torch.bfloat16); x=(PG_.to(torch.bfloat16)@x) if PG_.dim()==2 else PG_.to(torch.bfloat16)[:,None]*x
-        return ((x@PA_.to(torch.bfloat16)) if PA_.dim()==2 else x*PA_.to(torch.bfloat16)[None,:]).float()
-    u=(PG_@u) if PG_.dim()==2 else PG_[:,None]*u
-    return (u@PA_) if PA_.dim()==2 else u*PA_[None,:]
+        x=u.to(torch.bfloat16)
+        pg=PG_ if PG_.dtype==torch.bfloat16 else PG_.to(torch.bfloat16)
+        pa=PA_ if PA_.dtype==torch.bfloat16 else PA_.to(torch.bfloat16)
+        x=(pg@x) if pg.dim()==2 else pg[:,None]*x
+        return ((x@pa) if pa.dim()==2 else x*pa[None,:]).float()
+    pg=PG_.float() if PG_.dtype!=u.dtype else PG_
+    pa=PA_.float() if PA_.dtype!=u.dtype else PA_
+    u=(pg@u) if pg.dim()==2 else pg[:,None]*u
+    return (u@pa) if pa.dim()==2 else u*pa[None,:]
+def _kf_apply_batch(Ps, Us):
+    """Batched equivalent of [_kf_apply(P, u) for P, u in zip(Ps, Us)] for same-shape matrices Us."""
+    if len(Us)==1 or any(P is None or P[0]=='ek' for P in Ps):
+        return [(_kf_apply(P, u) if P is not None else u) for P, u in zip(Ps, Us)]
+    gdims={P[0].dim() for P in Ps}; adims={P[1].dim() for P in Ps}
+    if len(gdims)!=1 or len(adims)!=1:
+        return [_kf_apply(P, u) for P, u in zip(Ps, Us)]
+    use_bf=bool(_KF.get('wbf16') and Us[0].is_cuda); dt=torch.bfloat16 if use_bf else torch.float32
+    X=torch.stack(Us).to(dt)
+    PG=torch.stack([P[0] if P[0].dtype==dt else P[0].to(dt) for P in Ps])
+    PA=torch.stack([P[1] if P[1].dtype==dt else P[1].to(dt) for P in Ps])
+    X=torch.bmm(PG, X) if PG.dim()==3 else PG[:,:,None]*X
+    X=torch.bmm(X, PA) if PA.dim()==3 else X*PA[:,None,:]
+    return list(X.float().unbind(0))
 def muon_prep(model,cfg):
     """Before opt.step(): Muon directions for the blocks' 2-D weights; their grads are cleared so Adam skips them."""
-    out=[]; pend_=[]
-    for p_ in [p for b in model.blocks for p in b.parameters() if p.ndim==2 and p.requires_grad]:
-        if p_.grad is None: continue
-        g_=p_.grad.float(); st_=model.__dict__.setdefault('_muB',{})
+    out=[]; pend_=[]; ps_=[p for b in model.blocks for p in b.parameters() if p.ndim==2 and p.requires_grad and p.grad is not None]
+    if not ps_: return out
+    st_=model.__dict__.setdefault('_muB',{}); mu_=float(cfg.muon_mom); kfP_=model.__dict__.get('_kf_P',{})
+    gs_=[p_.grad.float() for p_ in ps_]; bfs_=[]
+    for p_,g_ in zip(ps_,gs_):
         bf_=st_.get(id(p_))
         if bf_ is None or bf_.shape!=g_.shape: bf_=st_[id(p_)]=torch.zeros_like(g_)
-        mu_=cfg.muon_mom
-        ud_=None
-        bf_.mul_(mu_).add_(g_); u_=g_+mu_*bf_
-        if ud_ is not None: u_=u_+ud_
-        P_=model.__dict__.get('_kf_P',{}).get(id(p_))
-        z_=_kf_apply(P_,u_) if (P_ is not None and not getattr(cfg,'pmuon_outside',0)) else u_   # 16 Dec pmuon_outside: whiten ONCE, after Newton-Schulz (P polar(u) P)
-        PJ_=None
-        if PJ_ is not None:                                             # DISJOINT SUBSPACES: Muon inside the free input subspace only
-            o_=_proj_apply(PJ_,_ns5(_proj_apply(PJ_,u_)))
-            out.append((p_,o_*(0.2*math.sqrt(max(p_.shape))))); p_.grad=None; continue
-        K_=None
-        if K_ is not None:                                              # KALMAN MUON: left whitening kept, input side = Kalman gain in the polar
-            PG_=P_[0]; zl_=(PG_@u_) if PG_.dim()==2 else PG_[:,None]*u_
-            R_,lam_=K_; s_=float(zl_.pow(2).sum())/zl_.shape[1]
-            o_=_ns5(torch.cat([zl_,R_*math.sqrt(max(s_,1e-30)/lam_)],0))[:zl_.shape[0]]
-            o_=(PG_@o_) if PG_.dim()==2 else PG_[:,None]*o_
-            o_=o_*(zl_.abs().sum(1,keepdim=True)>0)*(zl_.abs().sum(0,keepdim=True)>0)        # zero rows / columns stay zero (private units)
-            out.append((p_,o_*(0.2*math.sqrt(max(p_.shape))))); p_.grad=None; continue
-        pend_.append((p_,z_,P_)); p_.grad=None; continue
-        if P_ is not None: o_=_kf_apply(P_,o_)                                       # Fisher-whitened Muon step
-        out.append((p_,o_*(0.2*math.sqrt(max(p_.shape)))))
-        p_.grad=None
-    if pend_:                                                                         # one Newton-Schulz call per matrix shape
+        bfs_.append(bf_)
+    try:
+        torch._foreach_mul_(bfs_, mu_); torch._foreach_add_(bfs_, gs_)
+        us_=torch._foreach_add(gs_, bfs_, alpha=mu_)
+    except Exception:
+        us_=[]
+        for bf_,g_ in zip(bfs_,gs_): bf_.mul_(mu_).add_(g_); us_.append(g_+mu_*bf_)
+    for p_ in ps_: p_.grad=None
+    outside_=bool(getattr(cfg,'pmuon_outside',0))
+    for p_,u_ in zip(ps_,us_): pend_.append((p_,u_,kfP_.get(id(p_))))
+    if pend_:                                                                         # one batched whiten + Newton-Schulz + whiten per matrix shape
         grp_={}
         for e_ in pend_: grp_.setdefault(tuple(e_[1].shape),[]).append(e_)
         for G_ in grp_.values():
-            ns_=_ns5_gram_batch if (cfg.muon_gram and min(G_[0][1].shape)*2<=max(G_[0][1].shape)) else _ns5_batch   # Gram NS for rectangular weights (>= 2:1)
-            for (p_,z_,P_),o_ in zip(G_,ns_([e_[1] for e_ in G_],steps=int(cfg.muon_ns_steps))):   # cg12a: muon_ns_steps (5 = Muon default)
-                if P_ is not None: o_=_kf_apply(P_,o_)
+            Zs_=[e_[1] for e_ in G_]; Ps_=[e_[2] for e_ in G_]
+            if not outside_ and any(P_ is not None for P_ in Ps_): Zs_=_kf_apply_batch(Ps_, Zs_)
+            ns_=_ns5_gram_batch if (cfg.muon_gram and min(Zs_[0].shape)*2<=max(Zs_[0].shape)) else _ns5_batch   # Gram NS for rectangular weights (>= 2:1)
+            Os_=ns_(Zs_, steps=int(cfg.muon_ns_steps))                                # cg12a: muon_ns_steps (5 = Muon default)
+            if any(P_ is not None for P_ in Ps_): Os_=_kf_apply_batch(Ps_, Os_)
+            for (p_,_,_),o_ in zip(G_,Os_):
                 out.append((p_,o_*(0.2*math.sqrt(max(p_.shape)))))
     return out
 def _cnt_ctx(X):
@@ -662,8 +675,18 @@ def probe_post(model,cfg,P,vi,vals):
         rows.append({'vi':vi,'d':d,'real':dR,'A':float(dA.mean()),'B':dB,'C':dC,'D':dD,'Dm':dDm})
     for r in rows: print("  [probe] "+_js.dumps(r))
 def muon_apply(out,lr):
+    if not out: return
     with torch.no_grad():
-        for p_,u_ in out: p_.add_(u_.to(p_.dtype),alpha=-lr)
+        by_dt={}
+        for p_,u_ in out: by_dt.setdefault(p_.dtype,([],[])); by_dt[p_.dtype][0].append(p_); by_dt[p_.dtype][1].append(u_.to(p_.dtype))
+        for ps_,us_ in by_dt.values():
+            try: torch._foreach_add_(ps_, us_, alpha=-lr)
+            except Exception:
+                for p_,u_ in zip(ps_,us_): p_.add_(u_,alpha=-lr)
+def _spd_solve(A, B):
+    """Exact SPD linear solve via Cholesky (2x faster than LU solve_ex, zero host sync)."""
+    L,_=torch.linalg.cholesky_ex(A)
+    return torch.cholesky_solve(B, L)
 def _vp_inv(model,cfg,k_,C_):
     IC_=model.__dict__.setdefault('_vpI',{}); n_=model.__dict__.setdefault('_vpIn',{}); n_[k_]=n_.get(k_,0)+1
     if k_ not in IC_ or (n_[k_]-1)%max(1,int(cfg.varpro_inv_every))==0:
@@ -690,22 +713,27 @@ def varpro_old_refit(model,cfg,xd,hfd,spans,Pp,vi_,tgt_d):
         CG_[k_]=Cb_ if k_ not in CG_ else cfg.varpro_beta*CG_[k_]+(1.0-cfg.varpro_beta)*Cb_
         model.__dict__['_vpo_n']=model.__dict__.get('_vpo_n',0)+1
         E_=F.softmax(hd_(Hd_.to(hd_.weight.dtype)).float()/cfg.shunt_T,-1)-T_; C_=CG_[k_]
-        BA_.append(C_+torch.diagonal(C_).mean()*cfg.varpro_lam*torch.eye(C_.shape[0],device=C_.device)); BR_.append(Ha_.t()@E_/n_); BH_.append(hd_)
+        BA_.append(C_+(torch.diagonal(C_).mean()*cfg.varpro_lam).clamp(min=1e-6)*torch.eye(C_.shape[0],device=C_.device)); BR_.append(Ha_.t()@E_/n_); BH_.append(hd_)
         continue
         Ai_=_vp_inv(model,cfg,k_,CG_[k_])
         for _ in range(max(1,cfg.varpro_k)):
             E_=F.softmax(hd_(Hd_.to(hd_.weight.dtype)).float()/cfg.shunt_T,-1)-T_
             dW_=-(Ai_@(Ha_.t()@E_)/n_).t()*vlr_
             hd_.weight.add_(dW_[:,:-1].to(hd_.weight.dtype)); hd_.bias.add_(dW_[:,-1].to(hd_.bias.dtype))
-    if BA_:                                                                    # ONE batched solve for every old head of this step
-        X_=torch.linalg.solve_ex(torch.stack(BA_),torch.stack(BR_))[0]          # _ex: no singularity check = no host sync
+    if BA_:                                                                    # ONE batched Cholesky solve for every old head of this step (no host sync)
+        X_=_spd_solve(torch.stack(BA_),torch.stack(BR_))
         for hd_,x_ in zip(BH_,X_):
             dW_=-x_.t()*vlr_; hd_.weight.add_(dW_[:,:-1].to(hd_.weight.dtype)); hd_.bias.add_(dW_[:,-1].to(hd_.bias.dtype))
 @torch.no_grad()
 def head_center_(model):
-    for hd_ in model.heads:
-        hd_.weight.sub_(hd_.weight.mean(0,keepdim=True))
-        if hd_.bias is not None: hd_.bias.sub_(hd_.bias.mean())
+    ws=[hd_.weight for hd_ in model.heads]; bs=[hd_.bias for hd_ in model.heads if hd_.bias is not None]
+    try:
+        if ws: torch._foreach_sub_(ws, [w.mean(0,keepdim=True) for w in ws])
+        if bs: torch._foreach_sub_(bs, [b.mean() for b in bs])
+    except Exception:
+        for hd_ in model.heads:
+            hd_.weight.sub_(hd_.weight.mean(0,keepdim=True))
+            if hd_.bias is not None: hd_.bias.sub_(hd_.bias.mean())
 def varpro_refit(model,cfg,opt,x,y,h,d):
     """VarPro (head first): refit the current head on this batch's detached features before the trunk gradient is taken."""
     from platypus.private import priv
@@ -719,8 +747,8 @@ def varpro_refit(model,cfg,opt,x,y,h,d):
     with torch.no_grad():
         for _ in range(cfg.varpro_k):
             P_=F.softmax(hd_(hv_.to(hd_.weight.dtype)).float(),-1); P_[torch.arange(n_),yv_]-=1.0           # P - Y
-            if Ai_ is None:                                                                                    # direct solve (LU)
-                C_=CG_[d]; dW_=-torch.linalg.solve_ex(C_+torch.diagonal(C_).mean()*cfg.varpro_lam*torch.eye(C_.shape[0],device=C_.device),Ha_.t()@P_/n_)[0].t()*cfg.varpro_lr
+            if Ai_ is None:                                                                                    # direct SPD solve (Cholesky)
+                C_=CG_[d]; dW_=-_spd_solve(C_+(torch.diagonal(C_).mean()*cfg.varpro_lam).clamp(min=1e-6)*torch.eye(C_.shape[0],device=C_.device),Ha_.t()@P_/n_).t()*cfg.varpro_lr
             else: dW_=-(Ai_@(Ha_.t()@P_)/n_).t()*cfg.varpro_lr                                               # (256, D+1)
             hd_.weight.add_(dW_[:,:-1].to(hd_.weight.dtype)); hd_.bias.add_(dW_[:,-1].to(hd_.bias.dtype))
 def noise_diag(model,cfg,x,y,d,olds):

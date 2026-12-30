@@ -57,6 +57,15 @@ def _nslots(cfg):
     from platypus.config import PILE_DOMAINS
     return max(len(PILE_DOMAINS),int(getattr(cfg,"infer_slots",0) or 0))
 LOG2=math.log(2)
+def _gpu_adam(params, lr=1e-3, **kw):
+    """torch.optim.Adam using the fused CUDA kernel automatically when all parameters are floating CUDA tensors."""
+    ps = list(params)
+    if torch.cuda.is_available() and ps and kw.get('fused') is not False:
+        if all((isinstance(p, dict) and all(t.is_cuda and t.is_floating_point() for t in p.get('params', ())))
+               or (torch.is_tensor(p) and p.is_cuda and p.is_floating_point()) for p in ps):
+            try: return torch.optim.Adam(ps, lr=lr, fused=True, **kw)
+            except Exception: pass
+    return torch.optim.Adam(ps, lr=lr, **kw)
 _FAILS=[]                                    # issue #28: every print-and-continue exception handler records here; the run summary prints FAILURES: n
 def _fail(where):
     import sys as _s9

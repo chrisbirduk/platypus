@@ -77,7 +77,8 @@ def _jepa_pred(model,D_):
         P_=torch.nn.Sequential(torch.nn.Linear(D_,D_),torch.nn.GELU(),torch.nn.Linear(D_,D_)).to(model.embed.weight.device)
         with torch.no_grad(): P_[2].weight.mul_(0.1); P_[2].bias.zero_()
         Q_=torch.nn.Parameter(torch.zeros(D_,device=model.embed.weight.device)); model.__dict__['_jepaQ']=Q_
-        model.__dict__['_jepaP']=P_; model.__dict__['_jepaO']=torch.optim.Adam(list(P_.parameters())+[Q_],lr=1e-3)
+        from platypus.common import _gpu_adam
+        model.__dict__['_jepaP']=P_; model.__dict__['_jepaO']=_gpu_adam(list(P_.parameters())+[Q_],lr=1e-3)
     return P_
 def _inf_jepa(model,cfg,S_,ts):
     """LATENT SPLICE DREAMS (JEPA 'good views', cg20z lab): pairs of passages that are two observations of one underlying link - the premises
@@ -766,7 +767,8 @@ def _jd_train(model,cfg,S_):
         import copy as _cp
         g_=torch.nn.Linear(D_,d_).to(ZA_.device); gt_=_cp.deepcopy(g_); Pq_=torch.nn.Sequential(torch.nn.Linear(d_,d_),torch.nn.GELU(),torch.nn.Linear(d_,d_)).to(ZA_.device)
         for q_ in gt_.parameters(): q_.requires_grad_(False)
-        SH_=(g_,gt_,Pq_,torch.optim.Adam(list(g_.parameters())+list(Pq_.parameters()),lr=1e-3)); model.__dict__['_jdS']=SH_
+        from platypus.common import _gpu_adam
+        SH_=(g_,gt_,Pq_,_gpu_adam(list(g_.parameters())+list(Pq_.parameters()),lr=1e-3)); model.__dict__['_jdS']=SH_
     g_,gt_,Pq_,op_=SH_; nT_=len(T_); xa_=enc_(ZA_[nh_:]); xb_=enc_(ZB_[nh_:]); ha_=enc_(ZA_[:nh_]); hb_=enc_(ZB_[:nh_])
     obj_=str(getattr(cfg,'inf_jd_obj','hybrid')); model.__dict__['_jdobj']=obj_
     if obj_=='lejepa': qf_=lambda x_: g_(x_); kf_=lambda x_: g_(x_)            # cg26k LeJEPA OBJECTIVE: one embedding for both views, no predictor, no EMA teacher

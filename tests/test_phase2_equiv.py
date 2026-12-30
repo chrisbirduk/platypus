@@ -301,3 +301,108 @@ def test_inf_score_batch_matches_single_item_scorers():
         ref = _inf_lps(model, cfg, pr, cs, sl, False, dec_=True)
         assert np.allclose(got, ref, atol=1e-5), f"lps mismatch: {got} vs {ref}"
         assert int(np.argmax(got)) == _inf_score1(model, cfg, pr, cs, sl, False, dec_=True)
+
+
+def test_mersenne_ngram_idx_bit_exact():
+    torch = pytest.importorskip("torch")
+    from platypus.ngrams import _NG_A, _NG_C, _NG_P, _cols, _ngram_idx
+
+    torch.manual_seed(7)
+    x = torch.randint(0, 256, (4, 64), dtype=torch.long)
+    cols = _cols(x, 4)
+
+    def ref_idx(cols_, n, size, salt=0):
+        base = 1000003 + 7777 * salt
+        h = torch.full_like(cols_[0], n)
+        for i in range(n):
+            h = (h * base + cols_[i] + 1) % _NG_P
+        return ((h * _NG_A[salt % 4] + _NG_C[salt % 4] + salt // 4) % _NG_P) % size
+
+    for n in (2, 3, 4):
+        for salt in (0, 1, 2, 3):
+            for size in (4096, 8192, 65536, 131072, 10000):
+                got = _ngram_idx(cols, n, size, salt)
+                ref = ref_idx(cols, n, size, salt)
+                assert torch.equal(got, ref), f"mismatch for n={n}, salt={salt}, size={size}"
+
+
+def test_spd_solve_matches_lu_solve_ex():
+    torch = pytest.importorskip("torch")
+    from platypus.protection import _spd_solve
+
+    torch.manual_seed(11)
+    M = torch.randn(3, 32, 32)
+    A = M @ M.transpose(-1, -2) + 0.1 * torch.eye(32)
+    B = torch.randn(3, 32, 16)
+    got_b = _spd_solve(A, B)
+    ref_b = torch.linalg.solve_ex(A, B)[0]
+    assert torch.allclose(got_b, ref_b, atol=1e-5, rtol=1e-4)
+
+    got_1 = _spd_solve(A[0], B[0])
+    ref_1 = torch.linalg.solve_ex(A[0], B[0])[0]
+    assert torch.allclose(got_1, ref_1, atol=1e-5, rtol=1e-4)
+
+
+def test_kf_apply_batch_and_muon_match_sequential():
+    torch, cfg, model = _tiny_model_and_cfg()
+    from platypus.protection import _kf_apply, _kf_apply_batch, head_center_, muon_apply, muon_prep
+
+    torch.manual_seed(13)
+    Us = [torch.randn(16, 24) for _ in range(4)]
+    Ps_2d = [(torch.randn(16, 16), torch.randn(24, 24)) for _ in range(4)]
+    got_2d = _kf_apply_batch(Ps_2d, Us)
+    ref_2d = [_kf_apply(P, u) for P, u in zip(Ps_2d, Us)]
+    for g, r in zip(got_2d, ref_2d):
+        assert torch.allclose(g, r, atol=1e-5)
+
+    Ps_1d = [(torch.rand(16), torch.rand(24)) for _ in range(4)]
+    got_1d = _kf_apply_batch(Ps_1d, Us)
+    ref_1d = [_kf_apply(P, u) for P, u in zip(Ps_1d, Us)]
+    for g, r in zip(got_1d, ref_1d):
+        assert torch.allclose(g, r, atol=1e-5)
+
+    # Smoke-check foreach muon_prep + muon_apply + head_center_
+    for p in model.parameters():
+        if p.requires_grad:
+            p.grad = torch.randn_like(p) * 0.01
+    out = muon_prep(model, cfg)
+    assert len(out) > 0
+    muon_apply(out, 1e-3)
+    head_center_(model)
+    for hd in model.heads:
+        assert float(hd.weight.mean(0).abs().max()) < 1e-5
+        if hd.bias is not None:
+            assert abs(float(hd.bias.mean())) < 1e-5
+
+
+def test_ngram_lazy_step_exact_equivalence():
+    torch, cfg, model = _tiny_model_and_cfg()
+    from platypus.ngrams import ngram_lazy_step
+
+    cfg.ngram_sparse = True
+    cfg.ngram_opt = "adam"
+    cfg.ngram_protect = 0.0
+    cfg.ngram_lr_mult = 1.0
+    cfg.ngram_in_mult = 1.0
+    E0 = model.ngram[0]
+    W_init = E0.weight.detach().clone()
+    rows = torch.tensor([3, 7, 15, 7, 42], dtype=torch.long)
+    g_full = torch.zeros_like(W_init)
+    torch.manual_seed(19)
+    g_full[torch.unique(rows)] = torch.randn(4, W_init.shape[1])
+    E0.weight.grad = g_full.clone()
+    model.__dict__["_ng_touch"] = {0: [rows]}
+
+    lr = 0.01
+    ngram_lazy_step(model, cfg, lr)
+
+    # Manual exact reference Adam step on the touched rows
+    u = torch.unique(rows)
+    g = g_full[u]
+    m = 0.1 * g
+    v = 0.001 * g * g
+    up = (m / 0.1) / ((v / 0.001).sqrt() + 1e-8)
+    W_ref = W_init.clone()
+    W_ref[u] -= lr * up
+    assert torch.allclose(E0.weight.detach(), W_ref, atol=1e-6)
+

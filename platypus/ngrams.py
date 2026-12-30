@@ -38,13 +38,19 @@ class _GProj(torch.autograd.Function):
 _NG_P=2147483647                                        # Mersenne prime 2^31 - 1
 _NG_A=[1103515245,  987654323, 1789773571,  612481199]   # per-hash multipliers (< P) of the universal ((A h + C) mod P) mod size map
 _NG_C=[  12345,     40503,    7919,     104729]
+def _mod_mersenne(x):
+    """Bit-exact x % (2**31 - 1) for 0 <= x < (2**31 - 1)**2 using shifts/masks (avoids 64-bit GPU integer division)."""
+    s=(x&_NG_P)+(x>>31)
+    s=(s&_NG_P)+(s>>31)
+    return s-_NG_P*(s>=_NG_P).to(s.dtype)
 def _ngram_idx(cols, n, size, salt=0):
     """Hash of n bytes (cols: list of (B,T) or (B,1) long tensors, newest first; -1 = before the start); salt = which hash. A polynomial
     fingerprint mod P (base depends on the hash) followed by a universal map ((A h + C) mod P) mod size, so that different hashes
     collide INDEPENDENTLY (a multiplicative map mod a power of two would make hash 2 a function of hash 1)."""
     base=1000003+7777*salt; h=torch.full_like(cols[0],n)
-    for i in range(n): h=(h*base+cols[i]+1)%_NG_P
-    return ((h*_NG_A[salt%4]+_NG_C[salt%4]+salt//4)%_NG_P)%size
+    for i in range(n): h=_mod_mersenne(h*base+cols[i]+1)
+    h=_mod_mersenne(h*_NG_A[salt%4]+_NG_C[salt%4]+salt//4)
+    return (h&(size-1)) if (size>0 and (size&(size-1))==0) else (h%size)
 
 def ngram_embed(tables, x, touched=None, counts=None, ncount=None):
     """C1: sum over n (and over the hashes) of the hashed n-gram embedding ending at each position (x (B,T) bytes). touched: rows used
@@ -73,11 +79,18 @@ def _new_opt(model, cfg, lr=None):
 
 _COMPILED={}
 def setup_compile(model, cfg):
-    """torch.compile of Model._features_eager (registered by id: frozen copies and teachers stay eager)."""
-    return
+    """Selective torch.compile of pure-tensor hot kernels (_ngram_idx, _hj_ema, _kl_topk) on CUDA when PLATYPUS_COMPILE=1."""
+    import os
+    if not torch.cuda.is_available() or os.environ.get('PLATYPUS_COMPILE','0')=='0': return
+    if _COMPILED.get('_kernels_done'): return
     try:
-        import torch._dynamo as _dyn; _dyn.config.cache_size_limit=max(64,_dyn.config.cache_size_limit)
-        _COMPILED[id(model)]=torch.compile(model._features_eager, dynamic=True); print("  [compile] model forward compiled (torch.compile, dynamic shapes)")
+        from platypus import protection as _pr
+        from platypus.common import _set_global
+        _set_global('_ngram_idx', torch.compile(_ngram_idx, dynamic=True))
+        _set_global('_hj_ema', torch.compile(_pr._hj_ema, dynamic=True))
+        _set_global('_kl_topk', torch.compile(_pr._kl_topk, dynamic=True))
+        _COMPILED['_kernels_done']=True
+        print("  [compile] pure-tensor kernels compiled (_ngram_idx, _hj_ema, _kl_topk)")
     except Exception as e: _fail('ngrams:80'); print(f"  [compile] not available ({repr(e)[:120]}); eager")
 
 def _opt_params(model):
@@ -159,9 +172,10 @@ def ngram_lazy_step(model, cfg, lr, b1=0.9, b2=0.999, eps=1e-8):
             up=g/(g.pow(2).mean(-1,keepdim=True).sqrt()+1e-12)*(cfg.ngram_count_n0/(cfg.ngram_count_n0+n_))**cfg.ngram_count_p
             st['t'][r]+=1
         else:
-            st['t'][r]+=1; tr=st['t'][r][:,None]
-            st['m'][r]=b1*st['m'][r]+(1-b1)*g; st['v'][r]=b2*st['v'][r]+(1-b2)*g*g
-            up=(st['m'][r]/(1-b1**tr))/((st['v'][r]/(1-b2**tr)).sqrt()+eps)
+            tr=(st['t'][r]+1.0); st['t'][r]=tr; tr=tr[:,None]
+            mr=b1*st['m'][r]+(1-b1)*g; vr=b2*st['v'][r]+(1-b2)*g*g
+            st['m'][r]=mr; st['v'][r]=vr
+            up=(mr/(1-b1**tr))/((vr/(1-b2**tr)).sqrt()+eps)
         sc=_ng_prot_scale(model,cfg,i_)
         if sc is not None: up=up*sc[r][:,None]
         W[r]-=lr*cfg.ngram_lr_mult*cfg.ngram_in_mult*up

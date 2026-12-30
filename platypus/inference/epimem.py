@@ -2216,19 +2216,33 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
             RK9 = {'txts': [txts[s_] for s_ in ss8], 'eps': [(sl8[Si[int(e)]],) + tuple(XT9[int(e)]) for e in ek9], 'old': Kr[ek9].float()}
         del Kr, Vr
         # KEY MAP: InfoNCE over windows that recur 2..cmax times in different sentences (byte identity as a training signal only)
+        import contextlib as _cl9
+        from platypus.common import _gpu_adam
         order = torch.argsort(Wi); starts = torch.cat([torch.zeros(1, dtype=torch.long), cnt.cumsum(0)])
         okw = torch.nonzero((cnt >= 2) & (cnt <= cmax)).squeeze(1)
-        Wk = torch.nn.Linear(dk, dk); torch.nn.init.eye_(Wk.weight); torch.nn.init.zeros_(Wk.bias); nce = float('nan')
+        dev_w = model.embed.weight.device
+        Wk = torch.nn.Linear(dk, dk).to(dev_w); torch.nn.init.eye_(Wk.weight); torch.nn.init.zeros_(Wk.bias); nce = float('nan')
         if len(okw) >= 32:
-            g = torch.Generator().manual_seed(int(cfg.seed) + 9191 + vis); opt = torch.optim.Adam(Wk.parameters(), lr=1e-3)
+            g = torch.Generator().manual_seed(int(cfg.seed) + 9191 + vis); opt = _gpu_adam(Wk.parameters(), lr=1e-3)
+            lab_full = torch.arange(256, device=dev_w)
+            ac_w = torch.autocast(device_type='cuda', dtype=torch.bfloat16) if dev_w.type == 'cuda' else _cl9.nullcontext()
             for st in range(int(getattr(cfg, 'inf_epi_steps', 600))):
                 w_ = okw[torch.randperm(len(okw), generator=g)[:256]]; s_ = starts[w_]; c_ = cnt[w_]
                 ra = (torch.rand(len(w_), generator=g) * c_).long(); rb = (ra + 1 + (torch.rand(len(w_), generator=g) * (c_ - 1)).long()) % c_
                 a_ = order[s_ + ra]; b_ = order[s_ + rb]
-                za = F.normalize(Wk(K0[a_]), dim=-1); zb = F.normalize(Wk(K0[b_]), dim=-1); lab = torch.arange(len(w_))
-                S9 = za @ zb.t() / 0.05; loss = 0.5 * (F.cross_entropy(S9, lab) + F.cross_entropy(S9.t(), lab))
-                opt.zero_grad(); loss.backward(); opt.step(); nce = float(loss)
-        with torch.no_grad(): KK = F.normalize(Wk(K0), dim=-1)
+                ka = K0[a_].to(dev_w, non_blocking=True); kb = K0[b_].to(dev_w, non_blocking=True)
+                with ac_w:
+                    za = F.normalize(Wk(ka), dim=-1); zb = F.normalize(Wk(kb), dim=-1)
+                    S9 = (za @ zb.t()).float() / 0.05
+                lab = lab_full[:len(w_)]
+                loss = 0.5 * (F.cross_entropy(S9, lab) + F.cross_entropy(S9.t(), lab))
+                opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); nce = float(loss)
+        with torch.no_grad():
+            if dev_w.type == 'cuda':
+                KK = torch.cat([F.normalize(Wk(K0[j:j + 32768].to(dev_w)), dim=-1).cpu() for j in range(0, len(K0), 32768)], 0)
+            else:
+                KK = F.normalize(Wk(K0), dim=-1)
+        Wk = Wk.cpu()
         mk9('drift anchors + whitening + key map')
         # QUESTIONS: taught facts fit the adapter; held-back facts (only read) test it; never-read subjects and look-alikes should abstain
         def qa(e): return (f"{e['A']} {e['r']} ").encode('latin-1', 'replace'), (str(e['ans']) + '.').encode('latin-1', 'replace')
