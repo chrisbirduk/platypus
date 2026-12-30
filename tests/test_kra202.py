@@ -125,3 +125,37 @@ def test_transitive_support_rescues_grounded_chains_only():
     out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2, inf_cons_gate_transitive=1), S, [c2, c4], truth)
     assert [(c['A'], c['C']) for c in out] == [('Xavo', 'Wira')] and 'RESCUED by it 1 (probe-true 1.00)' in msg and '{' not in msg
     assert Config().inf_cons_gate_transitive == 0
+
+def test_gru_backward_in_eval_mode():
+    """GPU kra202 seed 5: cuDNN refused an RNN backward with the model in eval mode (the wake distillation step); the GRU now always
+    runs in training mode (no dropout, so the output is the same)."""
+    torch.manual_seed(3); m = PreRec(16, 'gru'); h = torch.randn(2, 20, 16)
+    with torch.no_grad(): m.out.weight.normal_(0, 0.1)
+    m.train(); o_tr = m(h).detach(); m.eval(); o_ev = m(h)
+    assert torch.allclose(o_tr, o_ev) and m.rnn.training
+    o_ev.pow(2).sum().backward(); assert m.rnn.weight_hh_l0.grad is not None
+
+
+@pytest.mark.parametrize('kind', ['gru', 'scan'])
+def test_step_matches_forward_and_teacher_sampler_state(kind):
+    """kra202: the recurrent samplers embed one byte at a time; the layer's step must equal its forward over the sequence, advance once
+    per byte, and give a second role at the same byte the same output (blended strands)."""
+    from platypus.model import Model
+    from platypus.sampler import Teachers
+    torch.manual_seed(4); m = PreRec(16, kind)
+    with torch.no_grad(): m.out.weight.normal_(0, 0.2)
+    e = torch.randn(3, 12, 16); full = m(e); st = None; outs = []
+    for t in range(12): o, st = m.step(e[:, t:t + 1], st); outs.append(o)
+    assert torch.allclose(torch.cat(outs, 1), full, atol=1e-5)
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 64; c.ngram_emb = (2, 3); c.ngram_size = 1024; c.pre_rec = kind
+    torch.manual_seed(5); M = Model(c); M.eval()
+    with torch.no_grad(): M.pre_rec.out.weight.normal_(0, 0.2)
+    TT = Teachers.__new__(Teachers); TT.model = M; TT.cfg = c; TT.emb = None
+    x = torch.randint(0, 256, (2, 10)); base, got = [], []
+    with torch.no_grad():
+        for t in range(10):
+            e0 = TT._emb_tok0(x[:, t:t + 1], t, 'main'); base.append(e0)
+            g1 = TT._emb_tok(x[:, t:t + 1], t, 'main'); g2 = TT._emb_tok(x[:, t:t + 1], t, 'lvl1')   # second role, same byte
+            assert torch.allclose(g1, g2); got.append(g1)
+        ref = torch.cat(base, 1); ref = ref + M.pre_rec(ref)
+    assert torch.allclose(torch.cat(got, 1), ref, atol=1e-5)

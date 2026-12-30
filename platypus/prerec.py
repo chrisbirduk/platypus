@@ -44,9 +44,19 @@ class PreRec(nn.Module):
 
     def forward(s, h):
         z = s.ln(h.float())
-        if s.kind == 'gru': r = s.rnn(z)[0]
+        if s.kind == 'gru':
+            s.rnn.training = True                  # kra202 fix: the GRU has no dropout, so train and eval modes compute the same thing; cuDNN refuses
+            r = s.rnn(z)[0]                        #   an RNN backward in eval mode (GPU seed 5: the wake distillation step backpropagates in eval)
         else: r = gated_scan(torch.sigmoid(s.wa(z)), s.wu(z))
         return s.out(r).to(h.dtype)
+
+    def step(s, e, st=None):
+        """one byte (B, 1, d) of the recurrent samplers: -> (output (B, 1, d), state). Equal to forward over the whole sequence."""
+        z = s.ln(e.float())
+        if s.kind == 'gru':
+            s.rnn.training = True; r, hN = s.rnn(z, st); return s.out(r).to(e.dtype), hN
+        a = torch.sigmoid(s.wa(z)).clamp(_AMIN, 1.0); u = s.wu(z); S0 = torch.zeros_like(u[:, 0]) if st is None else st
+        S = a[:, 0] * S0 + (1.0 - a[:, 0]) * u[:, 0]; return s.out(S[:, None]).to(e.dtype), S
 
 
 def pre_rec_init(model, cfg):
