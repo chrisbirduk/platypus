@@ -277,6 +277,8 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             object.__setattr__(model,'_xcur',None)
         if step==0:                                     # PERFORMANCE: frozen teachers + stacked old heads for this visit
             object.__setattr__(model,'_teach',None); object.__setattr__(model,'_hstk',None); model.__dict__.pop('_klacc',None)
+            if int(getattr(cfg,'mem_gc',0)) and torch.cuda.is_available():  # 30 Dec kra202: the last visit's frozen teachers, stacked heads and
+                import gc as _gc9; _gc9.collect(); torch.cuda.empty_cache()   #   any cycle-held tensors released before this visit's are built
             if n_old>0 and not cfg.topic_mode and cfg.shunt and (cfg.fast_teacher or cfg.fast_dreams):
                 if (cfg.block_extra and cfg.block_extra_mode == 'fresh') or (getattr(model, '_spec', None)):
                     print("    [fast] frozen teachers off for this config (growing / fresh units / specific shunts / dream filter)")

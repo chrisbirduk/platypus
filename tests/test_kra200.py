@@ -34,6 +34,15 @@ class ConsGate(unittest.TestCase):
         out2, msg2 = cons_gate(SimpleNamespace(inf_cons_gate=2, inf_cons_gate_k=2), S, conc, None)
         self.assertEqual(len(out2), 4); self.assertIn('REPORT ONLY', msg2)
 
+    def test_uncontested_rule_keeps_single_uncontested_premises(self):
+        from types import SimpleNamespace
+        from platypus.inference.consgate import cons_gate
+        S, conc = self._store()
+        out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2, inf_cons_gate_rule='uncontested'), S, conc, {('Lumira', 'Venaro'), ('Tavira', 'Rusoka')})
+        self.assertEqual(sorted((c['A'], c['C']) for c in out), [('Lumira', 'Venaro'), ('Tavira', 'Rusoka')])   # the contested false premise and no-source held
+        self.assertIn('support 1, contested 1 (0.00)', msg); self.assertIn('count rule would hold back 3', msg); self.assertIn('uncontested rule 2', msg); self.assertNotIn('{', msg)
+        self.assertEqual(str(__import__('platypus.config', fromlist=['Config']).Config().inf_cons_gate_rule), 'count')
+
     def test_off_by_default_and_hooked(self):
         from platypus.config import Config
         self.assertEqual(int(Config().inf_cons_gate), 0)

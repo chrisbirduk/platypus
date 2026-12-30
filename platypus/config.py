@@ -1240,6 +1240,9 @@ class Config:
     inf_rchain_selfwrite_gate=''    #   29 Dec kra200: the gate for self-written chains (beliefs): '' confidence (+ records under _verify) | record | confirmed (kra201: both links recorded twice) | either | learned (kra199's gate fitted on taught chains)
     inf_cons_gate=0                 #   29 Dec kra200 MODEL CHANGE: 1 = the trunk's conclusion replay takes only conclusions whose premises each have >= inf_cons_gate_k live read sentences (2 = report only)
     inf_cons_gate_k=2               #     kra200: independent statements needed per premise
+    inf_cons_gate_rule='count'      #   30 Dec kra202: 'uncontested' = a premise stated once also passes when no competing object of a single-valued relation is read
+    inf_gpu_census=0                #   30 Dec kra202 READOUT: every live CUDA tensor by shape at each visit end, before and after a full garbage collection
+    mem_gc=0                        #   30 Dec kra202: a full garbage collection and cache release at the start of each visit (before its teachers are built)
     inf_grad_harm=0                 #   29 Dec kra200 MODEL CHANGE: an old domain's FiLM code and private n-grams are reset to zero when switching them off lowers its held-out bits (unreported batches) by > inf_grad_harm_m
     inf_grad_harm_m=0.01            #     kra200: bits per byte the reset must save
     inf_grad_harm_n=8               #     kra200: batches measured per domain

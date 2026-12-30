@@ -457,6 +457,9 @@ def run(cfg):
         if int(getattr(cfg,'grad_eval',0))>=2 and not (cfg.n_passes>1 and end_pass):   # cg27a GRADUATION SERIES: reliance on the private parts per domain after every visit
             from platypus.inference.residual import grad_readout                  #   (all on vs all off; the full breakdown at pass ends)
             grad_readout(model,cfg,vals,sorted(set(seen_d)),_S,f"visit {vi+1}",lite=True)
+        if int(getattr(cfg,'inf_gpu_census',0)) and torch.cuda.is_available():  # 30 Dec kra202: what holds the GPU memory that grows ~3 GB a visit
+            from platypus.inference.ledger import gpu_census
+            gpu_census(model,cfg,f"visit {vi+1}")
         if int(getattr(cfg,'inf_grad_harm',0)):                                # 29 Dec kra200 GRADUATE ON HARM: stale private parts of old domains reset (inference.residual)
             from platypus.inference.residual import grad_harm
             grad_harm(model,cfg,vals,sorted(set(seen_d)),_S,t,f"visit {vi+1}")
