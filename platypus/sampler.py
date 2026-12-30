@@ -86,13 +86,13 @@ class Teachers:
         return getattr(s,'ngram',None) if hasattr(s,'ngram') else getattr(s.model,'ngram',None)
     def _emb(s, x, role):
         T=x.size(1); ng=s._ng()
-        if s.emb is None: e=s.model.embed(x)+s.model.pos(torch.arange(T,device=x.device))
+        if s.emb is None: e=s.model.embed(x)+(s.model.pos(torch.arange(T,device=x.device)) if (getattr(s.cfg,'pos_emb',False) and s.model.pos.weight.requires_grad) else 0)
         else: E,P_=s.emb[role]; e=F.embedding(x,E)+P_[:T]
         if getattr(s,'cnt',None) is not None: e=e+count_feature(s.model,s.cfg,_cols(x,max(s.cfg.ngram_count)),C=s.cnt,proj=s.cproj)
         return e+ngram_embed(ng,x) if ng is not None else e
     def _emb_tok(s, x, t, role, hist=None):                       # one position (recurrent sampler)
         ng=s._ng()
-        if s.emb is None: e=s.model.embed(x)+s.model.pos.weight[t]
+        if s.emb is None: e=s.model.embed(x)+(s.model.pos.weight[t] if (getattr(s.cfg,'pos_emb',False) and s.model.pos.weight.requires_grad) else 0)
         else: E,P_=s.emb[role]; e=F.embedding(x,E)+P_[t]
         if ng is not None or getattr(s,'cnt',None) is not None:
             if hist is None: hist=torch.full((x.shape[0],_hist_len(s.model)),-1,dtype=torch.long,device=x.device)
@@ -501,7 +501,7 @@ def _rsg_run(TT,role,blocks,sts,groups,x,t,hist,xw_,T,temp,gen,seq):
     tb=torch.full((1,),int(t),dtype=torch.long,device=dev); ng=TT._ng(); lgb=torch.empty(x.shape[0],model.cfg.vocab,device=dev)
     amp_=(TT.cfg.amp=='bf16')
     def gstep():
-        if TT.emb is None: e=model.embed(xb)+model.pos.weight.index_select(0,tb)
+        if TT.emb is None: e=model.embed(xb)+(model.pos.weight.index_select(0,tb) if (getattr(TT.cfg,'pos_emb',False) and model.pos.weight.requires_grad) else 0)
         else: E,P_=TT.emb[role]; e=F.embedding(xb,E)+P_.index_select(0,tb)
         if ng is not None:
             if hb is None: raise RuntimeError('no history buffer')

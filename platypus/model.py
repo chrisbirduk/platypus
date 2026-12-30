@@ -45,9 +45,6 @@ class Model(nn.Module):
         s.ngram.nh=max(1,int(cfg.ngram_hashes))
         for E in s.ngram: E.weight.data.zero_()
         s.__dict__['_ng_cur']=[torch.zeros(int(z)) for z in sz]; s.__dict__['_ng_old']=[torch.zeros(int(z)) for z in sz]
-        if int(getattr(cfg,'inf_smf',0)):                               # 16 Nov SPARSE MEMORY LAYER beside the middle block's MLP (inference.smf)
-            from platypus.inference.smf import smf_init
-            bi_=int(getattr(cfg,'inf_smf_blk',-1)); smf_init(s.blocks[bi_ if bi_>=0 else len(s.blocks)//2],cfg)
         if cfg.pu_k>0:                                                  # PRIVATE TRUNK UNITS per domain
             k_=int(cfg.pu_k); ND_=_nslots(cfg)
             for b in s.blocks:
@@ -124,7 +121,9 @@ class Model(nn.Module):
                 _COMPILED['failed']=True; print(f"  [compile] compiled forward failed ({repr(e)[:160]}); eager from now on")
         return s._features_eager(x,route,nstat)
     def _features_eager(s,x,route=None,nstat=None):
-        T=x.size(1); h=s.embed(x)+s.pos(torch.arange(T,device=x.device)%s.pos.num_embeddings)
+        T=x.size(1); h=s.embed(x)
+        if getattr(s.cfg,'pos_emb',False) and s.pos.weight.requires_grad:
+            h=h+s.pos(torch.arange(T,device=x.device)%s.pos.num_embeddings)
         if _STF['on']:                                                                  # STIFFNESS: which rows are dreams in this pass
             if torch.is_grad_enabled() and (s.training or _STF['dream_call']):
                 ns0_=0 if _STF['dream_call'] else nstat; _STF['B']=x.shape[0]; _STF['ns']=ns0_ if (ns0_ is not None and ns0_<x.shape[0]) else None

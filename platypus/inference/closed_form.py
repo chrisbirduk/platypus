@@ -5,7 +5,7 @@ import collections
 import torch
 import torch.nn.functional as F
 from platypus.private import (
-    _XDG,
+    _HCAP, _XDG,
 )
 from platypus.layers import (
     _CARRY,
@@ -98,13 +98,103 @@ def _cf_layer_states(model,c_,S_slot):
     finally:
         for h_ in hs_: h_.remove()
     return [H_[i_][0][ps_].float().mean(0).cpu() if i_ in H_ and H_[i_].dim()==3 else None for i_ in range(len(model.blocks))]
+@torch.no_grad()
+def _cf_layer_states_batch(model, cs_, S_slot, chunk=64):
+    """batched equivalent of _cf_layer_states: mean hidden state over answer positions at every block output"""
+    L0_=int(cfg_seq_(model)); by_sl_={}
+    for idx_,c_ in enumerate(cs_):
+        pr_=f"So {c_['A']} is connected to ".encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace')
+        txt_=pr_+tg_; p0_=len(pr_)-1; p1_=min(len(txt_)-1,L0_-1)
+        if p1_>p0_: by_sl_.setdefault(int(S_slot(c_['d'])),[]).append((idx_,txt_,p0_,p1_))
+    out_=[None]*len(cs_); H_={}; hs_=[]
+    for i_,b_ in enumerate(model.blocks):
+        def hk_(m_,inp_,out_,i_=i_): H_[i_]=(out_[0] if isinstance(out_,tuple) else out_)
+        hs_.append(b_.register_forward_hook(hk_))
+    try:
+        for sl_,grp_ in by_sl_.items():
+            for o_ in range(0,len(grp_),chunk):
+                sub_=grp_[o_:o_+chunk]; X_,_=_ws_batch(model,[g_[1] for g_ in sub_]); H_.clear()
+                _ws_run(model,X_,sl_)
+                for j_,(idx_,_,p0_,p1_) in enumerate(sub_):
+                    out_[idx_]=[H_[i_][j_,p0_:p1_].float().mean(0).cpu() if i_ in H_ and H_[i_].dim()==3 else None for i_ in range(len(model.blocks))]
+    finally:
+        for h_ in hs_: h_.remove()
+    return out_
+
+@torch.no_grad()
+def _cf_capture_batch(model, cap_, specs, want_z=False, chunk=64):
+    """batched capture of mlp_out input K (via cap_) and optional head-input z0 (via _HCAP) for specs=[(slot, txt, p0, p1), ...].
+    When p0 is None, captures all non-padding positions (M[j, 1:] > 0, matching single-item M[0, :-1] > 0)."""
+    L0_=int(cfg_seq_(model)); by_sl_={}
+    for idx_,(sl_,txt_,p0_,p1_) in enumerate(specs):
+        by_sl_.setdefault(int(sl_),[]).append((idx_,txt_,p0_,p1_))
+    K_out=[None]*len(specs); Z_out=[None]*len(specs) if want_z else None
+    sh_=_HCAP['on']
+    try:
+        for sl_,grp_ in by_sl_.items():
+            for o_ in range(0,len(grp_),chunk):
+                sub_=grp_[o_:o_+chunk]; X_,M_=_ws_batch(model,[g_[1] for g_ in sub_])
+                cap_['on']=True; cap_['k']=[]; _HCAP['on']=bool(want_z); _HCAP['h']=None
+                try: _ws_run(model,X_,sl_)
+                finally: cap_['on']=False; _HCAP['on']=sh_
+                K_all=cap_['k'][-1]; Z_all=_HCAP.get('h') if want_z else None
+                for j_,(idx_,txt_,p0_,p1_) in enumerate(sub_):
+                    if p0_ is None:
+                        L_eff=min(len(txt_),L0_)-1
+                        if L_eff>0: K_out[idx_]=K_all[j_,:L_eff]
+                    else:
+                        p1e_=min(p1_,K_all.shape[1])
+                        if p1e_>p0_:
+                            K_out[idx_]=K_all[j_,p0_:p1e_]
+                            if want_z and Z_all is not None: Z_out[idx_]=Z_all[j_,p0_:p1e_].float()
+    finally:
+        cap_['on']=False; _HCAP['on']=sh_; _HCAP['h']=None
+    return (K_out,Z_out) if want_z else K_out
+
+def _cf_opt_head_only(model, items_, lr_, st_, ct9w_, sc9w_):
+    """Fast mathematically-identical optimization of dl_ when editing the last block's mlp_out:
+    since nothing downstream of blocks[-1].mlp_out depends on dl_ except residual addition + head(z0 + dl_),
+    all items in each slot are optimized together in 25 batched single-layer head steps instead of
+    N * st_ full-trunk forward+backward passes."""
+    dev_=model.embed.weight.device; cm9_=[]; sm9_=[]; out_=[None]*len(items_)
+    by_sl_={}
+    for idx_,it_ in enumerate(items_): by_sl_.setdefault(int(it_['sl']),[]).append((idx_,it_))
+    for sl_,grp_ in by_sl_.items():
+        hd_=model.heads[sl_]; z0s_=[]; slices_=[]; pos_=0
+        for idx_,it_ in grp_:
+            n_=int(it_['z0'].shape[0]); z0s_.append(it_['z0'].to(dev_).float()); slices_.append((idx_,it_,pos_,pos_+n_)); pos_+=n_
+        Z0_=torch.cat(z0s_,0); DL_=torch.zeros_like(Z0_,requires_grad=True); op_=torch.optim.Adam([DL_],lr=lr_*0.1)
+        sv_map_={}
+        for s9_ in range(st_):
+            lg_all_=hd_.detached(Z0_+DL_).float()
+            loss_tot_=None
+            for idx_,it_,a_,b_ in slices_:
+                lg9_=lg_all_[a_:b_]; yt_=it_['yt']; dl_=DL_[a_:b_]
+                l_=F.cross_entropy(lg9_,yt_)+1e-3*(dl_**2).sum()
+                dv9_=it_['dv9']
+                if dv9_:
+                    jj9_=torch.tensor([d_[0] for d_ in dv9_],device=dev_)
+                    mg9_=lg9_[jj9_,[d_[1] for d_ in dv9_]]-lg9_[jj9_,[d_[2] for d_ in dv9_]]
+                    l_=l_+ct9w_*F.softplus(-mg9_).mean()
+                    if s9_ in (0,st_-1): cm9_.append((s9_==0,float((mg9_>0).float().mean())))
+                if sc9w_>0:
+                    if s9_==0: sv_map_[idx_]=lg9_.detach().scatter(1,yt_[:,None],-1e9).argmax(1)
+                    ms9_=lg9_.gather(1,yt_[:,None])[:,0]-lg9_.gather(1,sv_map_[idx_][:,None])[:,0]
+                    l_=l_+sc9w_*F.softplus(-ms9_).mean()
+                    if s9_ in (0,st_-1): sm9_.append((s9_==0,float((ms9_>0).float().mean()),float((ms9_>0).all())))
+                loss_tot_=l_ if loss_tot_ is None else loss_tot_+l_
+            op_.zero_grad(); loss_tot_.backward(); op_.step()
+        DL_det=DL_.detach().float()
+        for idx_,_,a_,b_ in slices_: out_[idx_]=DL_det[a_:b_]
+    return out_,cm9_,sm9_
+
 def _cf_layer_drift(model,cfg,lv_,S_slot,vis_):
     """STEP 0 (readout, inf_cf_layerdrift 1): how far each block's representation of edited conclusions has moved since they were fitted"""
     D_=[c_ for c_ in lv_ if c_.get('_cfL') is not None]
     if not D_: return
     D_=sorted(D_,key=lambda c_: int(c_['_cfLv'])); ix_=np.unique(np.linspace(0,len(D_)-1,min(24,len(D_))).astype(int)); G_={}
-    for i_ in ix_:
-        c_=D_[int(i_)]; L1_=_cf_layer_states(model,c_,S_slot)
+    sel_=[D_[int(i_)] for i_ in ix_]; L1s_=_cf_layer_states_batch(model,sel_,S_slot)
+    for c_,L1_ in zip(sel_,L1s_):
         if L1_ is None: continue
         cs_=[float(F.cosine_similarity(a_[None],b_[None]).item()) if (a_ is not None and b_ is not None) else float('nan') for a_,b_ in zip(c_['_cfL'],L1_)]
         ag_=vis_-int(c_['_cfLv']); g_='1' if ag_<=1 else '2-3' if ag_<=3 else '4+'; G_.setdefault(g_,[]).append(cs_)
@@ -120,13 +210,18 @@ def _cf_diag(model,cfg,lv_,mo_,cap_,S_slot,vis_):
     if not D_: return
     W_=mo_.weight.detach().float(); E0_=model.__dict__.get('_cf_E'); E_=E0_.to(W_.device).float() if E0_ is not None else torch.zeros_like(W_); B_=W_-E_
     D_=sorted(D_,key=lambda c_: int(c_['_cfd']['v'])); ix_=np.unique(np.linspace(0,len(D_)-1,min(48,len(D_))).astype(int)); G_={}
+    L0_=int(cfg_seq_(model)); todo_=[]; specs_=[]
     for i_ in ix_:
         c_=D_[int(i_)]; d_=c_['_cfd']; k0_=d_['k'].to(W_.device).float(); se_=d_['se'].to(W_.device).float(); s2_=float((se_*se_).sum())
         if s2_<=1e-12: continue
-        pr_=f"So {c_['A']} is connected to ".encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace'); X_,M_=_ws_batch(model,[pr_+tg_])
-        T1_=X_.shape[1]-1; ps_=torch.arange(len(pr_)-1,min(T1_,len(pr_)+len(tg_)-1),device=X_.device)
-        if ps_.numel()!=k0_.shape[0]: continue
-        cap_['on']=True; cap_['k']=[]; _ws_run(model,X_,int(S_slot(c_['d']))); cap_['on']=False; k1_=cap_['k'][-1][0][ps_].float()
+        pr_=f"So {c_['A']} is connected to ".encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace')
+        txt_=pr_+tg_; p0_=len(pr_)-1; p1_=min(len(txt_)-1,L0_-1)
+        if p1_-p0_!=k0_.shape[0]: continue
+        todo_.append((c_,d_,k0_,se_,s2_)); specs_.append((int(S_slot(c_['d'])),txt_,p0_,p1_))
+    K1s_=_cf_capture_batch(model,cap_,specs_,want_z=False) if specs_ else []
+    for (c_,d_,k0_,se_,s2_),k1_ in zip(todo_,K1s_):
+        if k1_ is None or k1_.shape[0]!=k0_.shape[0]: continue
+        k1_=k1_.float()
         pj_=lambda Y_: float((Y_*se_).sum())/s2_
         tr_=pj_(k0_@B_.T-d_['Bk'].to(W_.device).float()); ed_=pj_(k0_@E_.T-d_['Ek'].to(W_.device).float()); ky_=pj_((k1_-k0_)@W_.T)
         cs_=float(F.cosine_similarity(k1_,k0_,dim=-1).mean()); ag_=vis_-int(d_['v']); g_='1' if ag_<=1 else '2-3' if ag_<=3 else '4+'
@@ -209,44 +304,72 @@ def _cf_apply(model,cfg,S_,vals,olds_,t,ts,S_slot):
             Ns9_=[c_ for c_ in N_ if c_['A'] in eA9_ or c_['C'] in eC9_ or c_['A'] in eC9_ or c_['C'] in eA9_]; Nc9_=[c_ for c_ in N_ if all(c_ is not x_ for x_ in Ns9_)]
             ns0_=tw_(Ns9_) if Ns9_ else float('nan'); nc0_=tw_(Nc9_) if Nc9_ else float('nan')
         except Exception: _fail('inference.closed_form:overlap'); Ns9_=None
-        rl_=[x_ for x_ in S_['it'] if x_.get('k')=='real' and not x_.get('gone') and len(x_['s'])>=40]; gk_=[]
-        for j_ in rs_.choice(len(rl_),min(64,len(rl_)),replace=False) if rl_ else []:
-            X_,M_=_ws_batch(model,[rl_[int(j_)]['s']]); cap_['on']=True; cap_['k']=[]; _ws_run(model,X_,int(S_slot(rl_[int(j_)]['d']))); cap_['on']=False; gk_.append(cap_['k'][-1][0][M_[0,:-1]>0])
+        rl_=[x_ for x_ in S_['it'] if x_.get('k')=='real' and not x_.get('gone') and len(x_['s'])>=40]
+        r_idx_=rs_.choice(len(rl_),min(64,len(rl_)),replace=False) if rl_ else []
+        gk_=[k_ for k_ in _cf_capture_batch(model,cap_,[(int(S_slot(rl_[int(j_)]['d'])),rl_[int(j_)]['s'],None,None) for j_ in r_idx_]) if k_ is not None]
         Kg_=torch.cat(gk_) if gk_ else None; Ks_=[]; Rs_=[]; kd9_=[]; lr_=float(getattr(cfg,'inf_cf_lr',0.5)); st_=int(getattr(cfg,'inf_cf_steps',25))
         nw9_=max(1,min(len(_CONC_CF),int(getattr(cfg,'inf_cf_wordings',1)))); ct9w_=float(getattr(cfg,'inf_cf_contrast',0.0)); ctk9_=int(getattr(cfg,'inf_cons_contrast_k',8))
-        sc9w_=float(getattr(cfg,'inf_cf_selfc',0.0)); sm9_=[]                     # SELF-CONTRAST (inf_cf_selfc w): every answer byte must beat the model's own top non-answer byte
+        sc9w_=float(getattr(cfg,'inf_cf_selfc',0.0)); sm9_=[]; cm9_=[]            # SELF-CONTRAST (inf_cf_selfc w): every answer byte must beat the model's own top non-answer byte
                                                                                   #   (fixed from the unedited model), the condition for greedy decoding to produce the name
         if ct9w_>0:                                                             # cg27a COMPETITOR CONTRAST in the edit: other live conclusions' C (never one of the same A) as negatives
             byA9_={}
             for x_ in lv_: byA9_.setdefault(x_['A'],set()).add(x_['C'])
-            aC9_=sorted(set(x_['C'] for x_ in lv_)); rn9_=np.random.RandomState(int(cfg.seed)+9127+vis_); cm9_=[]
-        for c_ in E_:
-          for wi9_ in range(nw9_):                                              # cg27a: the edit is fitted on the keys of nw9_ wordings (_CONC_CF; the first is the original)
-            pr_=_CONC_CF[wi9_].format(A=c_['A']).encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace'); X_,M_=_ws_batch(model,[pr_+tg_])
-            T1_=X_.shape[1]-1; ps_=torch.arange(len(pr_)-1,min(T1_,len(pr_)+len(tg_)-1),device=X_.device)
-            if ps_.numel()==0: continue
-            sl_=int(S_slot(c_['d'])); cap_['on']=True; cap_['k']=[]; _ws_run(model,X_,sl_); cap_['on']=False; K1_=cap_['k'][-1][0][ps_]
-            D_=mo_.weight.shape[0]; dl_=torch.zeros(len(ps_),D_,device=X_.device,requires_grad=True); op_=torch.optim.Adam([dl_],lr=lr_*0.1); yt_=X_[0,ps_+1]
-            dv9_=[]
-            if ct9w_>0:                                                         # divergence byte of each negative: same prefix up to j, so the logits there are shared
-                ng9_=[n9z_ for n9z_ in aC9_ if n9z_ not in byA9_.get(c_['A'],())]
-                for nz7_ in ([ng9_[q9z_] for q9z_ in rn9_.choice(len(ng9_),min(ctk9_,len(ng9_)),replace=False)] if ng9_ else []):
-                    nbz7_=(nz7_+'.').encode('latin-1','replace'); jz7_=next((q9z_ for q9z_ in range(min(len(nbz7_),len(tg_))) if nbz7_[q9z_]!=tg_[q9z_]),None)
-                    if jz7_ is not None and jz7_<len(ps_): dv9_.append((jz7_,int(tg_[jz7_]),int(nbz7_[jz7_])))
-            for s9_ in range(st_):
-                full_=torch.zeros(1,T1_,D_,device=X_.device).index_put((torch.zeros_like(ps_),ps_),dl_); cap_['delta']=full_
-                lg9_=_ws_run(model,X_,sl_,grad_=True)[0,ps_]; l_=F.cross_entropy(lg9_,yt_)+1e-3*(dl_**2).sum()
-                if dv9_:
-                    jj9_=torch.tensor([d_[0] for d_ in dv9_],device=X_.device); mg9_=lg9_[jj9_,[d_[1] for d_ in dv9_]]-lg9_[jj9_,[d_[2] for d_ in dv9_]]
-                    l_=l_+ct9w_*F.softplus(-mg9_).mean()
-                    if s9_ in (0,st_-1): cm9_.append((s9_==0,float((mg9_>0).float().mean())))
-                if sc9w_>0:
-                    if s9_==0: sv9_=lg9_.detach().scatter(1,yt_[:,None],-1e9).argmax(1)
-                    ms9_=lg9_.gather(1,yt_[:,None])[:,0]-lg9_.gather(1,sv9_[:,None])[:,0]; l_=l_+sc9w_*F.softplus(-ms9_).mean()
-                    if s9_ in (0,st_-1): sm9_.append((s9_==0,float((ms9_>0).float().mean()),float((ms9_>0).all())))
-                op_.zero_grad(); l_.backward(); op_.step(); cap_['delta']=None
-            Ks_.append(K1_); Rs_.append(dl_.detach().float())
-            if wi9_==0: kd9_.append((c_,K1_))
+            aC9_=sorted(set(x_['C'] for x_ in lv_)); rn9_=np.random.RandomState(int(cfg.seed)+9127+vis_)
+        fast_last_=(li_%len(model.blocks)==len(model.blocks)-1 and not getattr(model.cfg,'side_w',0))
+        L0_=int(cfg_seq_(model)); dev_=model.embed.weight.device
+        if fast_last_:
+            specs_=[]; meta_=[]
+            for c_ in E_:
+                for wi9_ in range(nw9_):
+                    pr_=_CONC_CF[wi9_].format(A=c_['A']).encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace')
+                    txt_=pr_+tg_; p0_=len(pr_)-1; p1_=min(len(txt_)-1,L0_-1)
+                    if p1_<=p0_: continue
+                    sl_=int(S_slot(c_['d'])); dv9_=[]
+                    if ct9w_>0:
+                        ng9_=[n9z_ for n9z_ in aC9_ if n9z_ not in byA9_.get(c_['A'],())]
+                        for nz7_ in ([ng9_[q9z_] for q9z_ in rn9_.choice(len(ng9_),min(ctk9_,len(ng9_)),replace=False)] if ng9_ else []):
+                            nbz7_=(nz7_+'.').encode('latin-1','replace'); jz7_=next((q9z_ for q9z_ in range(min(len(nbz7_),len(tg_))) if nbz7_[q9z_]!=tg_[q9z_]),None)
+                            if jz7_ is not None and jz7_<p1_-p0_: dv9_.append((jz7_,int(tg_[jz7_]),int(nbz7_[jz7_])))
+                    yt_=torch.tensor(list(txt_[p0_+1:p1_+1]),dtype=torch.long,device=dev_)
+                    specs_.append((sl_,txt_,p0_,p1_)); meta_.append((c_,wi9_,sl_,yt_,dv9_))
+            K_all_,Z_all_=_cf_capture_batch(model,cap_,specs_,want_z=True) if specs_ else ([],[])
+            jobs_=[]
+            for (c_,wi9_,sl_,yt_,dv9_),K1_,Z1_ in zip(meta_,K_all_,Z_all_):
+                if K1_ is None or Z1_ is None: continue
+                jobs_.append({'c':c_,'wi':wi9_,'sl':sl_,'K1':K1_,'z0':Z1_,'yt':yt_,'dv9':dv9_})
+            if jobs_:
+                dls_,cm9_,sm9_=_cf_opt_head_only(model,jobs_,lr_,st_,ct9w_,sc9w_)
+                for jb_,dl_ in zip(jobs_,dls_):
+                    Ks_.append(jb_['K1']); Rs_.append(dl_)
+                    if jb_['wi']==0: kd9_.append((jb_['c'],jb_['K1']))
+        else:
+          for c_ in E_:
+            for wi9_ in range(nw9_):                                              # cg27a: the edit is fitted on the keys of nw9_ wordings (_CONC_CF; the first is the original)
+              pr_=_CONC_CF[wi9_].format(A=c_['A']).encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace'); X_,M_=_ws_batch(model,[pr_+tg_])
+              T1_=X_.shape[1]-1; ps_=torch.arange(len(pr_)-1,min(T1_,len(pr_)+len(tg_)-1),device=X_.device)
+              if ps_.numel()==0: continue
+              sl_=int(S_slot(c_['d'])); cap_['on']=True; cap_['k']=[]; _ws_run(model,X_,sl_); cap_['on']=False; K1_=cap_['k'][-1][0][ps_]
+              D_=mo_.weight.shape[0]; dl_=torch.zeros(len(ps_),D_,device=X_.device,requires_grad=True); op_=torch.optim.Adam([dl_],lr=lr_*0.1); yt_=X_[0,ps_+1]
+              dv9_=[]
+              if ct9w_>0:                                                         # divergence byte of each negative: same prefix up to j, so the logits there are shared
+                  ng9_=[n9z_ for n9z_ in aC9_ if n9z_ not in byA9_.get(c_['A'],())]
+                  for nz7_ in ([ng9_[q9z_] for q9z_ in rn9_.choice(len(ng9_),min(ctk9_,len(ng9_)),replace=False)] if ng9_ else []):
+                      nbz7_=(nz7_+'.').encode('latin-1','replace'); jz7_=next((q9z_ for q9z_ in range(min(len(nbz7_),len(tg_))) if nbz7_[q9z_]!=tg_[q9z_]),None)
+                      if jz7_ is not None and jz7_<len(ps_): dv9_.append((jz7_,int(tg_[jz7_]),int(nbz7_[jz7_])))
+              for s9_ in range(st_):
+                  full_=torch.zeros(1,T1_,D_,device=X_.device).index_put((torch.zeros_like(ps_),ps_),dl_); cap_['delta']=full_
+                  lg9_=_ws_run(model,X_,sl_,grad_=True)[0,ps_]; l_=F.cross_entropy(lg9_,yt_)+1e-3*(dl_**2).sum()
+                  if dv9_:
+                      jj9_=torch.tensor([d_[0] for d_ in dv9_],device=X_.device); mg9_=lg9_[jj9_,[d_[1] for d_ in dv9_]]-lg9_[jj9_,[d_[2] for d_ in dv9_]]
+                      l_=l_+ct9w_*F.softplus(-mg9_).mean()
+                      if s9_ in (0,st_-1): cm9_.append((s9_==0,float((mg9_>0).float().mean())))
+                  if sc9w_>0:
+                      if s9_==0: sv9_=lg9_.detach().scatter(1,yt_[:,None],-1e9).argmax(1)
+                      ms9_=lg9_.gather(1,yt_[:,None])[:,0]-lg9_.gather(1,sv9_[:,None])[:,0]; l_=l_+sc9w_*F.softplus(-ms9_).mean()
+                      if s9_ in (0,st_-1): sm9_.append((s9_==0,float((ms9_>0).float().mean()),float((ms9_>0).all())))
+                  op_.zero_grad(); l_.backward(); op_.step(); cap_['delta']=None
+              Ks_.append(K1_); Rs_.append(dl_.detach().float())
+              if wi9_==0: kd9_.append((c_,K1_))
         if ct9w_>0 and cm9_:
             print(f"  [inference CF COMPETITOR CONTRAST] x{ct9w_:g}, up to {ctk9_} other conclusions' C per edit: the answer's byte beats the competitor's at the divergence byte "
                   f"{np.mean([v_ for f_,v_ in cm9_ if f_]):.2f} before fitting, {np.mean([v_ for f_,v_ in cm9_ if not f_]):.2f} after | wordings {nw9_}",flush=True)
@@ -260,13 +383,14 @@ def _cf_apply(model,cfg,S_,vals,olds_,t,ts,S_slot):
         C0_=(Kg_.T@Kg_)/max(1,len(Kg_)) if Kg_ is not None else torch.eye(H_,device=K_.device)
         rc_=int(getattr(cfg,'inf_cf_center',0)); cinfo_=''
         if rc_>0:                                                               # cg26m KEY CENTRING: remove the sentence frame from the keys and the edit
-            Eid_={id(x_) for x_ in (E_ if EN9_ is None else EN9_)}; oth_=[x_ for x_ in lv_ if id(x_) not in Eid_][:48]; tk_=[]
+            Eid_={id(x_) for x_ in (E_ if EN9_ is None else EN9_)}; oth_=[x_ for x_ in lv_ if id(x_) not in Eid_][:48]
+            t_specs_=[]
             for c_ in oth_:
               for wi9_ in range(nw9_):                                          # cg27a: the frame is removed from the keys of every wording used
-                pr_=_CONC_CF[wi9_].format(A=c_['A']).encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace'); X_,M_=_ws_batch(model,[pr_+tg_])
-                T1_=X_.shape[1]-1; ps_=torch.arange(len(pr_)-1,min(T1_,len(pr_)+len(tg_)-1),device=X_.device)
-                if ps_.numel()==0: continue
-                cap_['on']=True; cap_['k']=[]; _ws_run(model,X_,int(S_slot(c_['d']))); cap_['on']=False; tk_.append(cap_['k'][-1][0][ps_])
+                pr_=_CONC_CF[wi9_].format(A=c_['A']).encode('latin-1','replace'); tg_=(c_['C']+'.').encode('latin-1','replace')
+                txt_=pr_+tg_; p0_=len(pr_)-1; p1_=min(len(txt_)-1,L0_-1)
+                if p1_>p0_: t_specs_.append((int(S_slot(c_['d'])),txt_,p0_,p1_))
+            tk_=[k_ for k_ in _cf_capture_batch(model,cap_,t_specs_) if k_ is not None] if t_specs_ else []
             if len(tk_)>=4:
                 Kt_=torch.cat(tk_); Ut_,St_,_=torch.linalg.svd(Kt_.T,full_matrices=False); Ut_=Ut_[:,:rc_]
                 Pm_=torch.eye(H_,device=K_.device)-Ut_@Ut_.T; Kc_=K_@Pm_; tf_=float(((K_@Ut_)**2).sum()/(K_**2).sum())
@@ -325,8 +449,8 @@ def _cf_apply(model,cfg,S_,vals,olds_,t,ts,S_slot):
             for c9_,K9_ in kd9_: c9_['_cfk']=K9_.float().cpu()
         if int(getattr(cfg,'inf_cf_layerdrift',0)):                             # STEP 0: per-block states of up to 24 newly edited conclusions
             try:
-                for c9_,_ in [x_ for x_ in kd9_ if id(x_[0]) not in rfid9_][:24]:
-                    L9_=_cf_layer_states(model,c9_,S_slot)
+                new_ld_=[x_[0] for x_ in kd9_ if id(x_[0]) not in rfid9_][:24]
+                for c9_,L9_ in zip(new_ld_,_cf_layer_states_batch(model,new_ld_,S_slot)):
                     if L9_ is not None: c9_['_cfL']=L9_; c9_['_cfLv']=vis_
             except Exception as e8_: _fail('inference.closed_form:254'); print(f"  [inference LAYER DRIFT] states unavailable ({type(e8_).__name__}: {e8_})"[:240],flush=True)
         if int(getattr(cfg,'inf_cf_shadow',0)):                                 # OPEN READOUTS (2)+(3): shadow edits, measured and removed (readout only)

@@ -1466,8 +1466,6 @@ def _dw_params(model, cfg):
     if only == 'mlp_out':
         keep = set(id(t) for b in model.blocks for t in (b.mlp_out.weight, b.mlp_out.bias))
         return [p for p in P if id(p) in keep], [p for p in P if id(p) not in keep]
-    if only == 'smem':                                                         # 16 Nov: the question rows write only the trunk's sparse memory layer
-        return [], P                                                           #   (inference.smf; its value rows are not model parameters)
     if only: raise ValueError(f"inf_distill_wake_params {only!r}")
     return P, []
 
@@ -3689,12 +3687,6 @@ def distill_wake_sleep(model, cfg, S_, S_slot, vslot=None, oslots=()):
                         from platypus.inference.kmem import kmc_retract
                         kmc_retract(model, cfg, S_slot, ents, vis)
             except Exception as e9: _fail('inference.kmem:kmi'); print(f"  [INTEGRATED KEYED MEMORY] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
-        if int(getattr(cfg, 'inf_rtype', 0)) and vis % 2 == 1:                 # 15 Nov RELATION TYPES FROM THE TRUNK (inference.reltype; readout, every 2 visits)
-            try:
-                from platypus.inference.reltype import reltype_readout
-                dv9 = [torch.cuda.current_device()] if torch.cuda.is_available() else []
-                with torch.random.fork_rng(devices=dv9): reltype_readout(model, cfg, S_slot, vis)
-            except Exception as e9: _fail('inference.reltype'); print(f"  [RELATION TYPES FROM THE TRUNK] unavailable ({type(e9).__name__}: {e9})"[:240], flush=True)
         if int(getattr(cfg, 'inf_distill_fu', 0)): _fu_sleep(model, cfg, S_, S_slot, ents, held, vslot, oslots, vis)
         sp = int(getattr(cfg, 'inf_distill_wake_spaced', 0)); sk = int(getattr(cfg, 'inf_distill_wake_selfkl', 0))
         spc = int(getattr(cfg, 'inf_distill_wake_spaced_conc', 0))             # 11 Nov: 0 = conclusions are NOT spaced (always rehearsed): the taught-wording check
@@ -4324,11 +4316,23 @@ def _xinv_loss(model, D, H, rows):
     return lo
 
 
-def distill_wake_loss(model, cfg):
+def distill_wake_loss(model, cfg, bwd_w=None):
     """inf_distill_wake_rows question rows (one slot, drawn from the pool, by spaced-rehearsal weight when on) - cross-entropy on the answer
-    bytes, or KL to the trunk's own answer at the last sleep for rows of facts it already answers (inf_distill_wake_selfkl); 0.0 when no pool"""
+    bytes, or KL to the trunk's own answer at the last sleep for rows of facts it already answers (inf_distill_wake_selfkl); 0.0 when no pool.
+    When bwd_w is not None, each independent sub-loss runs (bwd_w * scale * term).backward() immediately to free its autograd graph
+    (mathematically identical accumulated gradients, much lower peak VRAM) and returns whether any backward ran."""
     D = model.__dict__.get('_dtw')
-    if not D or not D['bysl']: return 0.0
+    if not D or not D['bysl']: return False if bwd_w is not None else 0.0
+    _bwd_ran = [False]; _loss_acc = [None]
+    def _emit(term, scale=1.0):
+        if term is None: return
+        if bwd_w is not None:
+            t_ = (float(bwd_w) * float(scale)) * term
+            if torch.is_tensor(t_) and t_.requires_grad:
+                t_.backward(); _bwd_ran[0] = True
+        else:
+            t_ = (float(scale) * term) if scale != 1.0 else term
+            _loss_acc[0] = t_ if _loss_acc[0] is None else (_loss_acc[0] + t_)
     try:
         from platypus.inference.closed_form import _ws_batch, _ws_run
         k = int(getattr(cfg, 'inf_distill_wake_rows', 4)); rs = D['rs']; sls = list(D['bysl']); sl = sls[rs.randint(len(sls))]; pool = D['bysl'][sl]
@@ -4446,9 +4450,6 @@ def distill_wake_loss(model, cfg):
             except Exception as e_: D['spread_err'] = repr(e_)[:200]
         if aw > 0 or xsp or (float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0) > 0 and D.get('decl')): lg, Hq = _ws_hidden(model, lambda: _ws_run(model, X, sl, grad_=True))
         else: lg = _ws_run(model, X, sl, grad_=True); Hq = None
-        if str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem':        # 16 Nov SPARSE MEMORY LAYER: the slots read where the answers are predicted
-            from platypus.inference.smf import smf_note
-            sk9 = _kmc_pending(cfg, items); smf_note(model, [(r9, len(it[0]) - 1, min(len(it[1]), lg.shape[1] - len(it[0]) + 1)) for r9, it in enumerate(items) if r9 not in sk9])
         if int(getattr(cfg, 'inf_kmi', 0)):                                   # 15 Nov INTEGRATED KEYED MEMORY: learns from these rows (trunk untouched)
             from platypus.inference.kmem import kmi_rows_loss
             kmi_rows_loss(model, cfg, items, lg, X, sl)
@@ -4498,7 +4499,7 @@ def distill_wake_loss(model, cfg):
                 if str(it[3]).startswith('refuse|'): D.setdefault('refl', []).append(float(c_.detach()) / n_)
                 elif rdp > 0: D.setdefault('rd', dict(open=[], closed=[])).setdefault('swap' if r9 in swp else ('open' if r9 in obk else 'closed'), []).append(float(c_.detach()) / n_)
             cnt += n_
-        if not cnt: return 0.0
+        if not cnt: return False if bwd_w is not None else 0.0
         if swn and int(D.get('n', 0)) % 10 == 0:                               # kra128 SWAP CONTROL (readout): the same swapped rows with the answer's name in
             try:                                                               #   the CONTEXT replaced by another fresh name (question and target unchanged):
                 ctl = []                                                       #   the loss then has only the name format to go on; reading = the gap
@@ -4515,27 +4516,20 @@ def distill_wake_loss(model, cfg):
                     cr = float(F.cross_entropy(lg[r9, len(items[r9][0]) - 1:len(items[r9][0]) - 1 + n_].float().detach(), X[r9, len(items[r9][0]):len(items[r9][0]) + n_].to(lg.device), reduction='mean'))
                     D.setdefault('rd_swc', []).append((cr, cc))
             except Exception as e9: D['rd_swc_err'] = repr(e9)[:160]
-        loss = tot / cnt; D['n'] += 1; D['losses'].append(float(np.mean(ce)) if ce else float(loss.detach()))
+        loss0 = tot / cnt; D['n'] += 1; D['losses'].append(float(np.mean(ce)) if ce else float(loss0.detach()))
         if xsp and Hq is not None:                                             # kra127 CROSS-WORDING INVERSE HEAD
             D['xinv_sadl'] = float(getattr(cfg, 'inf_distill_read_xinv_sadl', 0.0) or 0.0)
             lx = _xinv_loss(model, D, Hq, sorted(xsp.items()))
-            if lx is not None: loss = loss + xw * lx
+            if lx is not None: loss0 = loss0 + xw * lx
             jw9 = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0)
             if jw9 > 0 and int(getattr(cfg, 'inf_jepa_mv', 0) or 0):         # 17 Dec MULTI-VIEW READER JEPA (replaces 'para' and 'qd')
                 lj9, er9 = _jepa_mv(model, cfg, Hq, sorted(xsp.items()), items)
-                if lj9 is not None: loss = loss + jw9 * lj9; D.setdefault('jobj', []).append(('mv', float(lj9.detach()), er9))
+                if lj9 is not None: loss0 = loss0 + jw9 * lj9; D.setdefault('jobj', []).append(('mv', float(lj9.detach()), er9))
             elif jw9 > 0:                                                      # kra139 ONE JEPA OBJECTIVE, view kind 1: two wordings of one fact
                 A9, B9 = _para_views(Hq, sorted(xsp.items()))
                 if A9 is not None:
                     lj9, er9 = _lejepa_views(model, 'para', A9, B9)
-                    if lj9 is not None: loss = loss + jw9 * lj9; D.setdefault('jobj', []).append(('para', float(lj9.detach()), er9))
-        rpk = int(getattr(cfg, 'inf_distill_replay', 0)); rpp = (D.get('rpl') or {}).get(sl)
-        if rpk > 0 and rpp:                                                    # SOURCE REPLAY: next-byte loss on stored source sentences of this slot
-            pw_ = (D.get('rpw') or {}).get(sl); pw_ = (np.asarray(pw_, float) / float(np.sum(pw_))) if pw_ is not None and len(pw_) == len(rpp) and np.sum(pw_) > 0 else None
-            ss = [rpp[int(i)] for i in rs.choice(len(rpp), min(rpk, len(rpp), int(np.count_nonzero(pw_)) if pw_ is not None else len(rpp)), replace=False, p=pw_)]
-            Xs, Ms = _ws_batch(model, ss); lgs = _ws_run(model, Xs, sl, grad_=True); T9 = lgs.shape[1]; ms = Ms[:, 1:T9 + 1].float()
-            cs = F.cross_entropy(lgs.reshape(-1, lgs.shape[-1]).float(), Xs[:, 1:T9 + 1].reshape(-1), reduction='none').view(ms.shape)
-            lr_ = (cs * ms).sum() / ms.sum().clamp(min=1); loss = loss + float(getattr(cfg, 'inf_distill_replay_w', 1.0)) * lr_; D['rl'].append(float(lr_.detach()))
+                    if lj9 is not None: loss0 = loss0 + jw9 * lj9; D.setdefault('jobj', []).append(('para', float(lj9.detach()), er9))
         jw = float(getattr(cfg, 'inf_jepa_obj', 0.0) or 0.0) if (D.get('decl') and not int(getattr(cfg, 'inf_jepa_mv', 0) or 0)) else 0.0
         if (aw > 0 or jw > 0) and Hq is not None:                             # VIEW ALIGNMENT: the question's state where it predicts the answer ~ the
             dec = [D['decl'].get(it[3]) for it in items]                       #   declaration's state where it predicts it (taught facts only)
@@ -4548,25 +4542,40 @@ def distill_wake_loss(model, cfg):
                 ok = [(j, n) for n, j in enumerate(ix) if Hd is not None and dec[j][1] < Hd.shape[1]]
                 if ok:
                     hq = torch.stack([Hq[j, len(items[j][0]) - 1] for j, n in ok]).float(); hd = torch.stack([Hd[n, dec[j][1]] for j, n in ok]).float()
-                    if aw > 0: al = (1 - F.cosine_similarity(hq, hd, dim=-1)).mean(); loss = loss + aw * al; D['al'].append(float(al.detach()))
+                    if aw > 0: al = (1 - F.cosine_similarity(hq, hd, dim=-1)).mean(); loss0 = loss0 + aw * al; D['al'].append(float(al.detach()))
                     if jw > 0:                                                 # kra139 ONE JEPA OBJECTIVE, view kind 2: question ~ its declaration
                         lj9, er9 = _lejepa_views(model, 'qd', hq, hd)
-                        if lj9 is not None: loss = loss + jw * lj9; D.setdefault('jobj', []).append(('qd', float(lj9.detach()), er9))
+                        if lj9 is not None: loss0 = loss0 + jw * lj9; D.setdefault('jobj', []).append(('qd', float(lj9.detach()), er9))
+        _emit(loss0); loss0 = None; lg = None; Hq = None; X = None; M = None
+        rpk = int(getattr(cfg, 'inf_distill_replay', 0)); rpp = (D.get('rpl') or {}).get(sl)
+        ss_rpl = None
+        if rpk > 0 and rpp:                                                    # SOURCE REPLAY: next-byte loss on stored source sentences of this slot
+            pw_ = (D.get('rpw') or {}).get(sl); pw_ = (np.asarray(pw_, float) / float(np.sum(pw_))) if pw_ is not None and len(pw_) == len(rpp) and np.sum(pw_) > 0 else None
+            ss_rpl = [rpp[int(i)] for i in rs.choice(len(rpp), min(rpk, len(rpp), int(np.count_nonzero(pw_)) if pw_ is not None else len(rpp)), replace=False, p=pw_)]
         rtk = int(getattr(cfg, 'inf_distill_rtx', 0)); rtp = (D.get('rtx') or {}).get(sl)
+        ss_rtx = None
         if rtk > 0 and rtp:                                                    # REAL-TEXT REPLAY: next-byte loss on replayed benchmark sentences of this slot
             pw3 = (D.get('rtxw') or {}).get(sl); pw3 = pw3 if pw3 is not None and len(pw3) == len(rtp) else None
-            ss = [rtp[int(i)] for i in rs.choice(len(rtp), min(rtk, len(rtp)), replace=False, p=pw3)]
+            ss_rtx = [rtp[int(i)] for i in rs.choice(len(rtp), min(rtk, len(rtp)), replace=False, p=pw3)]
+        if ss_rpl and ss_rtx:                                                  # Fused same-slot replay pass (exact separate means & RNG order)
+            n1 = len(ss_rpl); Xs, Ms = _ws_batch(model, ss_rpl + ss_rtx); lgs = _ws_run(model, Xs, sl, grad_=True); T9 = lgs.shape[1]; ms = Ms[:, 1:T9 + 1].float()
+            cs = F.cross_entropy(lgs.reshape(-1, lgs.shape[-1]).float(), Xs[:, 1:T9 + 1].reshape(-1), reduction='none').view(ms.shape)
+            lr1 = (cs[:n1] * ms[:n1]).sum() / ms[:n1].sum().clamp(min=1); D['rl'].append(float(lr1.detach()))
+            lr2 = (cs[n1:] * ms[n1:]).sum() / ms[n1:].sum().clamp(min=1); D['rtxl'].append(float(lr2.detach()))
+            _emit(lr1 + lr2, float(getattr(cfg, 'inf_distill_replay_w', 1.0)))
+            Xs = Ms = lgs = cs = None
+        elif ss_rpl or ss_rtx:
+            ss = ss_rpl or ss_rtx; lk_r = 'rl' if ss_rpl else 'rtxl'
             Xs, Ms = _ws_batch(model, ss); lgs = _ws_run(model, Xs, sl, grad_=True); T9 = lgs.shape[1]; ms = Ms[:, 1:T9 + 1].float()
             cs = F.cross_entropy(lgs.reshape(-1, lgs.shape[-1]).float(), Xs[:, 1:T9 + 1].reshape(-1), reduction='none').view(ms.shape)
-            lr_ = (cs * ms).sum() / ms.sum().clamp(min=1); loss = loss + float(getattr(cfg, 'inf_distill_replay_w', 1.0)) * lr_; D['rtxl'].append(float(lr_.detach()))
+            lr_ = (cs * ms).sum() / ms.sum().clamp(min=1); D[lk_r].append(float(lr_.detach()))
+            _emit(lr_, float(getattr(cfg, 'inf_distill_replay_w', 1.0)))
+            Xs = Ms = lgs = cs = None
         rk2 = int(getattr(cfg, 'inf_rti_rows', 0)); rp2 = D.get('rtir')
         if rk2 > 0 and rp2:                                                    # 14 Nov RTI DOSE: the written real-text inferences' own question rows
             try:                                                               #   (its own guard: a failure here must not switch off the pool's rows)
                 it2 = [rp2[int(i)] for i in rs.choice(len(rp2), min(rk2, len(rp2)), replace=False)]; sl2 = int(it2[0][2])
                 X2, _ = _ws_batch(model, [it[0] + it[1] for it in it2]); lg2 = _ws_run(model, X2, sl2, grad_=True); t2 = 0.0; c2 = 0
-                if str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem':
-                    from platypus.inference.smf import smf_note
-                    sk8 = _kmc_pending(cfg, it2); smf_note(model, [(r9, len(it[0]) - 1, min(len(it[1]), lg2.shape[1] - len(it[0]) + 1)) for r9, it in enumerate(it2) if r9 not in sk8])
                 if int(getattr(cfg, 'inf_kmi', 0)):
                     from platypus.inference.kmem import kmi_rows_loss
                     kmi_rows_loss(model, cfg, it2, lg2, X2, sl2)
@@ -4580,7 +4589,7 @@ def distill_wake_loss(model, cfg):
                     dc2 = float(getattr(cfg, 'inf_distill_wake_decay', 1.0))       # 20 Nov kra15 (inf_rti_nodecay): the real-text inferences' rows are NOT
                     if int(getattr(cfg, 'inf_rti_nodecay', 0)) and dc2 < 1.0:      #   scaled down by the visit decay of the question rows (the stand-in: decay
                         w2 /= max(float(getattr(cfg, 'inf_distill_wake_decay_min', 0.0)), dc2 ** max(0, int(D.get('vis9', 0)) - int(getattr(cfg, 'inf_distill_wake_decay_from', 2))), 1e-6)   #   0.5 a round: taught 0.724 -> 0.316)
-                    loss = loss + w2 * l2; D['rtil'].append(float(l2.detach()))    #   at weight 1 halved it - each inference learned more slowly)
+                    _emit(l2, w2); D['rtil'].append(float(l2.detach()))    #   at weight 1 halved it - each inference learned more slowly)
             except Exception as e2:
                 _fail('inference.distill:rti_dose')
                 if not D.get('err2'): D['err2'] = 1; print(f"  [REAL-TEXT INFERENCE DOSE] a step failed ({type(e2).__name__}: {e2})"[:300], flush=True)
@@ -4589,7 +4598,7 @@ def distill_wake_loss(model, cfg):
                 from platypus.inference.realchain import rchain_loss
                 l5, ce5, al5 = rchain_loss(model, cfg, D['rch'], rs)
                 if l5 is not None:
-                    loss = loss + float(getattr(cfg, 'inf_rchain_w', 1.0)) * l5; D['rchl'].append(ce5)
+                    _emit(l5, float(getattr(cfg, 'inf_rchain_w', 1.0))); D['rchl'].append(ce5)
                     if al5 is not None: D['rcha'].append(al5)
             except Exception as e5:
                 _fail('inference.distill:rchain_loss')
@@ -4599,39 +4608,43 @@ def distill_wake_loss(model, cfg):
             try:                                                               #   -log(1 - p(byte)), weight inf_rret_w (offline 0.1: unlearns, no bystander harm)
                 it3 = [rp3[int(i)] for i in rs.choice(len(rp3), min(rk3, len(rp3)), replace=False)]; sl3 = int(it3[0][2])
                 X3, _ = _ws_batch(model, [it[0] + it[1] for it in it3]); lg3 = _ws_run(model, X3, sl3, grad_=True); t3 = 0.0; c3 = 0
-                if str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem':
-                    from platypus.inference.smf import smf_note
-                    smf_note(model, [(r9, len(it[0]) - 1, min(len(it[1]), lg3.shape[1] - len(it[0]) + 1)) for r9, it in enumerate(it3)])
                 for r9, it in enumerate(it3):
                     p0 = len(it[0]) - 1; n_ = min(len(it[1]), lg3.shape[1] - p0)
                     if n_ > 0:
                         lp3 = F.log_softmax(lg3[r9, p0:p0 + n_].float(), -1).gather(-1, X3[r9, p0 + 1:p0 + 1 + n_, None])[:, 0]
                         t3 = t3 - torch.log1p(-lp3.exp().clamp(max=0.999)).sum(); c3 += n_
-                if c3: l3 = t3 / c3; loss = loss + float(getattr(cfg, 'inf_rret_w', 0.1)) * l3; D['rretl'].append(float(l3.detach()))
+                if c3: l3 = t3 / c3; _emit(l3, float(getattr(cfg, 'inf_rret_w', 0.1))); D['rretl'].append(float(l3.detach()))
             except Exception as e3:
                 _fail('inference.distill:rret')
                 if not D.get('err3'): D['err3'] = 1; print(f"  [RETRACTION] an unlikelihood step failed ({type(e3).__name__}: {e3})"[:300], flush=True)
         rtv = (D.get('rtxv') or {}).get(sl) if aw > 0 else None
-        if rtv:                                                                # REAL-TEXT ALIGNMENT: a view's question state -> its declaration's (no labels)
-            vv = [rtv[int(i)] for i in rs.choice(len(rtv), min(k, len(rtv)), replace=False)]
-            Xq3, _ = _ws_batch(model, [q for q, d_, p_ in vv]); Xd3, _ = _ws_batch(model, [d_ for q, d_, p_ in vv])
-            _, Hq3 = _ws_hidden(model, lambda: _ws_run(model, Xq3, sl, grad_=True))
-            with torch.no_grad(): _, Hd3 = _ws_hidden(model, lambda: _ws_run(model, Xd3, sl))
-            ok3 = [j for j, (q, d_, p_) in enumerate(vv) if Hq3 is not None and Hd3 is not None and len(q) - 1 < Hq3.shape[1] and p_ < Hd3.shape[1]]
-            if ok3:
-                hq3 = torch.stack([Hq3[j, len(vv[j][0]) - 1] for j in ok3]).float(); hd3 = torch.stack([Hd3[j, vv[j][2]] for j in ok3]).float()
-                a3 = (1 - F.cosine_similarity(hq3, hd3, dim=-1)).mean(); loss = loss + aw * a3; D['rtxa'].append(float(a3.detach()))
+        vv = [rtv[int(i)] for i in rs.choice(len(rtv), min(k, len(rtv)), replace=False)] if rtv else None
         rwa9 = float(getattr(cfg, 'inf_rule_world_align', 0.0)); rwp9 = (D.get('rwal') or {}).get(sl) if rwa9 > 0 else None
-        if rwp9:                                                               # 22 Nov kra30 JEPA STEP-2 ALIGNMENT (see distill_wake_sleep; synthetic: arrow-form
-            vv9 = [rwp9[int(i)] for i in rs.choice(len(rwp9), min(8, len(rwp9)), replace=False)]   #   composition through new bridges 0.67 -> 0.78)
-            Xc9, _ = _ws_batch(model, [c for c, p_ in vv9]); Xp9, _ = _ws_batch(model, [p_ for c, p_ in vv9])
-            _, Hc9 = _ws_hidden(model, lambda: _ws_run(model, Xc9, sl, grad_=True))
-            with torch.no_grad(): _, Hp9 = _ws_hidden(model, lambda: _ws_run(model, Xp9, sl))
-            ok9 = [j for j, (c, p_) in enumerate(vv9) if Hc9 is not None and Hp9 is not None and len(c) - 1 < Hc9.shape[1] and len(p_) - 1 < Hp9.shape[1]]
-            if ok9:
-                hc9 = torch.stack([Hc9[j, len(vv9[j][0]) - 1] for j in ok9]).float(); hp9 = torch.stack([Hp9[j, len(vv9[j][1]) - 1] for j in ok9]).float()
-                from platypus.inference.realchain import align_loss as _alr9
-                a9 = _alr9(hc9, hp9, cfg); loss = loss + rwa9 * a9; D.setdefault('rwa', []).append(float(a9.detach()))
+        vv9 = [rwp9[int(i)] for i in rs.choice(len(rwp9), min(8, len(rwp9)), replace=False)] if rwp9 else None
+        if vv or vv9:                                                          # Fused same-slot view alignments (rtxv + rwal; exact own-batch length guards)
+            from platypus.inference.jepa import cfg_seq_
+            L0_al = int(cfg_seq_(model))
+            q_tx = ([q for q, d_, p_ in vv] if vv else []) + ([c for c, p_ in vv9] if vv9 else [])
+            d_tx = ([d_ for q, d_, p_ in vv] if vv else []) + ([p_ for c, p_ in vv9] if vv9 else [])
+            Xqa, _ = _ws_batch(model, q_tx); Xda, _ = _ws_batch(model, d_tx)
+            _, Hqa = _ws_hidden(model, lambda: _ws_run(model, Xqa, sl, grad_=True))
+            with torch.no_grad(): _, Hda = _ws_hidden(model, lambda: _ws_run(model, Xda, sl))
+            al_sum = None; off_ = 0
+            if vv:
+                lq3 = max(8, max(len(q[:L0_al]) for q, _, _ in vv)) - 1; ld3 = max(8, max(len(d_[:L0_al]) for _, d_, _ in vv)) - 1
+                ok3 = [j for j, (q, d_, p_) in enumerate(vv) if Hqa is not None and Hda is not None and len(q) - 1 < lq3 and p_ < ld3]
+                if ok3:
+                    hq3 = torch.stack([Hqa[j, len(vv[j][0]) - 1] for j in ok3]).float(); hd3 = torch.stack([Hda[j, vv[j][2]] for j in ok3]).float()
+                    a3 = (1 - F.cosine_similarity(hq3, hd3, dim=-1)).mean(); al_sum = aw * a3; D['rtxa'].append(float(a3.detach()))
+                off_ = len(vv)
+            if vv9:
+                lq9 = max(8, max(len(c[:L0_al]) for c, _ in vv9)) - 1; ld9 = max(8, max(len(p_[:L0_al]) for _, p_ in vv9)) - 1
+                ok9 = [j for j, (c, p_) in enumerate(vv9) if Hqa is not None and Hda is not None and len(c) - 1 < lq9 and len(p_) - 1 < ld9]
+                if ok9:
+                    hc9 = torch.stack([Hqa[off_ + j, len(vv9[j][0]) - 1] for j in ok9]).float(); hp9 = torch.stack([Hda[off_ + j, len(vv9[j][1]) - 1] for j in ok9]).float()
+                    from platypus.inference.realchain import align_loss as _alr9
+                    a9 = _alr9(hc9, hp9, cfg); al_sum = (rwa9 * a9) if al_sum is None else (al_sum + rwa9 * a9); D.setdefault('rwa', []).append(float(a9.detach()))
+            _emit(al_sum); Xqa = Xda = Hqa = Hda = None
         st9 = model.__dict__.get('_selft'); k9 = int(getattr(cfg, 'inf_epi_selfteach_rows', 8)) if int(getattr(cfg, 'inf_epi_selfteach', 0)) else 0
         if st9 and k9 > 0:                                                     # kra166 SELF-TEACHING: practice rows of facts the memory answered right
             try:                                                               #   in the last sleep (question -> answer bytes, cross-entropy on the answer)
@@ -4640,7 +4653,7 @@ def distill_wake_loss(model, cfg):
                 for r9, (q, a, s9) in enumerate(it9):
                     p0 = len(q) - 1; n_ = min(len(a), lg9.shape[1] - p0)
                     if n_ > 0: t9 = t9 + F.cross_entropy(lg9[r9, p0:p0 + n_].float(), X9[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); c9 += n_
-                if c9: l9 = t9 / c9; loss = loss + float(getattr(cfg, 'inf_epi_selfteach_w', 0.5)) * l9; D.setdefault('stl', []).append(float(l9.detach()))
+                if c9: l9 = t9 / c9; _emit(l9, float(getattr(cfg, 'inf_epi_selfteach_w', 0.5))); D.setdefault('stl', []).append(float(l9.detach()))
             except Exception as e9:
                 _fail('inference.distill:selfteach')
                 if not D.get('err9'): D['err9'] = 1; print(f"  [SELF-TEACHING] a practice step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
@@ -4653,7 +4666,7 @@ def distill_wake_loss(model, cfg):
                     for r9, (q, a, s_) in enumerate(sub9):
                         p0 = len(q) - 1; n_ = min(len(a), lg9.shape[1] - p0)
                         if n_ > 0: t9 = t9 + F.cross_entropy(lg9[r9, p0:p0 + n_].float(), X9[r9, p0 + 1:p0 + 1 + n_], reduction='sum'); c9 += n_
-                if c9: l9 = t9 / c9; loss = loss + float(getattr(cfg, 'inf_exc_w', 0.5)) * l9; D.setdefault('exl', []).append(float(l9.detach()))
+                if c9: l9 = t9 / c9; _emit(l9, float(getattr(cfg, 'inf_exc_w', 0.5))); D.setdefault('exl', []).append(float(l9.detach()))
             except Exception as e9:
                 _fail('inference.distill:excite')
                 if not D.get('err10'): D['err10'] = 1; print(f"  [SLEEP EXCITATION] a row step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
@@ -4749,29 +4762,39 @@ def distill_wake_loss(model, cfg):
                             zb9 = bk9[1][torch.tensor(kp9, device=bk9[1].device)].to(zc9.device).float()
                             if len(bk9) > 2 and bk9[2] == 'raw': zb9 = F.normalize(zb9 - bk9[1].to(zc9.device).float().mean(0), dim=-1)   # kra176b: the bank on its OWN mean
                             lo9 = torch.cat([lo9, F.normalize(pa9, dim=-1) @ zb9.t() / float(getattr(cfg, 'inf_gist_tau', 0.1))], 1)
-                    lg9 = F.cross_entropy(lo9, ib9); loss = loss + float(getattr(cfg, 'inf_gist_w', 0.1)) * lg9
+                    lg9 = F.cross_entropy(lo9, ib9); _emit(lg9, float(getattr(cfg, 'inf_gist_w', 0.1)))
                     gl9 = model.__dict__.setdefault('_gist_l', []); gl9.append(float(lg9.detach()))
             except Exception as e9:
                 _fail('inference.distill:gist')
                 if not D.get('err11'): D['err11'] = 1; print(f"  [GIST JEPA] a wake step failed ({type(e9).__name__}: {e9})"[:300], flush=True)
-        for pk_, lk_ in (('lf', 'al_lf'), ('para', 'al_pa')):                 # LABEL-FREE ALIGNMENT (never-asked facts) and PARAPHRASE ALIGNMENT (taught facts asked
-            lfp_ = (D.get(pk_) or {}).get(sl) if aw > 0 else None             #   with a merged paraphrase of their relation): questions with no answer bytes and
-            if not lfp_: continue                                              #   no cross-entropy -> the stored declaration's state
+        al_grps = []                                                           # LABEL-FREE ALIGNMENT & PARAPHRASE ALIGNMENT (fused same-slot pass)
+        for pk_, lk_ in (('lf', 'al_lf'), ('para', 'al_pa')):
+            lfp_ = (D.get(pk_) or {}).get(sl) if aw > 0 else None
+            if not lfp_: continue
             qs = [lfp_[int(i)] for i in rs.choice(len(lfp_), min(k, len(lfp_)), replace=False)]
             dq = [(q, D['decl'].get(k9)) for q, k9 in qs if D['decl'].get(k9) is not None]
-            if dq:
-                Xq2, _ = _ws_batch(model, [q for q, d_ in dq]); Xd2, _ = _ws_batch(model, [d_[0] for q, d_ in dq])
-                _, Hq2 = _ws_hidden(model, lambda: _ws_run(model, Xq2, sl, grad_=True))
-                with torch.no_grad(): _, Hd2 = _ws_hidden(model, lambda: _ws_run(model, Xd2, sl))
-                ok2 = [j for j, (q, d_) in enumerate(dq) if Hq2 is not None and Hd2 is not None and len(q) - 1 < Hq2.shape[1] and d_[1] < Hd2.shape[1]]
+            if dq: al_grps.append((lk_, dq))
+        if al_grps:
+            from platypus.inference.jepa import cfg_seq_
+            L0_al2 = int(cfg_seq_(model))
+            q_tx2 = [q for _, dq in al_grps for q, _ in dq]; d_tx2 = [d_[0] for _, dq in al_grps for _, d_ in dq]
+            Xq2, _ = _ws_batch(model, q_tx2); Xd2, _ = _ws_batch(model, d_tx2)
+            _, Hq2 = _ws_hidden(model, lambda: _ws_run(model, Xq2, sl, grad_=True))
+            with torch.no_grad(): _, Hd2 = _ws_hidden(model, lambda: _ws_run(model, Xd2, sl))
+            al2_sum = None; off2 = 0
+            for lk_, dq in al_grps:
+                lq2 = max(8, max(len(q[:L0_al2]) for q, _ in dq)) - 1; ld2 = max(8, max(len(d_[0][:L0_al2]) for _, d_ in dq)) - 1
+                ok2 = [j for j, (q, d_) in enumerate(dq) if Hq2 is not None and Hd2 is not None and len(q) - 1 < lq2 and d_[1] < ld2]
                 if ok2:
-                    hq2 = torch.stack([Hq2[j, len(dq[j][0]) - 1] for j in ok2]).float(); hd2 = torch.stack([Hd2[j, dq[j][1][1]] for j in ok2]).float()
-                    a2 = (1 - F.cosine_similarity(hq2, hd2, dim=-1)).mean(); loss = loss + aw * a2; D.setdefault(lk_, []).append(float(a2.detach()))
-        return loss
+                    hq2 = torch.stack([Hq2[off2 + j, len(dq[j][0]) - 1] for j in ok2]).float(); hd2 = torch.stack([Hd2[off2 + j, dq[j][1][1]] for j in ok2]).float()
+                    a2 = (1 - F.cosine_similarity(hq2, hd2, dim=-1)).mean(); al2_sum = a2 if al2_sum is None else (al2_sum + a2); D.setdefault(lk_, []).append(float(a2.detach()))
+                off2 += len(dq)
+            _emit(al2_sum, aw); Xq2 = Xd2 = Hq2 = Hd2 = None
+        return _bwd_ran[0] if bwd_w is not None else _loss_acc[0]
     except Exception as e:
         _fail('inference.distill:wake')
         if not D.get('err'): D['err'] = 1; print(f"  [DISTILLATION, INTERLEAVED] a step failed ({type(e).__name__}: {e})"[:300], flush=True)
-        return 0.0
+        return _bwd_ran[0] if bwd_w is not None else 0.0
 
 
 def _dw_anchor_loss(model, cfg, D):
@@ -4820,21 +4843,38 @@ def distill_wake_step(model, cfg, olds=None, dream=None, dk=1, dkl=None):
             for p, q in zip(allp, rq): p.requires_grad_(q)
         return
     proj = int(getattr(cfg, 'inf_distill_wake_proj', 0)); akl = float(getattr(cfg, 'inf_distill_wake_akl', 0.0))
-    P, frz = _dw_params(model, cfg); smem = str(getattr(cfg, 'inf_distill_wake_params', '')) == 'smem'
+    P, frz = _dw_params(model, cfg)
     for p in frz: p.requires_grad_(False)
-    if smem:                                                                   # 16 Nov: only the sparse memory layer's value rows take the question gradient
-        from platypus.inference.smf import smf_grad_on, smf_q_step
-        if smf_grad_on(model) is None: smem = False
-        proj = 0
     try:
         g0 = None
         if proj: g0 = [p.grad for p in P]; [setattr(p, 'grad', None) for p in P]
+        use_stream = (not proj and not int(getattr(cfg, 'inf_distill_wake_hint', 0)))
+        C = D.get('cache') or {}
+        if use_stream:
+            ran_ = distill_wake_loss(model, cfg, bwd_w=w)
+            if not ran_: return
+            if akl > 0 and C and olds:
+                sls = [int(s) for s in olds if int(s) in C]
+                if sls:
+                    nr9 = int(getattr(cfg, 'inf_distill_wake_aklrows', 0)) or int(getattr(cfg, 'inf_distill_wake_rows', 4))
+                    if int(getattr(cfg, 'inf_distill_wake_aklall', 0)):
+                        fs9 = int(getattr(cfg, 'inf_distill_wake_aklslot', -1)); fw9 = float(getattr(cfg, 'inf_distill_wake_aklfw', 1.0))
+                        ww9 = [fw9 if s9 == fs9 else 1.0 for s9 in sls]; sw9 = float(sum(ww9)); kl_v = 0.0
+                        for w9, s9 in zip(ww9, sls):
+                            kl_i = _dw_kl(model, C, s9, D['rs'], nr9)
+                            kl_v += float(kl_i.detach()) * (w9 / sw9)
+                            ((akl * (w9 / sw9)) * kl_i).backward()
+                        D['akl'].append(kl_v)
+                    else:
+                        kl = _dw_kl(model, C, sls[D['rs'].randint(len(sls))], D['rs'], nr9)
+                        D['akl'].append(float(kl.detach()))
+                        (akl * kl).backward()
+            return
         dl_ = distill_wake_hint_loss(model, cfg) if int(getattr(cfg, 'inf_distill_wake_hint', 0)) else distill_wake_loss(model, cfg)
         if not torch.is_tensor(dl_):
             if g0 is not None: [setattr(p, 'grad', g) for p, g in zip(P, g0)]
             return
         tot = w * dl_
-        C = D.get('cache') or {}
         if akl > 0 and C and olds:
             sls = [int(s) for s in olds if int(s) in C]
             if sls:
@@ -4862,12 +4902,8 @@ def distill_wake_step(model, cfg, olds=None, dream=None, dk=1, dkl=None):
                         D['st']['conf'] += 1; D['st']['cut'].append(min(1.0, (dot * dot / nn_) / max(nq, 1e-30)))   # share of |gq|^2 removed
             for p, g, q in zip(P, g0, gq):
                 p.grad = q if g is None else (g if q is None else g + q)
-        if smem: smf_q_step(model, cfg)
     finally:
         for p in frz: p.requires_grad_(True)
-        if smem:
-            from platypus.inference.smf import smf_phase
-            smf_phase(model, cfg)
 
 
 # ---------------------------------------------------------------- HINTED SELF-DISTILLATION (inf_distill_wake_hint, 11 Nov)

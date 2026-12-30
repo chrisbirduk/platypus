@@ -49,12 +49,6 @@ from platypus.inference.decay import (
 from platypus.inference.closed_form import (
     _CF_VARY, _cf_apply, _gpu_gb, _ws_batch, _ws_closed_form, _ws_direction, _ws_eager,
 )
-from platypus.inference.supmem import (
-    _sup_dreams,
-)
-from platypus.inference.jindex import (
-    _jx_sleep,
-)
 
 _PHASE_T={}; _PHASE_M={}; _PHASE_PK=[0]; _PHASE_FREE=[0]
 _MW={'on':False,'pk':0,'m':{}}
@@ -148,8 +142,6 @@ def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
                           +(f" | since the first probe: separation {a9_['sep']-H9_[0][2]['sep']:+.3f}, alignment {a9_['mknn']-H9_[0][2]['mknn']:+.3f}" if len(H9_)>1 else ""),flush=True)
             except Exception as e9_: _fail('inference.sleep:90'); print(f"  [inference PLATONIC PROBE] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
         if int(getattr(cfg,'inf_cf_apply',0)): _cf_apply(model,cfg,_inf_store(model),vals,olds_,t,ts,S_slot)   # cg26l closed-form consolidation (kept under its brake)
-        if float(getattr(cfg,'inf_sup',0))>0: _sup_dreams(model,cfg,_inf_store(model),vals,olds_,t,ts,S_slot)   # MERGED-MEMORY DREAMS (inference.supmem, under their own brake)
-        if int(getattr(cfg,'inf_jx',0)): _jx_sleep(model,cfg,_inf_store(model))     # cg26s JEPA INDEX (inference.jindex): readouts only, the trunk is not trained
         if int(getattr(cfg,'inf_units',0)) and str(getattr(cfg,'inf_units_mode','rank'))=='bytes':   # 1 Dec kra66-B: relearn the byte lexicon (inference.bytenames)
             try:
                 from platypus.inference.bytenames import by_refresh; by_refresh(cfg,int(model.__dict__.get('_visit',0)))
@@ -158,17 +150,9 @@ def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
                 from platypus.inference.bprobe import bprobe_readout; bprobe_readout(model,cfg,int(model.__dict__.get('_visit',0)))
         if int(getattr(cfg,'inf_wordfree',0)):                                  # 28 Nov kra62e WORD-FREE READOUT (inference.wordfree; readout only): units found in the stored sentences with spaces removed
             from platypus.inference.wordfree import wordfree_readout; wordfree_readout(model,cfg,_inf_store(model))
-        if int(getattr(cfg,'inf_gauss_drift',0)):                               # 11 Nov GAUSSIAN DRIFT READOUT (inference.gaussdrift; readout only)
-            try:
-                from platypus.inference.gaussdrift import gauss_drift
-                gauss_drift(model,cfg,_inf_store(model),S_slot,S_slot(t),[s_ for _,s_ in olds_])
-            except Exception as e9_: _fail('inference.sleep:gd'); print(f"  [GAUSSIAN DRIFT] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
         if int(getattr(cfg,'inf_name_mem',0)):                                  # 10 Nov NAME MEMORY (inference.namemem): rebuilt after this sleep's weight changes
             try:
                 from platypus.inference.namemem import nm_sleep
-                if int(getattr(cfg,'inf_smf',0)):                               # 16 Nov SPARSE MEMORY LAYER: end of a visit (text phase), readout
-                    from platypus.inference.smf import smf_visit, smf_readout
-                    smf_visit(model,cfg,int(model.__dict__.get('_visit',0))); smf_readout(model,cfg,vals[t],ts,int(model.__dict__.get('_visit',0)))
                 if float(getattr(cfg,'inf_distill_wake',0.0))>0:               # 10 Nov INTERLEAVED DISTILLATION: report the visit, rebuild the question pool
                     from platypus.inference.distill import distill_wake_sleep
                     distill_wake_sleep(model,cfg,_inf_store(model),S_slot,vslot=S_slot(t),oslots=[s_ for _,s_ in olds_])
@@ -706,14 +690,18 @@ def _inf_mem_write(model,cfg,t,ts,vals,olds_,S_slot,S_,allc_,ring_,kept_,Lr_,R_,
     if gm_:                                                                     # GIST FIRST: what the trunk (the cortex, store OFF) already predicts needs no hippocampal
         tau_=float(getattr(cfg,'inf_gist_tau',1.0)); pool0_=[c_ for c_ in allc_ if not c_.get('freed')]+[f_ for f_ in S_.get('facts',[]) if not f_.get('freed')]
         todo_=sorted(pool0_,key=lambda c_: c_.get('gchk',-1))[:int(getattr(cfg,'inf_gist_n',192))]   #   copy; the store keeps what the cortex does NOT predict
-        vis1_=int(model.__dict__.get('_visit',0)); nb_g=[]
+        vis1_=int(model.__dict__.get('_visit',0)); nb_g=[]; g_items_=[]; g_specs_=[]
         for c_ in todo_:
             ans_=c_.get('C') or c_.get('B'); s0_=c_.get('s','')
             if not ans_ or ans_ not in s0_: continue
             ctx_=s0_[:s0_.rfind(ans_)]
             if int(getattr(cfg,'inf_clean',0)) and not c_.get('fact') and c_.get('A') and c_.get('C'): ctx_=_FIT_W.format(A=c_['A'])   # inf_clean: fit prompt != test prompts
-            try: lp_=_inf_lp(model,cfg,ctx_,[ans_],int(S_slot(c_['d'])),False)[0]
+            try: (ctx_+ans_+'.').encode('latin-1'); sl_g=int(S_slot(c_['d']))
             except Exception: continue
+            g_items_.append((c_,ans_)); g_specs_.append((ctx_,[ans_],sl_g))
+        g_lps_=_inf_score_batch(model,cfg,g_specs_,False,dec_=None,max_len_=int(cfg.seq_len),chunk_=64) if g_specs_ else []
+        for (c_,ans_),lp_arr_ in zip(g_items_,g_lps_):
+            lp_=float(lp_arr_[0])
             b_=-lp_/math.log(2)/max(1,len(ans_)+1); c_['tbits']=b_; c_['gchk']=vis1_; nb_g.append(b_)
             if gm_>=2: c_['gist']=bool(b_<tau_)                                 #   (inf_gist 2: gate the writes; 1: only measure)
         kn_=[c_ for c_ in pool0_ if 'tbits' in c_]
@@ -729,18 +717,30 @@ def _inf_mem_write(model,cfg,t,ts,vals,olds_,S_slot,S_,allc_,ring_,kept_,Lr_,R_,
     if int(getattr(cfg,'inf_release',0)):                                       # cg26g STORE HANDOVER: release = erase from the fast store (fade) and stop rewriting it
         nr_=0; nb_r=0; st_=S_.setdefault('_relstat',{'rel':0,'res':0}); vis2_=int(model.__dict__.get('_visit',0))   #   (it stays in trunk replay); restore = write it back first
         Cq_=[x_['C'] for x_ in allc_ if not x_.get('freed') and isinstance(x_.get('C'),str)]; rq_=np.random.RandomState(6161+vis2_); ncx_=0
+        rel_plan_=[]; rel_specs_=[]; rel_idx_={}
         for c_ in allc_:
             if c_.get('rel_pending') and not c_.get('released') and not c_.get('freed'):
-                o_=[x_ for x_ in Cq_ if x_!=c_['C']]; rq_.shuffle(o_); ok_=False   # FIX (review): re-tested NOW, after the visit of training since the decision
+                o_=[x_ for x_ in Cq_ if x_!=c_['C']]; rq_.shuffle(o_)           # preserve exact rq_ draw order before batched scoring
                 if len(o_)>=4:
-                    lp_=_inf_lps(model,cfg,f"So {c_['A']} is connected to ",[c_['C']]+o_[:9],int(S_slot(c_['d'])),False,dec_=True); ok_=bool(int(np.argmax(lp_))==0 and lp_[0]-np.max(lp_[1:])>=float(getattr(cfg,'inf_release_margin',1.0)))
-                c_.pop('rel_pending',None)
-                srl9_=int(getattr(cfg,'inf_release_strict',0))
-                if ok_ and srl9_>0 and len(o_)>=4:                              # STRICTER RELEASE: the weights must also answer in srl9_ of the other wordings
-                    nw9_=0
-                    for pw9_ in _CF_VARY:
-                        lw9_=_inf_lps(model,cfg,pw9_.format(A=c_['A']),[c_['C']]+o_[:9],int(S_slot(c_['d'])),False,dec_=True); nw9_+=int(int(np.argmax(lw9_))==0)
-                    if nw9_<srl9_: ok_=False; st_['strict']=st_.get('strict',0)+1
+                    rel_idx_[id(c_)]=len(rel_specs_); cands_=[c_['C']]+o_[:9]; sl_r=int(S_slot(c_['d']))
+                    rel_specs_.append((f"So {c_['A']} is connected to ",cands_,sl_r)); rel_plan_.append((c_,cands_,sl_r))
+                else: rel_plan_.append((c_,None,None))
+        rel_mg_=float(getattr(cfg,'inf_release_margin',1.0)); srl9_=int(getattr(cfg,'inf_release_strict',0))
+        rel_lps_=_inf_score_batch(model,cfg,rel_specs_,False,dec_=True,chunk_=64) if rel_specs_ else []
+        rel_ok_={}; vary_specs_=[]; vary_map_=[]
+        for c_,cands_,sl_r in rel_plan_:
+            if cands_ is None: rel_ok_[id(c_)]=False; continue
+            lp_=rel_lps_[rel_idx_[id(c_)]]; ok_=bool(int(np.argmax(lp_))==0 and lp_[0]-np.max(lp_[1:])>=rel_mg_); rel_ok_[id(c_)]=ok_
+            if ok_ and srl9_>0:
+                vary_map_.append((id(c_),len(vary_specs_)))
+                for pw9_ in _CF_VARY: vary_specs_.append((pw9_.format(A=c_['A']),cands_,sl_r))
+        vary_lps_=_inf_score_batch(model,cfg,vary_specs_,False,dec_=True,chunk_=64) if vary_specs_ else []
+        vary_nw_={cid_:sum(int(int(np.argmax(vary_lps_[b0_+k_]))==0) for k_ in range(len(_CF_VARY))) for cid_,b0_ in vary_map_}
+        for c_ in allc_:
+            if c_.get('rel_pending') and not c_.get('released') and not c_.get('freed'):
+                ok_=rel_ok_.get(id(c_),False); c_.pop('rel_pending',None)
+                if ok_ and srl9_>0 and id(c_) in vary_nw_ and vary_nw_[id(c_)]<srl9_:
+                    ok_=False; st_['strict']=st_.get('strict',0)+1
                 if not ok_: ncx_+=1; continue
                 _inf_conc_fade(c_,S_slot,Lr_,filler,feats,dev_,beta_); c_['released']=True; c_['gist']=True; c_['relv']=vis2_; nr_+=1
             elif c_.get('restore_pending') and c_.get('released'):
@@ -775,9 +775,14 @@ def _inf_mem_write(model,cfg,t,ts,vals,olds_,S_slot,S_,allc_,ring_,kept_,Lr_,R_,
         old_=[c_ for c_ in allc_ if not c_.get('freed') and not c_.get('released') and c_.get('n',0)>0]   # FIX (review): released ones are erased on purpose       #   stored conclusions it no longer recalls are rewritten first
         nm_=[n_.decode('latin-1') for n_ in _INFM['names']]; fail_=0; ck_=[]
         if old_ and len(nm_)>=25:
-            for c_ in [old_[i_] for i_ in rs_.choice(len(old_),min(len(old_),nmt_),replace=False)]:
+            mt_picked_=[old_[i_] for i_ in rs_.choice(len(old_),min(len(old_),nmt_),replace=False)]
+            mt_specs_=[]
+            for c_ in mt_picked_:
                 oth_=[n_ for n_ in nm_ if n_ not in (c_['A'],c_['C'])]; cs_=[c_['C']]+list(rs_.choice(oth_,19,replace=False))
-                ok_=_inf_score1(model,cfg,f"So {c_['A']} is connected to ",cs_,int(S_slot(c_['d'])),True,dec_=True)==0; ck_.append(ok_)
+                mt_specs_.append((f"So {c_['A']} is connected to ",cs_,int(S_slot(c_['d']))))
+            mt_lps_=_inf_score_batch(model,cfg,mt_specs_,True,dec_=True,chunk_=128,cue_fix_=True)
+            for c_,lp_ in zip(mt_picked_,mt_lps_):
+                ok_=int(np.argmax(lp_))==0; ck_.append(ok_)
                 if not ok_: c_['n']=0; fail_+=1
         ainfo_+=f" | MAINTENANCE: {fail_} of {len(ck_)} stored conclusions no longer recalled (store recall {np.mean(ck_) if ck_ else float('nan'):.2f}) -> rewritten first"
     _mw_mark('gist, fade, release, capacity, maintenance'); rc_=[];ra_=[]; wn_=0
@@ -951,6 +956,7 @@ _LATE = {
     '_inf_remgen': 'platypus.inference.selftaught',
     '_inf_rules': 'platypus.inference.rem',
     '_inf_score1': 'platypus.inference.readouts',
+    '_inf_score_batch': 'platypus.inference.readouts',
     '_inf_sofl': 'platypus.inference.need',
     '_inf_use': 'platypus.inference.audit',
     '_inf_xfer': 'platypus.inference.readouts',

@@ -452,6 +452,43 @@ def _inf_score1(model,cfg,prompt_,cands_,slot_,store_,dec_=False):
     sm_=np.array([float(lp_[j_,n0_[j_]-1:len(seqs[j_])-1].gather(-1,X_[j_,n0_[j_]:len(seqs[j_]),None]).sum()) for j_ in range(len(seqs))])
     return int(np.argmax(_score_norm(cfg,sm_,np.array([len(seqs[j_])-n0_[j_] for j_ in range(len(seqs))],dtype=np.float64),dec_)))
 @torch.no_grad()
+def _inf_score_batch(model,cfg,specs_,store_,dec_=None,raw_=False,max_len_=None,chunk_=64,cue_fix_=False):
+    """Batched equivalent of _inf_lp / _inf_lps / _inf_score1 over specs_ = [(prompt, cands, slot), ...].
+    Groups candidate sequences by slot and runs chunks of size chunk_ in a single forward pass per chunk."""
+    if not specs_: return []
+    ml_=max(int(cfg.seq_len),_SCORE_LEN['n']) if max_len_ is None else int(max_len_)
+    by_slot_={}; out_sm_=[np.zeros(len(cs_),dtype=np.float64) for _,cs_,_ in specs_]; out_nb_=[np.zeros(len(cs_),dtype=np.float64) for _,cs_,_ in specs_]
+    for ii_,(pr_,cs_,sl_) in enumerate(specs_):
+        if cue_fix_ and store_: pr_=_cue_fix(cfg,pr_)
+        sl_i=int(sl_)
+        for ci_,c_ in enumerate(cs_):
+            s_=(pr_+c_+'.').encode('latin-1')[-ml_:]
+            n0_=len(s_)-len((c_+'.').encode()); nb_=len(s_)-n0_
+            out_nb_[ii_][ci_]=float(nb_)
+            by_slot_.setdefault(sl_i,[]).append((ii_,ci_,s_,n0_))
+    dev_=model.embed.weight.device
+    sv4_=_carry_save(); _CARRY.update(on=False,st={},new={}); sc_=_XDG['cur']; f0_=_INFM.get('force','__none__'); _INFM['force']=bool(store_); was_=model.training; model.eval()
+    try:
+        for sl_i,rows_ in by_slot_.items():
+            _XDG['cur']=sl_i
+            for o_ in range(0,len(rows_),chunk_):
+                sub_=rows_[o_:o_+chunk_]; L_=max(len(r_[2]) for r_ in sub_)
+                if L_<2: continue
+                Xn_=np.zeros((len(sub_),L_),dtype=np.int64)
+                for j_,r_ in enumerate(sub_):
+                    if len(r_[2]): Xn_[j_,:len(r_[2])]=np.frombuffer(r_[2],dtype=np.uint8)
+                X_=torch.from_numpy(Xn_).to(dev_)
+                lp_=F.log_softmax(model(X_[:,:-1],sl_i).float(),-1)
+                for j_,(ii_,ci_,s_,n0_) in enumerate(sub_):
+                    if n0_>=1 and len(s_)>n0_:
+                        out_sm_[ii_][ci_]=float(lp_[j_,n0_-1:len(s_)-1].gather(-1,X_[j_,n0_:len(s_),None]).sum())
+    finally:
+        _carry_load(sv4_); _XDG['cur']=sc_; model.train(was_)
+        if f0_=='__none__': _INFM.pop('force',None)
+        else: _INFM['force']=f0_
+    if dec_ is None and not raw_: return out_sm_
+    return [_score_norm(cfg,sm_,nb_,bool(dec_),raw_) for sm_,nb_ in zip(out_sm_,out_nb_)]
+@torch.no_grad()
 def _cai_score(model,cfg):
     """CAI TEST (readout only): per chain, two-hop 'So A is connected to' against 19 fixed distractors, from the weights alone and with the fast store"""
     ch_=inf_probes(cfg); alln_=[n_ for c_ in ch_ for n_ in c_['names']]; out_={}

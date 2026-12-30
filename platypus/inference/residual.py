@@ -87,16 +87,6 @@ def resid_readout(model, cfg, S_, raw_vals, seen_d, slot_of, tag):
               f"(saves {np.mean(hs_t) - np.mean(hs_s):+.3f}); the other 90% {np.nanmean(rest_t):.3f} vs {np.nanmean(rest_s):.3f} ({np.nanmean(rest_t) - np.nanmean(rest_s):+.3f})"
               + (f" | ANSWER bytes of {len(ft)} recorded facts (object after 'A r ', the system's own records): trunk {np.mean(ft):.2f} vs store {np.mean(fs_):.2f} bits per answer "
                  f"(saves {np.mean(ft) - np.mean(fs_):+.2f}; store below 1 bit for {np.mean(np.array(fs_) < 1.0):.2f}, trunk for {np.mean(np.array(ft) < 1.0):.2f})" if ft else " | no recorded facts"), flush=True)
-        from platypus.inference.jindex import _JX, _jx_batch, _jx_ids
-        if 'G' in _JX and len(rec) >= 12:                                         # SCHEMA SUPPORT from the generic (names masked) arm
-            X9 = _JX['G']; L = int(getattr(cfg, 'inf_jx_len', 128)); dev = model.embed.weight.device
-            with torch.no_grad(): Z = F.normalize(X9['tg'](_jx_batch([_jx_ids(r[5]['s'], X9['gen']) for r in rec], L, dev)).float(), dim=-1)
-            C = Z @ Z.T; C.fill_diagonal_(-1.0); sup = C.topk(min(5, len(rec) - 1), -1).values.mean(-1).cpu().numpy()
-            q = np.quantile(sup, [1 / 3, 2 / 3]); T = [[r for r, s in zip(rec, sup) if s <= q[0]], [r for r, s in zip(rec, sup) if q[0] < s <= q[1]], [r for r, s in zip(rec, sup) if s > q[1]]]
-            nb = lambda R: np.nanmean([r[1] for r in R]) - np.nanmean([r[3] for r in R]) if R else float('nan')
-            print(f"  [inference MEMORY RESIDUAL | {tag}] by SCHEMA SUPPORT (arm G, names masked: mean cosine to the 5 nearest stored sentences; terciles "
-                  f"{sup.min():.2f}-{q[0]:.2f}-{q[1]:.2f}-{sup.max():.2f}): LOW {line(T[0])} | MID {line(T[1])} | HIGH {line(T[2])} || trunk alone, all bytes minus name bytes "
-                  f"(frame vs bindings): low {nb(T[0]):+.3f}, high {nb(T[2]):+.3f}", flush=True)
         if _INFM_present():                                                      # TRANSFER to text the store never read
             tr = []
             for d in seen_d:

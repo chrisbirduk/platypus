@@ -53,7 +53,6 @@ class _SlotF:
     Writes go to slot i (in place); Gt is the running log decay, Gs the log decay at each slot's write (so old slots are never rescaled)."""
     __slots__=('U','K','Gs','Gt','r0','i')
     def __init__(s,U,K,Gs,Gt,r0,i=0): s.U=U; s.K=K; s.Gs=Gs; s.Gt=Gt; s.r0=r0; s.i=i
-_CHN={'on':False,'k':{}}   # merged-memory chaining loss: keys captured per delta block (inference.supmem)
 _CARRY={'on':False,'nr':0,'st':{},'new':{},'sm':None,'slot':None,'rows':None}   # CONTINUOUS CONTEXT (ctx_carry): carried delta-rule memories of the real rows, per block
 _PREC={'p':0.0,'C':0,'det':False}   # preconditioned delta-rule writes (mix_precond, mix_precond_chunk, mix_precond_detach); set by setup_kernel
 def _smem_seed(slot,nr):
@@ -799,7 +798,6 @@ class DeltaBlock(nn.Module):
                     be_o=(bt.float() if bt is not None else torch.sigmoid(s.beta.float()).expand(B,T,mh))[...,None]
                     A_o=_ORACLE['st'].setdefault(id(s),[0.0,0.0])
                     A_o[0]=A_o[0]+torch.einsum('bthi,bthj->hij',kn_o*be_o,kn_o); A_o[1]=A_o[1]+torch.einsum('bthi,bthj->hij',vv_o*be_o,kn_o)
-            if _CHN['on'] and q is None: _CHN['k'][id(s)]=k
             cr_={'S':_CARRY['st'].get(id(s)),'P':_CARRY['st'].get((id(s),'P')),'nr':_CARRY['nr'],'rows':_CARRY.get('rows'),'grad':bool(_CARRY.get('grad')) and _RC_GRAD['on'],'fac':bool(_CARRY.get('fac'))} if (_CARRY['on'] and q is None and s0_ is None) else None
             if q is not None and cr_ is None and s0_ is None and int(_QCHUNK['mb'])>0 and B>1 and B*mh*T*T*4>int(_QCHUNK['mb'])*2**20 and not (torch.is_grad_enabled() and _QBLK['by'].get(k.shape[-1]//mh) and B*k.shape[-1]*T*4<=int(_QBLK.get('gmax',1536))*2**20):   # kra180: row groups kept for no-grad passes (kra179b GPU: 128-row passes ungrouped peaked 81 GB vs 48) and for large training batches; small training batches (48 rows) skip them (no recompute)
                 out=_delta_core_q_chunked(k, v, bt, la, mh, None if mb else s.beta, B, T, getattr(s,'_kern','torch'), q)   # 14 Dec: the query path has no
@@ -901,9 +899,6 @@ class DeltaBlock(nn.Module):
                 if _FU['st'] is not None:
                     st_=_FU['st'].setdefault(id(s),[0.0,0.0,0.0]); st_[0]+=float((u_>0).any(-1).float().sum()); st_[1]+=float(u_.sum()); st_[2]+=float(u_.shape[0]*u_.shape[1])
                 o2_=o2_+(u_@fu_['V'][:fu_['n']]).to(o2_.dtype)
-        if getattr(s,'smf_V',None) is not None and not s._smf_off:              # 16 Nov SPARSE MEMORY LAYER (inference.smf) beside this MLP
-            from platypus.inference.smf import smf_read
-            o2_=o2_+smf_read(s,hn).to(o2_.dtype)
         if cgm_ is not None and o2_.requires_grad: o2_.register_hook(cgm_)
         if gp_ is not None: o2_=_GProj.apply(o2_,*gp_)
         x=x+o2_

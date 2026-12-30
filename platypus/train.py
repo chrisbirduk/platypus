@@ -897,9 +897,6 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         _ia_pre(model)
         with _rf('backward'): loss.backward()
         _ia_main(model)
-        if int(getattr(cfg,'inf_smf',0)):                                            # 16 Nov SPARSE MEMORY LAYER: its text phase (own optimiser), background slot use
-            from platypus.inference.smf import smf_text_step
-            smf_text_step(model,cfg)
         if locals().get('_dw_'):                                                     # 10 Nov INTERLEAVED DISTILLATION (inference.distill): question rows about stored
             from platypus.inference.distill import distill_wake_step                 #   facts, forward + backward after the real step's backward (a forward between the
             distill_wake_step(model,cfg,olds=olds,dream=locals().get('_dws_',False),dk=locals().get('_dk_',1),dkl=((locals().get('_dwk_') if locals().get('_dwk_') is not None else locals().get('kraw_t')) if (locals().get('_dws_') and float(getattr(cfg,'inf_gate_beta',0.0))>0) else None))                                             #   real forward and its backward changed a tensor in place: autograd error); the
@@ -1093,7 +1090,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             if do:
                 model._shunt={}                                   # MERGE: shunt absorbed into the main weights
                 model.__dict__.setdefault('_merge_log',[]).append((dom_id,step+1))
-        if getattr(model,'_reserve',None) and not (cfg.block_extra and cfg.block_extra_mode=='fresh'):
+        if getattr(model,'_reserve',None) and model.__dict__.get('_can_widen',True) and not (cfg.block_extra and cfg.block_extra_mode=='fresh'):
             for b,U in zip(model.blocks,model._uniq): U.update(b._uh,b._um,cfg)
             if (step+1)%cfg.recruit_every==0:
                 before=adam_capture(opt,model); ev=recruit(model,cfg)

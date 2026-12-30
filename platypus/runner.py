@@ -184,7 +184,10 @@ def run(cfg):
                               +": "+" ".join(f"b{li} state {b.d_state}+{R.Wk.shape[0]} MLP {b.mlp_hidden}+{R.min.shape[0]}" for li,(b,R) in enumerate(zip(model.blocks,model._reserve))))
     model._uniq=[Uniq(cfg.d_model, DEVICE) for _ in model.blocks]; model._rgen=torch.Generator().manual_seed(cfg.seed+777)
     model._recruit_log={}
-    for b in model.blocks: b._store_uniq=True
+    _can_widen=(any(R.Wk.shape[0]>0 or R.min.shape[0]>0 for R in model._reserve) and float(cfg.uniq_thr)<1e8
+                and not any(getattr(b,'mq',False) or getattr(b,'mk',0) or getattr(b,'mb',False) or getattr(b,'mh',1)>1 or getattr(b,'md',False) for b in model.blocks))
+    model.__dict__['_can_widen']=_can_widen
+    for b in model.blocks: b._store_uniq=_can_widen
     cfg.log_locality=False
     print(f"  [reserve] capacity x{cfg.reserve_mult}: state {cap_s}, MLP {cap_m} per block; initially active "
           f"state {model.blocks[0].d_state}, MLP {model.blocks[0].mlp_hidden}")
@@ -194,7 +197,7 @@ def run(cfg):
     if cfg.channel_gate_mode is None: cfg.channel_gate_mode=cfg.gate_mode
     for b in model.blocks:
         b.route_in_forward=(cfg.route_mode=='forward'); b.write_routed=(cfg.route_mode=='write')
-    meta=MetaController().to(DEVICE); meta_opt=torch.optim.Adam(meta.parameters(),lr=cfg.meta_lr)
+    meta=None; meta_opt=None   # MetaController unused (train_domain receives meta=None)
     npass_=max(1,cfg.n_passes); fresh_=bool(cfg.pass_fresh_data) and npass_>1
     vseed_=(lambda i: 17777+i) if fresh_ else (lambda i: 7777+i); tseed_=(lambda i: 11000+i) if fresh_ else (lambda i: 1000+i)
     shard_=int(cfg.pass_shard_bytes)
