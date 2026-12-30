@@ -40,3 +40,25 @@ def test_trunk_unchanged_at_init(kind):
     x = torch.randint(0, 256, (2, 48))
     with torch.no_grad(): assert torch.allclose(m0.features(x), m1.features(x), atol=1e-5)
     assert any(n.startswith('pre_rec.') for n, _ in m1.named_parameters())
+
+
+def test_two_hop_funnel_readout(capsys):
+    """kra202 TWO-HOP FUNNEL: unfound probe chains counted by the first stage lost (reading, recording, pairing, proposing)."""
+    from platypus.inference import audit
+    from platypus.inference.store import _INFM
+    from platypus.inference.probes import _INF
+    sents = [b'Alpo met Bexo.', b'Bexo met Cyro.', b'Dumo met Exo.', b'Gaxo met Hivo.', b'Hivo met Ilo.']
+    idx = {}
+    for i, s in enumerate(sents):
+        for n in s.rstrip(b'.').split(b' met '): idx.setdefault(n, []).append(i)
+    S = dict(conc=[], idx=idx, it=[dict(s=s) for s in sents], df={},
+             facts=[dict(A='Alpo', B='Bexo'), dict(A='Gaxo', B='Hivo'), dict(A='Hivo', B='Ilo')], pairs=set())
+    probes = [dict(names=['Alpo', 'Bexo', 'Cyro']), dict(names=['Dumo', 'Exo', 'Fyo']), dict(names=['Gaxo', 'Hivo', 'Ilo']), dict(names=['Jo', 'Ko', 'Lo'])]
+    cr = [[False, 0.1, None, False, p['names'][0], 'X', p['names'][2]] for p in probes]
+    old = (_INFM.get('gap_dbg'), _INF.get('probes'))
+    _INFM['gap_dbg'] = True; _INF['probes'] = probes
+    try: audit._inf_abstain_sources(S, cr, 'test')
+    finally: _INFM['gap_dbg'], _INF['probes'] = old
+    out = [l for l in capsys.readouterr().out.splitlines() if 'TWO-HOP FUNNEL' in l][0]
+    assert '4 unfound probe chains' in out and 'first link never read (no sentence with both names) 1' in out
+    assert 'second link never read 1' in out and 'second link not recorded as a fact 1' in out and 'pair never tried 1' in out

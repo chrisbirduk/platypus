@@ -140,6 +140,22 @@ def _inf_abstain_sources(S_,cr_,tag):
             fan_=len(set(n_ for i_ in ix_.get(B_,[]) for n_ in _INF_NAME.findall(S_['it'][i_]['s']))-{B_})
             dd_.append(f"{A_.decode('latin-1','replace')}-{B_.decode('latin-1','replace')}-{C_.decode('latin-1','replace')}: df {df0_.get(A_,0)}/{df0_.get(B_,0)}/{df0_.get(C_,0)}, bridge rare {int(bool(_INF_NAME.fullmatch(B_)))}, sentences A+B {ab_} B+C {bc_}, fact records A-B {fab_} B-C {fbc_}, bridge partners {fan_}, pair tried {int((min(r_[4],r_[6]),max(r_[4],r_[6])) in S_.get('pairs',set()) or (min(A_,C_),max(A_,C_)) in S_.get('pairs',set()))}")
         if dd_: print(f"  [inference DISCOVERY DETAIL | {tag}] "+" || ".join(dd_),flush=True)
+        try:                                                                    # 30 Dec kra202 TWO-HOP FUNNEL: every unfound probe chain by the FIRST stage it fails at
+            ix_=S_['idx']; fp_=set(frozenset((f_['A'],f_['B'])) for f_ in S_.get('facts',[])); pt_=S_.get('pairs',set()); st_={}; nf_=0
+            for r_ in cr_:
+                k2_=frozenset((r_[4],r_[6]))
+                if k2_ in cm_ or r_[4] not in pr0_: continue
+                A_,B_,C_=[n_.encode('latin-1') for n_ in pr0_[r_[4]]['names'][:3]]; a_,b_,c_=[x_.decode('latin-1') for x_ in (A_,B_,C_)]; nf_+=1
+                if not (set(ix_.get(A_,[]))&set(ix_.get(B_,[]))): s_='1 first link never read (no sentence with both names)'
+                elif not (set(ix_.get(B_,[]))&set(ix_.get(C_,[]))): s_='2 second link never read'
+                elif frozenset((a_,b_)) not in fp_: s_='3 both read, first link not recorded as a fact'
+                elif frozenset((b_,c_)) not in fp_: s_='4 both read, second link not recorded as a fact'
+                elif not ((min(r_[4],r_[6]),max(r_[4],r_[6])) in pt_ or (min(A_,C_),max(A_,C_)) in pt_): s_='5 both recorded, pair never tried'
+                else: s_='6 tried, not proposed'
+                st_[s_]=st_.get(s_,0)+1
+            if nf_: print(f"  [inference TWO-HOP FUNNEL | {tag}] {nf_} unfound probe chains by the first stage lost (reading > recording > pairing > proposing): "
+                          +" | ".join(f"{k_[2:]} {v_}" for k_,v_ in sorted(st_.items())),flush=True)
+        except Exception as e_: print(f"  [inference TWO-HOP FUNNEL | {tag}] skipped ({repr(e_)[:120]})",flush=True)
         hp_={c_['names'][0]:bool(c_.get('hot')) for c_ in (_INF.get('probes') or [])}
         if any(hp_.values()):                                                   # FREQUENT ENTITIES: two-hop on chains whose names are frequent vs ordinary
             hb_={True:[0,0,0],False:[0,0,0]}
