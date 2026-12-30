@@ -89,8 +89,19 @@ class Teachers:
         if s.emb is None: e=s.model.embed(x)+s.model.pos(torch.arange(T,device=x.device))
         else: E,P_=s.emb[role]; e=F.embedding(x,E)+P_[:T]
         if getattr(s,'cnt',None) is not None: e=e+count_feature(s.model,s.cfg,_cols(x,max(s.cfg.ngram_count)),C=s.cnt,proj=s.cproj)
-        return e+ngram_embed(ng,x) if ng is not None else e
+        e=e+ngram_embed(ng,x) if ng is not None else e
+        pr_=getattr(s.model,'pre_rec',None)                       # 30 Dec kra202: the recurrent query context, read LIVE as the embeddings are
+        return e+pr_(e) if pr_ is not None else e
     def _emb_tok(s, x, t, role, hist=None):                       # one position (recurrent sampler)
+        e=s._emb_tok0(x,t,role,hist); pr_=getattr(s.model,'pre_rec',None)
+        if pr_ is None: return e
+        c_=s.__dict__.get('_prc')                                  # kra202: the layer's state, advanced once per byte; a second role at the same
+        if c_ is not None and c_['t']==t and c_['n']==x.shape[0] and torch.equal(c_['x'],x): return e+c_['o']   #   byte (blended strands) reuses it
+        st_=None if (t==0 or c_ is None or c_['t']!=t-1 or c_['n']!=x.shape[0]) else c_['st']
+        if st_ is None and t!=0: raise RuntimeError(f'pre_rec: recurrent sampler state lost at byte {t}')
+        o_,st_=pr_.step(e,st_); s.__dict__['_prc']={'t':t,'n':x.shape[0],'x':x.clone(),'o':o_,'st':st_}
+        return e+o_
+    def _emb_tok0(s, x, t, role, hist=None):
         ng=s._ng()
         if s.emb is None: e=s.model.embed(x)+s.model.pos.weight[t]
         else: E,P_=s.emb[role]; e=F.embedding(x,E)+P_[t]
@@ -455,6 +466,7 @@ def _rec_step_ip(b,x,g,tb):
     return _rec_tail(b,x,x0,hl,out)
 
 def _rsg_supported(TT,blocks,sts,t):
+    if getattr(TT.model,'pre_rec',None) is not None: return 'recurrent query context (pre_rec)'   # kra202: its state is not in the graph
     if getattr(TT,'cnt',None) is not None or _SAMP['W']<=0: return 'count features or no window'
     if _PREC['p'] and _PREC['C']<=0: return 'per-token preconditioner'
     for b,st in zip(blocks,sts):
