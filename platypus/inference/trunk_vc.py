@@ -71,7 +71,7 @@ def span_jepa(model, x, h, cfg, step):
         g_ = torch.Generator(); g_.manual_seed(int(getattr(cfg, 'seed', 0)) + 9192); _SPJ['gen'] = g_
     s0 = int(torch.randint(4, T - L - gap, (1,), generator=g_)); mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95))
     end = s0 + L + gap
-    can_trunc = (getattr(model.cfg, 'route_mode', 'none') == 'none' and all(getattr(b, 'calib', None) is None for b in model.blocks))
+    can_trunc = (getattr(getattr(model, 'cfg', cfg), 'route_mode', 'none') == 'none' and all(getattr(b, 'calib', None) is None for b in getattr(model, 'blocks', ())))
     xm = (x[:nr, :end] if can_trunc else x[:nr]).clone(); xm[:, s0:s0 + L] = mask_b
     from platypus.protection import _KF
     kf0 = _KF.get('on', False); _KF['on'] = False                     # the masked pass adds no protection statistics
@@ -157,7 +157,7 @@ def ref_jepa(model, x, h, cfg, step):
         _REF['opt'].step(); _REF['opt'].zero_grad(set_to_none=True)
     mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95)); ix = torch.tensor(rows, device=x.device)
     max_end = max(pr[k][1] + L + gap for k in rows)
-    can_trunc = (getattr(model.cfg, 'route_mode', 'none') == 'none' and all(getattr(b, 'calib', None) is None for b in model.blocks))
+    can_trunc = (getattr(getattr(model, 'cfg', cfg), 'route_mode', 'none') == 'none' and all(getattr(b, 'calib', None) is None for b in getattr(model, 'blocks', ())))
     xm = (x[ix, :max_end] if can_trunc else x[ix]).clone()
     for r_, k in enumerate(rows): j = pr[k][1]; xm[r_, j:j + L] = mask_b
     from platypus.protection import _KF

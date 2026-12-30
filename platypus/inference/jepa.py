@@ -48,7 +48,7 @@ def _jepa_emb(model,txts_,grad_=False):
     """cg22: length-sorted chunks padded only to each chunk's longest passage, restored to input order (exact codes, minimal padding)"""
     n_=len(txts_)
     if n_<=64: return _jepa_emb1(model,txts_,grad_)
-    indep_=(getattr(model.cfg,'route_mode','none')=='none' and all(getattr(b,'calib',None) is None for b in model.blocks))
+    indep_=(getattr(getattr(model,'cfg',None),'route_mode','none')=='none' and all(getattr(b,'calib',None) is None for b in getattr(model,'blocks',())))
     if not indep_:
         return torch.cat([_jepa_emb1(model,txts_[o_:o_+64],grad_) for o_ in range(0,n_,64)])
     L0_=int(cfg_seq_(model)); order_=sorted(range(n_),key=lambda i_: min(len(txts_[i_]),L0_))
@@ -84,8 +84,8 @@ def _jepa_emb1(model,txts_,grad_=False):
             not (model.cfg.slot_mem and sl_ in model.__dict__.get('_smem',{}))
             and not (model.cfg.side_w>0 and model.__dict__.get('_side_on'))
             and not model.__dict__.get('_bl_ad')
-            and getattr(model.cfg,'route_mode','none')=='none'
-            and all(getattr(b,'calib',None) is None for b in model.blocks)
+            and getattr(getattr(model,'cfg',None),'route_mode','none')=='none'
+            and all(getattr(b,'calib',None) is None for b in getattr(model,'blocks',()))
             and model.__dict__.get('_s0_dom') is None
         )
         if fast_head_:                                                          # reuse causal h_[:,:-1] instead of running a second full trunk forward pass
