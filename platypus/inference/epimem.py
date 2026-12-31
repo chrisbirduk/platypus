@@ -29,6 +29,22 @@ _EPI = {'delta': None}
 _SEP = frozenset(b' .,;:!?\n()"')
 
 
+def _epi_use(L, v):
+    """kra205: note the visit at which each recalled sentence was used, and how long it had sat unused before (the cost of evicting by disuse)"""
+    U = _EPI.setdefault('use', {}); G = _EPI.setdefault('usegap', {})
+    for t in L:
+        if t is None: continue
+        k = hash(t); p = U.get(k); g = 'first' if p is None else min(v - p, 3); G[g] = G.get(g, 0) + 1; U[k] = v
+def _epi_age_readout(txts, v, vis):
+    """kra205 READOUT ONLY: idle time of the kept sentences (visits since last waking recall), and the idle gaps of the last wake's recalls"""
+    U = _EPI.get('use') or {}; G = _EPI.pop('usegap', None) or {}; A = {}
+    for t in txts:
+        p = U.get(hash(t)); a = 'never' if p is None else min(v - p, 3); A[a] = A.get(a, 0) + 1
+    n = max(1, len(txts)); m = max(1, sum(G.values()))
+    seg = lambda D, ks, tot: ', '.join(f"{k if k != 3 else '3+'}: {D.get(k, 0)} ({D.get(k, 0) / tot:.0%})" for k in ks)
+    lost = ' '.join(f"K={K}: {sum(c for g, c in G.items() if g != 'first' and g >= K) / m:.1%}" for K in (1, 2, 3))
+    return (f"  [EPISODE AGE | visit {vis + 1}] (kra205 readout) kept sentences {len(txts)} by visits since last recalled awake: {seg(A, (0, 1, 2, 3, 'never'), n)}"
+            f" | last wake recalls {sum(G.values())} by idle gap before: {seg(G, ('first', 0, 1, 2, 3), m)} | share an eviction after K idle visits would have lost: {lost}")
 def _epi_hook(m, inp, out):
     d9 = _EPI['delta']
     if d9 is None or out.dim() != 3 or d9.shape[0] != out.shape[0]: return None
@@ -2480,7 +2496,10 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 try:                                                           #   or None where the memory abstains (an unknown name)
                     with torch.no_grad(): R_ = query(list(qs))
                 finally: hk_.remove()
-                return [txts[Si[r[4]]] if r[0] is not None and r[4] >= 0 else None for r in R_]
+                L_ = [txts[Si[r[4]]] if r[0] is not None and r[4] >= 0 else None for r in R_]
+                _epi_use(L_, int(model.__dict__.get('_visit', vis)))            # 31 Dec kra205 EPISODE AGE readout: when each kept sentence was last recalled
+                return L_
+            print(_epi_age_readout(txts, int(model.__dict__.get('_visit', vis)), vis), flush=True)
             _EPI['rstat_last'] = list(_EPI.get('rstat') or [0, 0, 0])      # the last wake's counts, kept before the reset (reported by the curriculum line)
             _EPI['rpre_stat_last'] = _EPI.get('rpre_stat'); _EPI['rpre'] = False; _EPI['rpre_stat'] = None   # kra163b: recall the pool again after the next wake starts
             _EPI['recall'] = _recall; _EPI['rcache'] = {}; _EPI['rstat'] = [0, 0, 0]   # recalled / abstained / recalled sentence holds the answer

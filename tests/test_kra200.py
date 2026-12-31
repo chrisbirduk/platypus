@@ -47,7 +47,7 @@ class ConsGate(unittest.TestCase):
         from platypus.config import Config
         self.assertEqual(int(Config().inf_cons_gate), 0)
         src = open(os.path.join(ROOT, 'platypus', 'inference', 'sleep.py')).read()
-        self.assertIn("pool_,gm_=_cgate(cfg,S_,pool_,tg2_|tg3_)", src)
+        self.assertIn("pool_,gm_=_cgate(cfg,S_,pool_,tg2_|tg3_", src)   # kra205 adds the visit argument
         self.assertLess(src.index('_cgate(cfg,S_,pool_'), src.index("if not pool_: _INFM.pop('force',None); return r0_"))
 
 

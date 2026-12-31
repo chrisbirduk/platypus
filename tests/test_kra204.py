@@ -35,3 +35,32 @@ def test_low_rank_tables_project_to_model_width_and_learn():
     params = sum(p.numel() for d in m.__dict__['_ngp'] for E_ in m.__dict__['_ngp'][d] for p in [E_.weight]) + sum(m.__dict__['_ngp_P'][d].weight.numel() for d in m.__dict__['_ngp_P'])
     full = sum(E_.weight.numel() for d in _model(0)[0].__dict__['_ngp'] for E_ in _model(0)[0].__dict__['_ngp'][d])
     assert params * 10 < full
+
+
+def test_time_readout_ages_held_conclusions_and_confirmations():
+    """kra205: a conclusion held at visit 2 and confirmed by a second read at visit 4 is reported as confirmed at age 2."""
+    from types import SimpleNamespace
+    from platypus.inference.consgate import cons_gate
+    it, rel = [], {}
+    def add(s, w):
+        i = len(it); it.append(dict(s=s.encode(), k='real', d=0, w=w)); ws = s.rstrip('.').split(' ')
+        rel.setdefault((ws[0].encode(), ' '.join(ws[1:-1]).encode()), {}).setdefault(ws[-1].encode(), []).append(i); return i
+    a = [add('Xavo is a child of Yuli.', 1), add('Xavo is a child of Yuli.', 2)]; b = add('Yuli is a child of Zeno.', 3)
+    S = dict(it=it, rel=rel, idx={}, conc=[]); c = dict(A='Xavo', C='Zeno', src=(a[0], b)); cfg = SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2)
+    out, msg = cons_gate(cfg, S, [c], {('Xavo', 'Zeno')}, 2)
+    assert out == [] and 'held now 1 [age 0: 1 (1.00)]' in msg
+    out, msg = cons_gate(cfg, S, [c], {('Xavo', 'Zeno')}, 3)
+    assert 'held now 1 [age 1: 1 (1.00)]' in msg
+    add('Yuli is a child of Zeno.', 9)                                             # the second read arrives
+    out, msg = cons_gate(cfg, S, [c], {('Xavo', 'Zeno')}, 4)
+    assert len(out) == 1 and 'confirmed this sleep after being held 1 [age 2: 1 (1.00)]' in msg and 'all confirmations so far 1' in msg and 'hf' not in c
+
+
+def test_episode_age_readout():
+    from platypus.inference import epimem as E
+    E._EPI.pop('use', None); E._EPI.pop('usegap', None)
+    E._epi_use([b'a', b'b', None], 1); E._epi_use([b'a'], 3)                      # a recalled at visit 1, then again 2 visits later
+    r = E._epi_age_readout([b'a', b'b', b'c'], 3, 3)
+    assert 'kept sentences 3' in r and '0: 1 (33%)' in r and '2: 1 (33%)' in r and 'never: 1 (33%)' in r
+    assert 'last wake recalls 3' in r and 'first: 2' in r and 'K=2: 33.3%' in r and 'K=3: 0.0%' in r
+    assert 'usegap' not in E._EPI

@@ -380,7 +380,7 @@ def _inf_sleep_body(model,cfg,t,ts,vals,olds_,S_slot):
         if int(getattr(cfg,'inf_cons_gate',0)):                                 # 29 Dec kra200 GATED FACT REPLAY: only conclusions whose premises have independent evidence
             try:
                 from platypus.inference.consgate import cons_gate as _cgate
-                tg2_,tg3_=_inf_truth(cfg); pool_,gm_=_cgate(cfg,S_,pool_,tg2_|tg3_); print(gm_,flush=True)
+                tg2_,tg3_=_inf_truth(cfg); pool_,gm_=_cgate(cfg,S_,pool_,tg2_|tg3_,int(model.__dict__.get('_visit',0))); print(gm_,flush=True)
             except Exception as e9_: _fail('inference.sleep:cons_gate'); print(f"  [inference CONCLUSION REPLAY GATE] unavailable ({type(e9_).__name__}: {e9_})"[:240],flush=True)
         if not pool_: _INFM.pop('force',None); return r0_
         mp_=int(getattr(cfg,'inf_cons_minpool',0)); nmx_=len(S_.get('mixtxt') or [])

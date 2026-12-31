@@ -73,7 +73,7 @@ def _tsup(S_, i, cache, cmap, depth=3, seen=None):
     cache[('t', i)] = best; return best
 
 
-def cons_gate(cfg, S_, pool, truth=None):
+def cons_gate(cfg, S_, pool, truth=None, visit=None):
     """-> (pool to replay, readout text). A conclusion passes when every premise in its src has support >= k."""
     k = int(getattr(cfg, 'inf_cons_gate_k', 2)); mode = int(getattr(cfg, 'inf_cons_gate', 0)); cache = {}
     rule = str(getattr(cfg, 'inf_cons_gate_rule', 'count') or 'count')     # 30 Dec kra202: 'uncontested' - one live statement passes when no competing object
@@ -110,4 +110,20 @@ def cons_gate(cfg, S_, pool, truth=None):
            + f" || TRANSITIVE (kra203, {'ON' if trn else 'readout'}): count rule with own notes counted through their grounds would hold back {len(held_t)} ({sh(held_t)})"
            + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else "")
            + f" || DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows {len(dok)} (probe-true {sh(dok)}), otherwise {len(dno)} (probe-true {sh(dno)})")
+    try:                                                                # 31 Dec kra205 TIME READOUT: how long held conclusions wait, and whether waiting pays
+        v_ = int(visit) if visit is not None else int(S_.get('_visit_now', 0)); okid = {id(c) for c in ok}; conf, hold = [], []
+        for c in pool:
+            if id(c) in okid:
+                if 'hf' in c: conf.append((v_ - int(c['hf']), tr(c) if tr else None)); c['hconf'] = v_; del c['hf']
+            else:
+                c.setdefault('hf', v_); hold.append((v_ - int(c['hf']), tr(c) if tr else None))
+        H = S_.setdefault('cg_conf', []); H.extend(conf)
+        def seg(L):
+            if not L: return '0'
+            by = {}
+            for a, t in L: by.setdefault(min(a, 3), []).append(t)
+            return ', '.join(f"age {a}{'+' if a == 3 else ''}: {len(v)}" + (f" ({sum(1 for t in v if t) / len(v):.2f})" if tr else '') for a, v in sorted(by.items()))
+        msg += (f" || TIME (kra205 readout; age = visits since first held, probe-true share): held now {len(hold)} [{seg(hold)}] | confirmed this sleep after being held "
+                f"{len(conf)} [{seg(conf)}] | all confirmations so far {len(H)} [{seg(H)}]")
+    except Exception as e_: msg += f" || TIME readout skipped ({type(e_).__name__})"
     return (ok if mode == 1 else pool), msg
