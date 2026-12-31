@@ -295,7 +295,7 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
                                 with torch.no_grad(): fc[sl].copy_(c0)
                     parts_ = []
                     if has_f: parts_.append(('FiLM code', int((c0 != 0).sum()), _off(True, False) if sv is not None else off))
-                    if sv is not None: parts_.append(('private n-grams', int(sum(int((E.weight.detach().abs().sum(1) > 0).sum()) * E.embedding_dim for E in sv)), _off(False, True) if has_f else off))
+                    if sv is not None: parts_.append(('private n-grams', int(sum(int((E.weight.detach().abs().sum(1) > 0).sum()) * E.embedding_dim for E in sv)) + (int((model.__dict__.get('_ngp_P') or {}).get(sl).weight.numel()) if (model.__dict__.get('_ngp_P') or {}).get(sl) is not None else 0), _off(False, True) if has_f else off))
                     seg_ = []; dec_ = {}
                     for nm_, P_, off_ in parts_:
                         save_ = (off_ - on) * Nd                                # bits the part saves over the domain's text read so far (negative = it costs)

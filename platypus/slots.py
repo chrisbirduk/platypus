@@ -164,6 +164,7 @@ def _ema_params(model,scope='all'):
     for k_ in ('_ngp','_ngpi'):
         T=model.__dict__.get(k_)
         if T: P+=[E.weight for d in sorted(T) for E in T[d]]
+    if model.__dict__.get('_ngp_P'): P+=[q for d in sorted(model.__dict__['_ngp_P']) for q in model.__dict__['_ngp_P'][d].parameters()]   # kra204
     return P
 def _ngp_step_0(model,cfg,lr):
     O3=model.__dict__.get('_ngpi_opt')
@@ -175,6 +176,10 @@ def _ngp_step_0(model,cfg,lr):
         for g_ in O.param_groups: g_['lr']=lr*cfg.ngram_lr_mult
         if float(model.__dict__.get('_real_w',1.0))>0 or not getattr(cfg,'cd_ngp_frozen',False): O.step()   # FIX (review): closed loop, frozen tables - no momentum drift
         O.zero_grad(set_to_none=True)
+        Op=model.__dict__.get('_ngp_popt')                                        # kra204: the low-rank projections step with their tables
+        if Op is not None:
+            if float(model.__dict__.get('_real_w',1.0))>0 or not getattr(cfg,'cd_ngp_frozen',False): Op.step()
+            Op.zero_grad(set_to_none=True)
     O4=model.__dict__.get('_ngo_opt')
     if O4 is not None:
         for g_ in O4.param_groups: g_['lr']=lr*cfg.ngram_lr_mult*cfg.ngo_lr_mult

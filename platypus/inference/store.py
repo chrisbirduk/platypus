@@ -17,7 +17,7 @@ def _ng_zero(model):
     """clear the SPARSE gradients of the hashed n-gram tables (kept in model.__dict__, so not model.parameters()): any extra backward
     (consolidation, sleep phases) otherwise ACCUMULATES them until the next n-gram optimiser step - a huge stale update, and on the GPU an
     int32 overflow in coalesce (the illegal-address crash after the first closed-loop consolidation)"""
-    for k_ in ('_ngpi_opt','_ngp_opt','_ngo_opt','_fcp_opt'):
+    for k_ in ('_ngpi_opt','_ngp_opt','_ngp_popt','_ngo_opt','_fcp_opt'):
         O_=model.__dict__.get(k_)
         if O_ is not None: O_.zero_grad(set_to_none=True)
 def _inf_sync(cfg,tag_):

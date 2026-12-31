@@ -12,11 +12,15 @@ from platypus.protection import (
 def ngp_init(model,cfg):
     if not tuple(cfg.ngp or ()):                                                  # ngp=(): no private n-gram tables (issue #23 ablation)
         model.__dict__['_ngp']=None; model.__dict__['_ngp_opt']=None; return
-    dev=model.embed.weight.device; T={}
+    dev=model.embed.weight.device; T={}; rk_=int(getattr(cfg,'ngp_rank',0) or 0); P_={}
     for d in range(_nslots(cfg)):
-        T[d]=[nn.Embedding(int(cfg.ngp_rows),cfg.d_model,sparse=True).to(dev) for _ in cfg.ngp]
+        T[d]=[nn.Embedding(int(cfg.ngp_rows),rk_ if rk_>0 else cfg.d_model,sparse=True).to(dev) for _ in cfg.ngp]
         for E in T[d]: E.weight.data.zero_()
+        if rk_>0:                                                                 # 31 Dec kra204 LOW-RANK PRIVATE N-GRAMS: rows of width rank, one projection
+            P_[d]=nn.Linear(rk_,cfg.d_model,bias=False).to(dev); nn.init.normal_(P_[d].weight,0,0.02)   #   per domain (MDL: about 1/130 of the parameters)
     model.__dict__['_ngp']=T; model.__dict__['_ngp_opt']=torch.optim.SparseAdam([E.weight for d in T for E in T[d]],lr=cfg.lr*cfg.ngram_lr_mult)
+    model.__dict__['_ngp_P']=P_ or None
+    model.__dict__['_ngp_popt']=torch.optim.Adam([q for d in P_ for q in P_[d].parameters()],lr=cfg.lr) if P_ else None
 _XDG={'on':False,'cur':None,'rows':None,'masks':{},'keep':1.0,'seed':0}
 def xdg_mask(i,H,dev):
     """(rows,H) or (H,) gate for block i from the current row tags (int, list per row, or the current domain)"""
@@ -165,7 +169,11 @@ def ngp_vec(model,x,d):
     T=model.__dict__.get('_ngp')
     if T is None: return 0.0
     cols=_cols(x,max(model.cfg.ngp)); out=0.0; m_=_NGPD.get('m')
-    for n,E in zip(model.cfg.ngp,T[d]): out=out+_ngp_look(E,_ngram_idx(cols,n,E.num_embeddings,5),m_)
+    acc=0.0
+    for n,E in zip(model.cfg.ngp,T[d]): acc=acc+_ngp_look(E,_ngram_idx(cols,n,E.num_embeddings,5),m_)
+    P_=model.__dict__.get('_ngp_P')
+    if P_ is not None and d in P_ and torch.is_tensor(acc): acc=P_[d](acc)            # kra204: low-rank rows -> model width
+    out=out+acc
     O=model.__dict__.get('_ngo')                                      # SHARED OUTPUT-SIDE n-gram rows (every domain, before its head)
     if O is not None:
         for (n,j),E in O: out=out+_ngp_look(E,_ngram_idx(cols,n,E.num_embeddings,7+j),m_)
