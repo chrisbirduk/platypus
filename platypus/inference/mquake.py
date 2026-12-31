@@ -42,10 +42,27 @@ def _load(cfg):
     p = str(getattr(cfg, 'inf_mquake_path', '') or '')
     if p and os.path.exists(p): return json.load(open(p, encoding='utf-8'))
     p2 = os.path.join(os.environ.get('PILE_CACHE', '.'), 'MQuAKE-CF-3k-v2.json')
-    if not os.path.exists(p2):
-        import urllib.request
-        os.makedirs(os.path.dirname(os.path.abspath(p2)), exist_ok=True); urllib.request.urlretrieve(_URL, p2)
-    return json.load(open(p2, encoding='utf-8'))
+    if not os.path.exists(p2): _fetch(p2)
+    try: return json.load(open(p2, encoding='utf-8'))
+    except ValueError:                                                     # a truncated cache from an earlier interrupted download: fetch again
+        os.remove(p2); _fetch(p2); return json.load(open(p2, encoding='utf-8'))
+
+
+def _fetch(p2, tries=6):
+    """31 Dec FIX (GPU kra205b s5 exit 1: 'Connection reset by peer' fetching the MQuAKE file at start-up): retry with back-off, a timeout,
+    and write to a temporary file renamed only when complete (an interrupted download never leaves a truncated cache)"""
+    import urllib.request, time, shutil
+    os.makedirs(os.path.dirname(os.path.abspath(p2)), exist_ok=True); tmp = p2 + '.part'; err = None
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(_URL, timeout=60) as r, open(tmp, 'wb') as f: shutil.copyfileobj(r, f)
+            json.load(open(tmp, encoding='utf-8')); os.replace(tmp, p2); return
+        except Exception as e:
+            err = e; print(f"  [MQuAKE] download attempt {i + 1}/{tries} failed ({type(e).__name__}: {str(e)[:120]}); retrying in {2 ** i}s", flush=True)
+            try: os.remove(tmp)
+            except OSError: pass
+            time.sleep(2 ** i)
+    raise err
 
 
 def _frame(c, o, j):

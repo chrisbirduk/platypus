@@ -77,3 +77,20 @@ def test_trunk_binding_readout(capsys):
     assert any(k[1] == 'name' and 'rt' in v and len(v['ks']) > 0 for k, v in acc.items()) and any(k[1] == 'pronoun' and 'pb' in v for k, v in acc.items())
     from platypus.layers import _KQV
     assert _KQV['on'] is False and _KQV['out'] == []
+
+
+def test_mquake_fetch_retries_and_never_leaves_a_partial_file(tmp_path, monkeypatch):
+    """31 Dec: a connection reset on the first attempts must not kill the run, and the cache is written only when complete"""
+    import io, json as J, urllib.request
+    from platypus.inference import mquake as MQ
+    calls = {'n': 0}
+    class R(io.BytesIO):
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+    def fake(url, timeout=None):
+        calls['n'] += 1
+        if calls['n'] < 3: raise ConnectionResetError(104, 'Connection reset by peer')
+        return R(J.dumps([{'case_id': 1}]).encode())
+    monkeypatch.setattr(urllib.request, 'urlopen', fake); monkeypatch.setattr('time.sleep', lambda s: None)
+    p = tmp_path / 'c' / 'MQuAKE-CF-3k-v2.json'; MQ._fetch(str(p))
+    assert calls['n'] == 3 and J.load(open(p)) == [{'case_id': 1}] and not (tmp_path / 'c' / 'MQuAKE-CF-3k-v2.json.part').exists()
