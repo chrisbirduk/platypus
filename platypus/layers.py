@@ -671,6 +671,7 @@ def setup_kernel(model, cfg):
             del z; torch.cuda.empty_cache()
             print(f"  [kernel] forward+backward of one mixer solve ({B}x{T}, {mh} heads x {C//mh}): torch {tm['torch']:.1f} ms, Triton {tm['fla']:.1f} ms")
 
+from platypus.slowfocus import _FOCUS                                     # 31 Dec kra206h: the slow focus state of the current forward
 _KQV={'on':False,'out':[]}                                               # 31 Dec kra205: the trunk binding readout captures each mixer's keys, values, queries
 
 class DeltaBlock(nn.Module):
@@ -814,6 +815,9 @@ class DeltaBlock(nn.Module):
         if mk>0:
             k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
             if mq: q=s._conv(q,s.conv_q)
+        fz_=_FOCUS['z']
+        if q is not None and fz_ is not None and getattr(s,'fq',None) is not None and tuple(fz_.shape[:2])==(B,T):   # 31 Dec kra206h HIERARCHICAL FOCUS:
+            q=q+s.fq(fz_.to(s.fq.weight.dtype)).to(q.dtype)                     #   the slow level's state added to the query (P_l starts at zero)
         if _KQV['on']: _KQV['out'].append((mh,k.detach().float(),v.detach().float(),q.detach().float() if q is not None else None))   # 31 Dec kra205 READOUT (trunk binding)
         if q is not None and getattr(s,'align',False):                          # 29 Dec kra198 ALIGNED WRITE (Falcon, arXiv 2608.27763): the memory is written with the
             k=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1)                 #   PREFIX-ALIGNED pair (k_{t-1}, v_t) and read after the write with the query, S_t q_t,

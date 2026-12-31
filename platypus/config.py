@@ -203,6 +203,10 @@ class Config:
     proj_nodream=False              #   True: no dream KL at all (dreams only feed the covariance)
     ngp=()                          # PRIVATE PER-DOMAIN N-GRAM ROWS, e.g. (2,3,4): each domain has its own small hashed n-gram tables whose vector is
     ngp_rows=4096
+    focus_slow=0                    # 31 Dec kra206h MODEL CHANGE when 1: HIERARCHICAL FOCUS - a slow gated level (platypus.slowfocus) added to every separate query
+    focus_slow_w=0.5                #   weight of its self-supervised JEPA loss (its state focus_slow_h bytes ahead, stop-gradient)
+    focus_slow_h=16                 #   JEPA horizon (bytes)
+    focus_slow_bias=-3.0            #   initial gate bias (about 5 pct of bytes fire at the start)
     inf_trunk_bind=0                # 31 Dec kra205 READOUT: trunk binding on the referent minimal pairs (key / value separation, query routing, pronoun binding)
     ngp_rank=0                      # 31 Dec kra204 MDL: private n-gram rows of this width + one projection per domain (0 = full model width, as before)
     infer_ctx=False                 # LABEL-FREE CONTEXT: at each visit the domain is NOT given - the first infer_batches batches are scored by every existing

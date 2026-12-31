@@ -5,6 +5,7 @@ from platypus.audit import ia_begin as _ia_begin, iar as _iar, ia_pre_backward a
 import numpy as np
 import time
 import torch
+from platypus.slowfocus import _FOCUS as _FOC                           # 31 Dec kra206h
 import torch.nn.functional as F
 from platypus.common import (
     LOG2, _nslots,
@@ -491,6 +492,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                     if _cs_:                                                                    #   real + dream forward (most steps once dreams exist); the
                         from platypus.inference.carry import carry_arm                          #   loss reads only the real rows (the first x.shape[0])
                         carry_arm(model,cfg)
+                    _FOC['want']=True                                                  # kra206h: this forward's slow states feed the slow JEPA loss
                     try: Hall=model.features(torch.cat([x,sbp_[0]]),route=rtp_,nstat=x.shape[0])
                     finally: _carry_off(cfg)
                     _KF['on']=False; _KF['dream']=False; _KF['real_off']=False
@@ -506,6 +508,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 if _cs_:
                     from platypus.inference.carry import carry_arm
                     carry_arm(model,cfg)
+                _FOC['want']=True
                 try:
                     with _rf('real_forward'):
                         if _nr_:
@@ -529,6 +532,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 from platypus.inference.trunk_vc import span_vc
                 _vc_=span_vc(h_[:x.shape[0]],cfg,step)
                 if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
+            if getattr(model,'slow_focus',None) is not None:                          # 31 Dec kra206h: the slow level's own JEPA loss
+                _fs_=model.__dict__.pop('_fs_last',None); _FOC['want']=False
+                if torch.is_tensor(_fs_) and _fs_.requires_grad and float(model.__dict__.get('_real_w',1.0))>0:
+                    _fj_=model.slow_focus.jepa(_fs_[:x.shape[0]])
+                    if _fj_ is not None: loss=loss+_iar('slow focus JEPA',float(getattr(cfg,'focus_slow_w',0.5))*_fj_)
             _tsj_=float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)                   # 28 Dec kra192 STAGE 1: SPAN JEPA in the trunk (inference.trunk_vc)
             if _tsj_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
                 from platypus.inference.trunk_vc import span_jepa
@@ -765,11 +773,17 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 def _fcap_(*a_,**k_):
                     o_=_f0_(*a_,**k_); _tvh_.setdefault('h',o_); return o_
                 model.__dict__['features']=_fcap_
+            _FOC['want']=True
             try: loss=_iar('next byte',F.cross_entropy(model(x,dom_id).reshape(-1,256),y.reshape(-1)))
             finally:
                 _carry_off(cfg)
                 if _tvc1_: model.__dict__.pop('features',None)
-            _KF['on']=False
+            _KF['on']=False; _FOC['want']=False
+            if getattr(model,'slow_focus',None) is not None:                          # kra206h: the slow level's JEPA loss on the first domain too
+                _fs_=model.__dict__.pop('_fs_last',None)
+                if torch.is_tensor(_fs_) and _fs_.requires_grad and float(model.__dict__.get('_real_w',1.0))>0:
+                    _fj_=model.slow_focus.jepa(_fs_[:x.shape[0]])
+                    if _fj_ is not None: loss=loss+_iar('slow focus JEPA',float(getattr(cfg,'focus_slow_w',0.5))*_fj_)
             if _tvc1_ and torch.is_tensor(_tvh_.get('h')) and _tvh_['h'].requires_grad and _tvh_['h'].dim()==3:
                 from platypus.inference.trunk_vc import span_vc
                 _vc_=span_vc(_tvh_['h'][:x.shape[0]],cfg,step)
@@ -1238,6 +1252,9 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             from platypus.inference.trunk_vc import ref_behave_report
             ref_behave_report(model,cfg,dom_id,int(getattr(model,'_visit',0) or 0)+1)
         except Exception as e9: _fail('train:ref_behave'); print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS] unavailable ({type(e9).__name__}: {str(e9)[:160]})",flush=True)
+    if getattr(model,'slow_focus',None) is not None:                          # 31 Dec kra206h readout: gate rate, JEPA loss, query projection norms
+        try: print(model.slow_focus.report(int(getattr(model,'_visit',0) or 0)+1,model.blocks),flush=True)
+        except Exception as e9: _fail('train:focus_report'); print(f"  [HIERARCHICAL FOCUS] readout unavailable ({type(e9).__name__})",flush=True)
     if int(getattr(cfg,'inf_trunk_bind',0) or 0):                             # 31 Dec kra205 READOUT: does the trunk memory tell the two people apart, and route to the right one?
         try:
             from platypus.inference.trunk_vc import ref_bind_report

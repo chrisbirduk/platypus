@@ -56,6 +56,7 @@ class Model(nn.Module):
                 if 0<cfg.pu_k_base<k_:
                     mk_=torch.zeros(ND_,k_); mk_[:,:int(cfg.pu_k_base)]=1.0; b.register_buffer('pu_mask',mk_)
         from platypus.prerec import pre_rec_init; pre_rec_init(s,cfg)       # 30 Dec kra202 RECURRENT QUERY CONTEXT (None when off)
+        from platypus.slowfocus import focus_init; focus_init(s,cfg)       # 31 Dec kra206h HIERARCHICAL FOCUS (None when off)
         k_=int(cfg.film_k); s.film_codes=nn.Parameter(torch.randn(_nslots(cfg),k_)*0.1)
         for b in s.blocks:
             b.film_g=nn.Parameter(torch.zeros(cfg.d_model,k_)); b.film_b=nn.Parameter(torch.zeros(cfg.d_model,k_))
@@ -148,6 +149,11 @@ class Model(nn.Module):
         else: distinct=s._distinctness(h)                      # online distinctness of this content
         for b in s.blocks: b.cur_distinct=distinct
         if s.__dict__.get('_modules',{}).get('pre_rec') is not None: h=h+s.pre_rec(h)   # kra202: recurrent context before the first block
+        from platypus.slowfocus import _FOCUS
+        _FOCUS['z']=None
+        if s.__dict__.get('_modules',{}).get('slow_focus') is not None and not _INC['on']:   # kra206h: the slow level over the block input, read by
+            fs_=s.slow_focus(h); _FOCUS['z']=fs_                                #   every block's query; kept for its JEPA loss (training forwards)
+            if s.training and torch.is_grad_enabled() and _FOCUS.get('want'): s.__dict__['_fs_last']=fs_; _FOCUS['want']=False   # the step's main forward only
         ac=(torch.autocast(device_type=h.device.type, dtype=torch.bfloat16) if s.cfg.amp=='bf16' else contextlib.nullcontext())
         rs_=route_scales(route) if route is not None else None      # PER-LAYER DREAMS: gradient multipliers at the block boundaries
         with ac:
@@ -164,6 +170,7 @@ class Model(nn.Module):
                 if side_: taps_.append(h.detach())
                 if _ENC_STOP['k'] is not None and i_>=_ENC_STOP['k']: break          # v9e FIRST-BLOCK CHECK: the re-encode stops here
             if rs_ is not None: h=_GScale.apply(h,rs_[1])
+        _FOCUS['z']=None
         h=h.float()
         if side_: h=h+side_out(s,taps_,s.__dict__.get('_s0_dom'),nstat)
         if s.training and getattr(s,'_keep_h',False): s._last_h=h.detach()[:nstat]
