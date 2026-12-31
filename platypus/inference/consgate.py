@@ -112,11 +112,14 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
            + f" || DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows {len(dok)} (probe-true {sh(dok)}), otherwise {len(dno)} (probe-true {sh(dno)})")
     try:                                                                # 31 Dec kra205 TIME READOUT: how long held conclusions wait, and whether waiting pays
         v_ = int(visit) if visit is not None else int(S_.get('_visit_now', 0)); okid = {id(c) for c in ok}; conf, hold = [], []
+        ttl = int(getattr(cfg, 'inf_cons_gate_ttl', 0) or 0); drop = []         #   kra205b s5: 6-8 held per sleep, all false; the 2 confirmed after 1-2 visits were false too
         for c in pool:
             if id(c) in okid:
                 if 'hf' in c: conf.append((v_ - int(c['hf']), tr(c) if tr else None)); c['hconf'] = v_; del c['hf']
             else:
                 c.setdefault('hf', v_); hold.append((v_ - int(c['hf']), tr(c) if tr else None))
+                if ttl > 0 and mode == 1 and v_ - int(c['hf']) >= ttl and not c.get('freed'):   # 31 Dec kra206 TIME TO LIVE: an unconfirmed conclusion is dropped
+                    c['freed'] = True; c['evicted'] = f'unconfirmed after {ttl} visit(s)'; drop.append(tr(c) if tr else None)
         H = S_.setdefault('cg_conf', []); H.extend(conf)
         def seg(L):
             if not L: return '0'
@@ -124,6 +127,8 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
             for a, t in L: by.setdefault(min(a, 3), []).append(t)
             return ', '.join(f"age {a}{'+' if a == 3 else ''}: {len(v)}" + (f" ({sum(1 for t in v if t) / len(v):.2f})" if tr else '') for a, v in sorted(by.items()))
         msg += (f" || TIME (kra205 readout; age = visits since first held, probe-true share): held now {len(hold)} [{seg(hold)}] | confirmed this sleep after being held "
-                f"{len(conf)} [{seg(conf)}] | all confirmations so far {len(H)} [{seg(H)}]")
+                f"{len(conf)} [{seg(conf)}] | all confirmations so far {len(H)} [{seg(H)}]"
+                + (f" || TIME TO LIVE (kra206, {ttl} visit(s)): DROPPED this sleep {len(drop)}" + (f" (probe-true {sum(1 for t in drop if t) / len(drop):.2f})" if drop and tr else '') + f", in all {S_.setdefault('_ttl_n', [0])[0] + len(drop)}" if ttl > 0 else ''))
+        if ttl > 0: S_['_ttl_n'][0] += len(drop)
     except Exception as e_: msg += f" || TIME readout skipped ({type(e_).__name__})"
     return (ok if mode == 1 else pool), msg

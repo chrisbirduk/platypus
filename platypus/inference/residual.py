@@ -317,8 +317,23 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
                     if sv is not None:
                         for E in sv: E.weight.zero_()
                 done[sl] = done.get(sl, 0) + 1
-            out.append(f"{PILE_DOMAINS[d][:6]} (slot {sl}) {on:.3f} -> parts off {off:.3f}: {'RESET' if reset else 'kept'}")
+            pu_ = ''
+            if int(getattr(cfg, 'inf_grad_harm_pu', 0)) and any(getattr(b, 'pu_out', None) is not None for b in model.blocks):
+                try:                                                            # 31 Dec kra206 PRIVATE TRUNK UNITS on harm: kra205b s5 - Gutenberg held out better with all
+                    from platypus.private import _PUOFF                         #   private parts off by 0.053 / 0.075 / 0.050 (visits 3 / 5 / 6; kra203 0.061) while the
+                    p0_ = _PUOFF['d']; _PUOFF['d'] = sl                         #   FiLM / n-gram test above found ~0: the slot's private trunk units had gone stale
+                    try: offp_ = bpc(model, vals[d], sl, n=nb, skip=sk)
+                    finally: _PUOFF['d'] = p0_
+                    rp_ = offp_ < on - m
+                    if rp_:                                                     # reset: the units' outputs zeroed for this slot (they refit from zero if the domain returns)
+                        with torch.no_grad():
+                            for b in model.blocks:
+                                if getattr(b, 'pu_out', None) is not None: b.pu_out[sl].zero_()
+                        dp_ = model.__dict__.setdefault('_grad_reset_pu', {}); dp_[sl] = dp_.get(sl, 0) + 1
+                    pu_ = f", private units off {offp_:.3f}: {'RESET' if rp_ else 'kept'}"
+                except Exception as e7: pu_ = f", private units skipped ({type(e7).__name__})"
+            out.append(f"{PILE_DOMAINS[d][:6]} (slot {sl}) {on:.3f} -> parts off {off:.3f}: {'RESET' if reset else 'kept'}{pu_}")
         if out: print(f"  [GRADUATE ON HARM | {tag}] (kra200) old domains, FiLM code and private n-grams off, on batches the reports do not use (margin {m}): " + " | ".join(out)
-                      + f" | resets so far {dict(sorted(done.items()))}" + (f" | MDL resets {dict(sorted(model.__dict__['_mdl_reset'].items()))}" if model.__dict__.get('_mdl_reset') else ""), flush=True)
+                      + f" | resets so far {dict(sorted(done.items()))}" + (f" | private-unit resets {dict(sorted(model.__dict__['_grad_reset_pu'].items()))}" if model.__dict__.get('_grad_reset_pu') else "") + (f" | MDL resets {dict(sorted(model.__dict__['_mdl_reset'].items()))}" if model.__dict__.get('_mdl_reset') else ""), flush=True)
     except Exception as e:
         _fail('inference.residual:grad_harm'); print(f"  [GRADUATE ON HARM] unavailable ({type(e).__name__}: {e})"[:240], flush=True)
