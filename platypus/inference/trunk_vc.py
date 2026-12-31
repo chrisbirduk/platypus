@@ -253,3 +253,69 @@ def ref_behave_report(model, cfg, dom_id, vis):
           f"string, the first sentence swapped so who is meant flips; share of pairs whose next-byte prediction of the OBJECT moves with the referent / mean "
           f"log-prob shift (nats): {msg} (name = positive control; 0.50 / 0 = not used)", flush=True)
     return res
+
+
+@torch.no_grad()
+def ref_bind_report(model, cfg, dom_id, vis):
+    """31 Dec kra205 READOUT ONLY - TRUNK BINDING, on the same minimal pairs as the behavioural readout. Per trunk mixer (per-head cosines,
+    averaged over heads):
+      KEY / VALUE separation: the key (value) at the end of a name's repeated mention against that name's first mention, minus against the
+        other person's first mention (higher = the memory tells the two people apart);
+      ROUTING at the object byte (where the right answer is the OTHER person): does the query match the other person's mention key more than
+        the just-repeated name's key (name pairs) / the referent's key (pronoun pairs)? 0.50 = chance; low = the query fetches the copy source;
+      PRONOUN BINDING: is the key at 'She' closer to its referent's name key than to the other person's?
+    Toy (31 Dec): names' keys only weakly distinct after training (+0.45 / +0.28), routing at chance; separating keys did not cut copying."""
+    import re, numpy as np
+    from platypus.layers import _KQV
+    from platypus.private import _XDG
+    from platypus.conduit import _carry_load, _carry_save
+    from platypus.layers import _CARRY
+    from platypus.protection import _KF
+    n = int(getattr(cfg, 'inf_trunk_ref_behave_n', 200)); P = ref_pairs(int(getattr(cfg, 'seed', 0)) + 9198, n)
+    def ends(pre, nm): return [m_.end() - 1 for m_ in re.finditer(r'(?<![A-Za-z])' + re.escape(nm) + r'(?![A-Za-z])', pre)]
+    items = []                                                                  # (kind, prefix, positions)
+    for kind, halves in P:
+        if kind == 'description': continue
+        for pre, oth, ref in halves:
+            eo, er = ends(pre, oth), ends(pre, ref)
+            if not eo or not er: continue
+            if kind == 'name':
+                if len(er) < 2: continue
+                items.append((kind, pre, dict(first=er[0], rep=er[-1], other=eo[0], dec=len(pre) - 1)))
+            else:
+                ps_ = pre.rfind('She '); 
+                if ps_ < 0: continue
+                items.append((kind, pre, dict(first=er[0], other=eo[0], pro=ps_ + 2, dec=len(pre) - 1)))
+    dev = next(model.parameters()).device; was = model.training; model.eval()
+    sv = _carry_save(); _CARRY.update(on=False, st={}, new={}); sc = _XDG['cur']; _XDG['cur'] = int(dom_id); kf0 = _KF.get('on', False); _KF['on'] = False
+    ngc = model.__dict__.pop('_ng_cur', None); acc = {}
+    def cos(a, b, mh):
+        a = a.view(mh, -1); b = b.view(mh, -1); return float(F.cosine_similarity(a, b, dim=-1).mean())
+    try:
+        for s0 in range(0, len(items), 64):
+            ch = items[s0:s0 + 64]; bs = [p.encode('latin-1', 'replace') for _, p, _ in ch]; L = max(map(len, bs))
+            X = torch.zeros(len(bs), L, dtype=torch.long, device=dev)
+            for j, b in enumerate(bs): X[j, :len(b)] = torch.tensor(list(b), device=dev)
+            _KQV['out'] = []; _KQV['on'] = True
+            try: model(X, int(dom_id))
+            finally: _KQV['on'] = False
+            for li, (mh, K, V, Q) in enumerate(_KQV['out']):
+                for j, (kind, _, ps) in enumerate(ch):
+                    a = acc.setdefault((li, kind), {})
+                    def put(k_, x_): a.setdefault(k_, []).append(x_)
+                    if kind == 'name':
+                        put('ks', cos(K[j, ps['rep']], K[j, ps['first']], mh) - cos(K[j, ps['rep']], K[j, ps['other']], mh))
+                        put('vs', cos(V[j, ps['rep']], V[j, ps['first']], mh) - cos(V[j, ps['rep']], V[j, ps['other']], mh))
+                        if Q is not None: put('rt', cos(Q[j, ps['dec']], K[j, ps['other']], mh) > cos(Q[j, ps['dec']], K[j, ps['rep']], mh))
+                    else:
+                        if Q is not None: put('rt', cos(Q[j, ps['dec']], K[j, ps['other']], mh) > cos(Q[j, ps['dec']], K[j, ps['first']], mh))
+                        put('pb', cos(K[j, ps['pro']], K[j, ps['first']], mh) > cos(K[j, ps['pro']], K[j, ps['other']], mh))
+    finally:
+        _KQV['out'] = []; _carry_load(sv); _XDG['cur'] = sc; _KF['on'] = kf0
+        if ngc is not None: model.__dict__['_ng_cur'] = ngc
+        model.train(was)
+    nl = 1 + max([li for li, _ in acc] or [-1]); m_ = lambda li, kd, k_: (f"{np.mean(acc[(li, kd)][k_]):.2f}" if acc.get((li, kd), {}).get(k_) else '-')
+    msg = ' | '.join(f"block {li + 1}: key sep {float(m_(li, 'name', 'ks')) if m_(li, 'name', 'ks') != '-' else 0:+.2f}, value sep {float(m_(li, 'name', 'vs')) if m_(li, 'name', 'vs') != '-' else 0:+.2f}, "
+                     f"routing name {m_(li, 'name', 'rt')} / pronoun {m_(li, 'pronoun', 'rt')}, pronoun key nearer its referent {m_(li, 'pronoun', 'pb')}" for li in range(nl))
+    print(f"  [TRUNK BINDING | visit {vis}] (kra205 readout; the behavioural minimal pairs, {len(items)} prefixes; routing 0.50 = chance, low = fetches the copy source) {msg}", flush=True)
+    return acc

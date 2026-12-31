@@ -203,6 +203,7 @@ class Config:
     proj_nodream=False              #   True: no dream KL at all (dreams only feed the covariance)
     ngp=()                          # PRIVATE PER-DOMAIN N-GRAM ROWS, e.g. (2,3,4): each domain has its own small hashed n-gram tables whose vector is
     ngp_rows=4096
+    inf_trunk_bind=0                # 31 Dec kra205 READOUT: trunk binding on the referent minimal pairs (key / value separation, query routing, pronoun binding)
     ngp_rank=0                      # 31 Dec kra204 MDL: private n-gram rows of this width + one projection per domain (0 = full model width, as before)
     infer_ctx=False                 # LABEL-FREE CONTEXT: at each visit the domain is NOT given - the first infer_batches batches are scored by every existing
     infer_batches=4                 #   slot (head + private rows); a revisit of the best slot if its BPC is within infer_delta of that slot's reference

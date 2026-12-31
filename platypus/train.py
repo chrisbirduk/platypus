@@ -1238,6 +1238,11 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
             from platypus.inference.trunk_vc import ref_behave_report
             ref_behave_report(model,cfg,dom_id,int(getattr(model,'_visit',0) or 0)+1)
         except Exception as e9: _fail('train:ref_behave'); print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS] unavailable ({type(e9).__name__}: {str(e9)[:160]})",flush=True)
+    if int(getattr(cfg,'inf_trunk_bind',0) or 0):                             # 31 Dec kra205 READOUT: does the trunk memory tell the two people apart, and route to the right one?
+        try:
+            from platypus.inference.trunk_vc import ref_bind_report
+            ref_bind_report(model,cfg,dom_id,int(getattr(model,'_visit',0) or 0)+1)
+        except Exception as e9: _fail('train:ref_bind'); print(f"  [TRUNK BINDING] unavailable ({type(e9).__name__}: {str(e9)[:160]})",flush=True)
     return opt
 
 @torch.no_grad()

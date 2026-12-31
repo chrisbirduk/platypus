@@ -64,3 +64,16 @@ def test_episode_age_readout():
     assert 'kept sentences 3' in r and '0: 1 (33%)' in r and '2: 1 (33%)' in r and 'never: 1 (33%)' in r
     assert 'last wake recalls 3' in r and 'first: 2' in r and 'K=2: 33.3%' in r and 'K=3: 0.0%' in r
     assert 'usegap' not in E._EPI
+
+
+def test_trunk_binding_readout(capsys):
+    """kra205: the trunk binding readout runs on a small model with a separate query and reports every mixer"""
+    from platypus.model import Model
+    from platypus.inference.trunk_vc import ref_bind_report
+    c = Config(); c.d_model = 64; c.n_layers = 2; c.seq_len = 128; c.mix_query = True; c.mix_heads = 2; c.mix_conv = 4; c.inf_trunk_ref_behave_n = 6; c.inf_trunk_bind = 1; c.ngram_emb = (2, 3); c.ngram_size = 1024
+    torch.manual_seed(0); m = Model(c)
+    acc = ref_bind_report(m, c, 0, 1); out = capsys.readouterr().out
+    assert '[TRUNK BINDING | visit 1]' in out and 'block 1:' in out and 'routing name' in out
+    assert any(k[1] == 'name' and 'rt' in v and len(v['ks']) > 0 for k, v in acc.items()) and any(k[1] == 'pronoun' and 'pb' in v for k, v in acc.items())
+    from platypus.layers import _KQV
+    assert _KQV['on'] is False and _KQV['out'] == []

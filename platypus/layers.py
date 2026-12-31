@@ -671,6 +671,8 @@ def setup_kernel(model, cfg):
             del z; torch.cuda.empty_cache()
             print(f"  [kernel] forward+backward of one mixer solve ({B}x{T}, {mh} heads x {C//mh}): torch {tm['torch']:.1f} ms, Triton {tm['fla']:.1f} ms")
 
+_KQV={'on':False,'out':[]}                                               # 31 Dec kra205: the trunk binding readout captures each mixer's keys, values, queries
+
 class DeltaBlock(nn.Module):
     def __init__(s, d_model, d_state, mlp_hidden=None):
         super().__init__(); s.d_model,s.d_state=d_model,d_state; s.mlp_hidden=mlp_hidden or d_model*2
@@ -812,6 +814,7 @@ class DeltaBlock(nn.Module):
         if mk>0:
             k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
             if mq: q=s._conv(q,s.conv_q)
+        if _KQV['on']: _KQV['out'].append((mh,k.detach().float(),v.detach().float(),q.detach().float() if q is not None else None))   # 31 Dec kra205 READOUT (trunk binding)
         if q is not None and getattr(s,'align',False):                          # 29 Dec kra198 ALIGNED WRITE (Falcon, arXiv 2608.27763): the memory is written with the
             k=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1)                 #   PREFIX-ALIGNED pair (k_{t-1}, v_t) and read after the write with the query, S_t q_t,
             rm_=_RESET_M()                                                      #   so the fast memory learns the next-step map it is read for. Local toy, the GPU's own
