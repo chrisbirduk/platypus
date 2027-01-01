@@ -204,6 +204,7 @@ class Config:
     ngp=()                          # PRIVATE PER-DOMAIN N-GRAM ROWS, e.g. (2,3,4): each domain has its own small hashed n-gram tables whose vector is
     ngp_rows=4096
     inf_cons_gate_bridge=0          # 1 Jan kra207 (with inf_cons_gate): 1 = BRIDGE readout (passed / held by the bridge's rarity); 2 = a conclusion through a COMMON bridge
+    inf_mquake_beam=0               # 1 Jan kra208 readout: MQuAKE multi-hop with a beam of this many candidates per hop (3 suggested), beside the greedy readout
     inf_alias=0                     # 1 Jan kra208 NAME MERGING (coverage prototype): 1 = readout, 2 = a short form and the ONE long form it starts or ends, sharing
     inf_alias_k=2                   #   >= inf_alias_k partners, have their sentence lists joined in the name index
     inf_xsent_link=0                # 1 Jan kra208 LINKS ACROSS SENTENCES (coverage prototype): 1 = store a one-name sentence joined to the sentence before it when that

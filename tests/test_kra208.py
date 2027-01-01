@@ -65,3 +65,30 @@ def test_xsent_premise_needs_two_windows():
     assert out == []                                                           # joined premise read in one window only: held
     out, _ = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_xsent_link=1), S, [dict(A='Xavo', B='Yuli', C='Zeno', src=(0, 2))], set(), 2)
     assert len(out) == 1
+
+
+def test_beam_and_flatness_readouts_wired():
+    import inspect, platypus.inference.mquake as MQ, platypus.inference.trunk_vc as TV
+    assert Config().inf_mquake_beam == 0
+    s = inspect.getsource(MQ.mq_trunk_readout); assert 'MQuAKE BEAM OF' in s and 'anywhere in the final beam' in s
+    assert 'read flatness' in inspect.getsource(TV.ref_bind_report)
+
+
+def test_beam_readout_runs_on_a_fake_model(monkeypatch, capsys):
+    from types import SimpleNamespace
+    import platypus.inference.mquake as MQ, platypus.inference.realchain as RC, platypus.inference.closed_form as CF
+    case = dict(d=1, d2=2, T=[('Ann', 'r1', 'Paris'), ('Paris', 'r2', 'France')], N=[('Ann', 'r1', 'Rome'), ('Rome', 'r2', 'Italy')],
+                tpl=['{} lives in', '{} is in'], tpn=['{} lives in', '{} is in'], ek={('Ann', 'r1')}, new={'italy'}, old={'france'}, q='Where does Ann live?', na='Italy')
+    monkeypatch.setattr(MQ, 'mq_build', lambda cfg: {'cases': [case]})
+    def fake_greedy(model, prompts, sl, n=60, lp=False):
+        out = ['taly' if p.endswith(b'I') else ('ome' if p.endswith(b'R') else 'aris') for p in prompts]
+        return (out, [-0.1] * len(out)) if lp else out
+    monkeypatch.setattr(RC, '_greedy_batch', fake_greedy)
+    monkeypatch.setattr(CF, '_ws_batch', lambda model, txts: (torch.zeros(len(txts), 40, dtype=torch.long), None))
+    def fake_run(model, X, sl):
+        lg = torch.zeros(X.shape[0], X.shape[1], 256); lg[..., ord('R')] = 3.0; lg[..., ord('I')] = 2.0; lg[..., ord('P')] = 1.0; return lg
+    monkeypatch.setattr(CF, '_ws_run', fake_run)
+    cfg = SimpleNamespace(inf_mquake=1, inf_mquake_eval=10, inf_mquake_beam=3)
+    MQ.mq_trunk_readout(SimpleNamespace(), cfg, 3, lambda s: s, {1, 2})
+    out = capsys.readouterr().out
+    assert '[MQuAKE BEAM OF 3 | visit 4]' in out and 'edit read n 1' in out and 'anywhere in the final beam 1.00' in out, out[-600:]

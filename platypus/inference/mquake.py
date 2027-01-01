@@ -198,6 +198,51 @@ def mq_trunk_readout(model, cfg, vis, S_slot, seen):
         print(f"  [MQuAKE OFFICIAL-STYLE | visit {vis + 1}] (kra207 readout) the multi-hop question asked whole, greedy || EDIT READ (n {len(rdo)}): NEW {fo(rdo, 0)}, OLD (stale) "
               f"{fo(rdo, 1)} || EDIT NOT YET READ (n {len(cto)}): OLD {fo(cto, 1)}, NEW {fo(cto, 0)} || e.g. {CS[0]['q']!r} -> {qa[0][:40]!r}", flush=True)
     except Exception as e9: print(f"  [MQuAKE OFFICIAL-STYLE | visit {vis + 1}] skipped ({type(e9).__name__}: {str(e9)[:100]})", flush=True)
+    if int(getattr(cfg, 'inf_mquake_beam', 0) or 0):                            # 1 Jan kra208 BEAM OF 3 (readout): keep the 3 best candidates per hop
+        try:                                                                    #   (branch on the answer's first byte, greedy after it; a path's
+            import torch
+            from platypus.inference.closed_form import _ws_batch, _ws_run       #   score = summed mean byte log-probability) instead of one
+            kb = int(cfg.inf_mquake_beam); ER = [c for c in CS if c['d2'] in seen]
+            def branches(prompts, slots):
+                out = [[] for _ in prompts]; by = collections.defaultdict(list)
+                for i, s in enumerate(slots): by[s].append(i)
+                for s, ix in by.items():
+                    for j0 in range(0, len(ix), 32):
+                        ch = ix[j0:j0 + 32]; pb = [prompts[i].encode('latin-1', 'replace') for i in ch]
+                        X, _m = _ws_batch(model, [b + b' ' for b in pb])
+                        with torch.no_grad(): lg = _ws_run(model, X, int(S_slot(s)))
+                        pre = []
+                        for r, b in enumerate(pb):
+                            p_ = len(b) - 1; l_ = torch.log_softmax(lg[r, p_].float(), -1)
+                            if int(l_.argmax()) == 32: pre.append(b + b' ')           # the answer starts after a space: branch on the next byte
+                            else: pre.append(b)
+                        X2, _m2 = _ws_batch(model, [b + b' ' for b in pre])
+                        with torch.no_grad(): lg2 = _ws_run(model, X2, int(S_slot(s)))
+                        fp, meta = [], []
+                        for r, b in enumerate(pre):
+                            l_ = torch.log_softmax(lg2[r, len(b) - 1].float(), -1); tv, ti = l_.topk(kb)
+                            for v_, c_ in zip(tv.tolist(), ti.tolist()): fp.append(b + bytes([c_])); meta.append((ch[r], v_, c_))
+                        ans, lps = _greedy_batch(model, fp, int(S_slot(s)), n=30, lp=True)
+                        for (i, v_, c_), txt_, lp_ in zip(meta, ans, lps):
+                            sc_ = v_ + (lp_ if lp_ > -98 else 0.0)
+                            out[i].append(((bytes([c_]).decode('latin-1') + (txt_ or '')).strip().rstrip('.'), sc_))
+                return out
+            paths = [[(c['T'][0][0], 0.0)] for c in ER]
+            for h in range(4):
+                L = [i for i, c in enumerate(ER) if h < len(c['T'])]
+                if not L: break
+                flat = [(i, pth) for i in L for pth in paths[i]]
+                br = branches([ER[i]['tpl'][h].format(pth[0]) for i, pth in flat], [dom(ER[i], ER[i]['T'][h][0], ER[i]['T'][h][1]) for i, pth in flat])
+                newp = collections.defaultdict(list)
+                for (i, pth), bl in zip(flat, br):
+                    for a_, s_ in bl: newp[i].append((a_, pth[1] + s_))
+                for i in L: paths[i] = sorted(newp[i], key=lambda z: -z[1])[:kb]
+            top = [_hit(paths[i][0][0], c['new']) if paths[i] else False for i, c in enumerate(ER)]
+            anyb = [any(_hit(a_, c['new']) for a_, _ in paths[i]) for i, c in enumerate(ER)]
+            stl = [_hit(paths[i][0][0], c['old']) if paths[i] else False for i, c in enumerate(ER)]
+            print(f"  [MQuAKE BEAM OF {kb} | visit {vis + 1}] (kra208 readout) edit read n {len(ER)}: best path NEW {np.mean(top) if ER else float('nan'):.2f}, OLD (stale) "
+                  f"{np.mean(stl) if ER else float('nan'):.2f} | the new answer anywhere in the final beam {np.mean(anyb) if ER else float('nan'):.2f} (upper bound for a chain checker)", flush=True)
+        except Exception as e9: print(f"  [MQuAKE BEAM | visit {vis + 1}] skipped ({type(e9).__name__}: {str(e9)[:100]})", flush=True)
     print(f"  [MQuAKE PORT, THE TRUNK'S OWN HOPS | visit {vis + 1}] {len(CS)} cases read; step by step from the subject on MQuAKE's clozes (relations given) || "
           f"EDIT READ (n {len(rd)}): MULTI-HOP NEW {f(rd, 1)}, OLD (stale) {f(rd, 2)} | the EDITED FACT alone NEW {fe(rd, 0)}, OLD {fe(rd, 1)} | each hop with the true "
           f"previous entity {f(rd, 4)} (all hops right {f(rd, 3)}) || {byh or 'no hops'} || EDIT NOT YET READ (control: OLD is right; n {len(ct)}): MULTI-HOP OLD {f(ct, 2)}, "

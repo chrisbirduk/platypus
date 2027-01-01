@@ -308,6 +308,13 @@ def ref_bind_report(model, cfg, dom_id, vis):
                 for j, (kind, _, ps) in enumerate(ch):
                     a = acc.setdefault((li, kind), {})
                     def put(k_, x_): a.setdefault(k_, []).append(x_)
+                    try:                                                        # 1 Jan kra208 FLATNESS: how alike all keys are (anisotropy = norm of the
+                        d_ = ps['dec']; Kh = F.normalize(K[j, :d_ + 1].float().view(d_ + 1, mh, -1), dim=-1)   #   mean unit key) and how flat a read at
+                        put('an', float(Kh.mean(0).norm(dim=-1).mean()))        #   the decision byte is (entropy of softmax(8 x cosine) over the
+                        if Q is not None:                                       #   earlier keys / log2 n: 1 = uniform blend, 0 = one key)
+                            qh = F.normalize(Q[j, d_].float().view(mh, -1), dim=-1); cs_ = torch.einsum('thd,hd->ht', Kh, qh)
+                            pa_ = (8.0 * cs_).softmax(-1); put('fl', float((-(pa_ * pa_.clamp_min(1e-12).log2()).sum(-1) / np.log2(max(2, d_ + 1))).mean()))
+                    except Exception: pass
                     if kind == 'name':
                         put('ks', cos(K[j, ps['rep']], K[j, ps['first']], mh) - cos(K[j, ps['rep']], K[j, ps['other']], mh))
                         put('vs', cos(V[j, ps['rep']], V[j, ps['first']], mh) - cos(V[j, ps['rep']], V[j, ps['other']], mh))
@@ -321,6 +328,7 @@ def ref_bind_report(model, cfg, dom_id, vis):
         model.train(was)
     nl = 1 + max([li for li, _ in acc] or [-1]); m_ = lambda li, kd, k_: (f"{np.mean(acc[(li, kd)][k_]):.2f}" if acc.get((li, kd), {}).get(k_) else '-')
     msg = ' | '.join(f"block {li + 1}: key sep {float(m_(li, 'name', 'ks')) if m_(li, 'name', 'ks') != '-' else 0:+.2f}, value sep {float(m_(li, 'name', 'vs')) if m_(li, 'name', 'vs') != '-' else 0:+.2f}, "
-                     f"routing name {m_(li, 'name', 'rt')} / pronoun {m_(li, 'pronoun', 'rt')}, pronoun key nearer its referent {m_(li, 'pronoun', 'pb')}" for li in range(nl))
+                     f"routing name {m_(li, 'name', 'rt')} / pronoun {m_(li, 'pronoun', 'rt')}, pronoun key nearer its referent {m_(li, 'pronoun', 'pb')}, "
+                     f"key anisotropy {m_(li, 'name', 'an')}, read flatness {m_(li, 'name', 'fl')}" for li in range(nl))
     print(f"  [TRUNK BINDING | visit {vis}] (kra205 readout; the behavioural minimal pairs, {len(items)} prefixes; routing 0.50 = chance, low = fetches the copy source) {msg}", flush=True)
     return acc
