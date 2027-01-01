@@ -134,6 +134,23 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
            + f" || TRANSITIVE (kra203, {'ON' if trn else 'readout'}): count rule with own notes counted through their grounds would hold back {len(held_t)} ({sh(held_t)})"
            + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else "")
            + f" || DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows {len(dok)} (probe-true {sh(dok)}), otherwise {len(dno)} (probe-true {sh(dno)})")
+    try:                                                                # 1 Jan kra208 SHAPE readout (no parsing): where the bridge sits in each premise.
+        shp = {}                                                        #   A real chain A-B-C has B after A in one premise and before C in the other; the
+        for c in pool:                                                  #   Percy Jackson false pass (two creators) has the bridge FIRST in both premises -
+            src = [int(i) for i in (c.get('src') or ())]                #   the contradiction check missed it (kra207 s5 visit 4: 'It is well known that
+            if len(src) < 2 or not all(0 <= i < len(S_.get('it', [])) for i in src[:2]): continue   #   Percy Jackson ...' parses to another subject)
+            sa, sc = S_['it'][src[0]]['s'], S_['it'][src[1]]['s']; Bb = str(c.get('B') or '').encode('latin-1', 'replace')
+            Ab, Cb = str(c.get('A') or '').encode('latin-1', 'replace'), str(c.get('C') or '').encode('latin-1', 'replace')
+            if not (Bb and Ab and Cb) or sa.find(Bb) < 0 or sa.find(Ab) < 0 or sc.find(Bb) < 0 or sc.find(Cb) < 0: kk = 'unplaced'
+            else:
+                fa, fc = sa.find(Bb) < sa.find(Ab), sc.find(Bb) < sc.find(Cb)
+                kk = 'chain' if fa != fc else ('bridge first in both' if fa else 'bridge last in both')
+            shp.setdefault(kk, []).append(c); c['gshape'] = kk
+        if shp:
+            msg += " || SHAPE (kra208 readout; passed+held, probe-true): " + ' | '.join(f"{k9} {len(v9)} ({sh(v9)})" for k9, v9 in sorted(shp.items()))
+            fpk = [c.get('gshape') for c in ok if tr and not tr(c)]
+            if fpk: msg += " ; false passes by shape: " + ', '.join(f"{k9} {fpk.count(k9)}" for k9 in sorted(set(fpk)))
+    except Exception as e9: msg += f" || SHAPE readout skipped ({type(e9).__name__})"
     if cmode:
         msg += (f" || CONTRADICTION (kra207, {'DECIDES: held' if cmode >= 2 else 'readout'}): premises giving one (subject, relation) two objects "
                 f"{len(cxl)} (probe-true {sh(cxl)})")

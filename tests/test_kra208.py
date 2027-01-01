@@ -137,3 +137,17 @@ def test_drop_at_once_frees_held_conclusions():
     cc = dict(c); cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2), S, [cc], set(), 3)
     assert not cc.get('freed')                                                 # off by default
     assert Config().inf_cons_gate_drop == 0
+
+
+def test_shape_readout_marks_the_percy_case():
+    from types import SimpleNamespace
+    from platypus.inference.consgate import cons_gate
+    it = [dict(s=b'It is well known that Percy Jackson was created by Simon Fuller.', k='real', d=0, w=1),
+          dict(s=b'Percy Jackson was created by Rick Riordan.', k='real', d=0, w=2)]
+    S = dict(it=it, rel={}, idx={}, conc=[], df={})
+    c = dict(A='Fuller', B='Percy', C='Riordan', src=(0, 1))
+    _, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1), S, [c], set(), 4)
+    assert 'SHAPE (kra208 readout' in msg and 'bridge first in both 1' in msg and c['gshape'] == 'bridge first in both'
+    it2 = [dict(s=b'Xavo is a child of Yuli.', k='real', d=0, w=1), dict(s=b'Yuli is a child of Zeno.', k='real', d=0, w=2)]
+    c2 = dict(A='Xavo', B='Yuli', C='Zeno', src=(0, 1)); cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1), dict(it=it2, rel={}, idx={}, conc=[], df={}), [c2], set(), 4)
+    assert c2['gshape'] == 'chain'
