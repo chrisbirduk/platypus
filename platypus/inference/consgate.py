@@ -104,8 +104,10 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
         c['gcx'] = cx
         if cx: cxl.append(c)
         kb = k * (2 if (bmode and c['gbdf'] is not None and c['gbdf'] > bx * dfl) else 1)   # a COMMON bridge (every token seen in > x * inf_df windows)
-        if bmode >= 2 and kb > k and not (bool(P) and min(sup) >= kb): held_b.append(c)    #   needs twice the support per premise (kra207, mode 2)
-        pc = bool(P) and min(sup) >= (kb if bmode >= 2 else k) and not (cmode >= 2 and cx)   # the count rule (kra207: never through a contradiction)
+        com9 = kb > k                                                   # 1 Jan kra208 mode 3: a common bridge is REFUSED (kra207 s5 visit 3: 'official language'
+        if bmode >= 3 and com9: held_b.append(c)                        #   premises are stated many times and cleared the doubled count; the 'bridge' is a
+        elif bmode >= 2 and com9 and not (bool(P) and min(sup) >= kb): held_b.append(c)    #   relation phrase, not an entity) / mode 2: twice the support
+        pc = bool(P) and min(sup) >= (kb if bmode >= 2 else k) and not (cmode >= 2 and cx) and not (bmode >= 3 and com9)   # the count rule (kra207: never through a contradiction)
         pu = bool(P) and all(p[0] >= k or (p[0] >= 1 and not p[1] and p[2] == 'live') for p in P)   # the uncontested rule
         pt = bool(src) and min(_tsup(S_, int(i), cache, cmap) for i in src) >= k   # the count rule with transitive support
         if trn and pt and not pc: resc.append(c)
@@ -144,16 +146,18 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
             by9 = {}
             for c in L9: by9.setdefault(bk(c), []).append(c)
             seg9.append(f"{nm9} " + (', '.join(f"{kk} {len(v)} ({sh(v)})" for kk, v in sorted(by9.items())) or 'none'))
-        msg += (f" || BRIDGE (kra207, {'DECIDES: a common bridge needs ' + str(2 * k) + ' per premise' if bmode >= 2 else 'readout'}; rare <= {dfl} windows, common > {bx * dfl:g}): "
+        msg += (f" || BRIDGE (kra207/208, {'DECIDES: a common bridge is refused' if bmode >= 3 else ('DECIDES: a common bridge needs ' + str(2 * k) + ' per premise' if bmode >= 2 else 'readout')}; rare <= {dfl} windows, common > {bx * dfl:g}): "
                 + ' | '.join(seg9) + (f" | held by the bridge rule {len(held_b)} ({sh(held_b)})" if bmode >= 2 else ''))
     try:                                                                # 31 Dec kra205 TIME READOUT: how long held conclusions wait, and whether waiting pays
         v_ = int(visit) if visit is not None else int(S_.get('_visit_now', 0)); okid = {id(c) for c in ok}; conf, hold = [], []
-        ttl = int(getattr(cfg, 'inf_cons_gate_ttl', 0) or 0); drop = []         #   kra205b s5: 6-8 held per sleep, all false; the 2 confirmed after 1-2 visits were false too
+        ttl = int(getattr(cfg, 'inf_cons_gate_ttl', 0) or 0); drop = []; dnow = int(getattr(cfg, 'inf_cons_gate_drop', 0) or 0); dropn = []         #   kra205b s5: 6-8 held per sleep, all false; the 2 confirmed after 1-2 visits were false too
         for c in pool:
             if id(c) in okid:
                 if 'hf' in c: conf.append((v_ - int(c['hf']), tr(c) if tr else None)); c['hconf'] = v_; del c['hf']
             else:
                 c.setdefault('hf', v_); hold.append((v_ - int(c['hf']), tr(c) if tr else None))
+                if dnow and mode == 1 and not c.get('freed'):                   # 1 Jan kra208 DROP AT ONCE: a held conclusion is freed in the same sleep
+                    c['freed'] = True; c['evicted'] = 'held back, dropped at once'; dropn.append(tr(c) if tr else None); continue   #   (kra205b + kra206: all 3 confirmed after waiting were false)
                 if ttl > 0 and mode == 1 and v_ - int(c['hf']) >= ttl and not c.get('freed'):   # 31 Dec kra206 TIME TO LIVE: an unconfirmed conclusion is dropped
                     c['freed'] = True; c['evicted'] = f'unconfirmed after {ttl} visit(s)'; drop.append(tr(c) if tr else None)
         H = S_.setdefault('cg_conf', []); H.extend(conf)
@@ -178,6 +182,7 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
                 f"{len(conf)} [{seg(conf)}] | all confirmations so far {len(H)} [{seg(H)}]"
                 + (f" || TIME TO LIVE (kra206, {ttl} visit(s)): DROPPED this sleep {len(drop)}" + (f" (probe-true {sum(1 for t in drop if t) / len(drop):.2f})" if drop and tr else '') + f", in all {S_.setdefault('_ttl_n', [0])[0] + len(drop)}" if ttl > 0 else ''))
         if ttl > 0: S_['_ttl_n'][0] += len(drop)
+        if dnow: msg += f" || DROPPED AT ONCE (kra208): {len(dropn)}" + (f" (probe-true {sum(1 for t in dropn if t) / len(dropn):.2f})" if (tr and dropn) else "")
         IT9 = S_.get('it') or []; nu9 = sum(1 for x in IT9 if 'lu' in x)
         msg += f" || SLEEP USE (kra207 readout): stored sentences ever used as a premise {nu9} of {len(IT9)} ({nu9 / max(1, len(IT9)):.1%}), this sleep {sum(1 for x in IT9 if x.get('lu') == v_)}"
     except Exception as e_: msg += f" || TIME readout skipped ({type(e_).__name__})"

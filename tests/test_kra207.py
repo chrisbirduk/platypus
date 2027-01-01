@@ -32,7 +32,7 @@ def test_readout_mode_does_not_change_decisions():
     from platypus.inference.consgate import cons_gate
     S, a, b = _store(5000); c = dict(A='Xavo', B='Yuli', C='Zeno', src=(a[0], b[0]))
     out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2, inf_cons_gate_bridge=1, inf_df=40), S, [c], set(), 2)
-    assert len(out) == 1 and 'BRIDGE (kra207, readout' in msg and "via 'Yuli' (bridge document frequency 5000)" in msg
+    assert len(out) == 1 and 'BRIDGE (kra207/208, readout' in msg and "via 'Yuli' (bridge document frequency 5000)" in msg
 
 
 def test_official_style_mquake_readout_is_wired():

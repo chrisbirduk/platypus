@@ -109,3 +109,31 @@ def test_why_unread_alias_needs_the_partner():
         assert _why_unread(S, b'Drazo', b'Quikaan')[0] == 'the name read only under another form'   # it does: an alias of the link
     finally:
         U._INF_NAME = old
+
+
+def test_bridge_mode3_refuses_common_bridges_even_with_support():
+    from types import SimpleNamespace
+    from platypus.inference.consgate import cons_gate
+    import tests.test_kra207 as T7
+    S, a, b = T7._store(5000)                                                  # common bridge, each premise stated twice
+    c = dict(A='Xavo', B='Yuli', C='Zeno', src=(a[0], b[0]))
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_bridge=2, inf_df=40), S, [dict(c)], set(), 2)
+    assert len(out) == 1                                                       # mode 2, k=1: 2 >= 2 per premise passes
+    S, a, b = T7._store(5000)
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_bridge=3, inf_df=40), S, [dict(c)], set(), 2)
+    assert out == [] and 'a common bridge is refused' in msg
+    S, a, b = T7._store(3)                                                     # rare bridge: passes in mode 3
+    out, _ = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_bridge=3, inf_df=40), S, [dict(c)], set(), 2)
+    assert len(out) == 1
+
+
+def test_drop_at_once_frees_held_conclusions():
+    from types import SimpleNamespace
+    from platypus.inference.consgate import cons_gate
+    c = dict(A='Xavo', B='Yuli', C='Zeno', src=(0, 1))
+    S = dict(it=[dict(s=b'Xavo is a child of Yuli.', k='real', d=0, w=1), dict(s=b'Yuli is a child of Zeno.', k='real', d=0, w=2)], rel={}, idx={}, conc=[], df={})
+    cc = dict(c); out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2, inf_cons_gate_drop=1), S, [cc], {('Xavo', 'Zeno')}, 3)
+    assert out == [] and cc.get('freed') and cc['evicted'] == 'held back, dropped at once' and 'DROPPED AT ONCE (kra208): 1' in msg
+    cc = dict(c); cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2), S, [cc], set(), 3)
+    assert not cc.get('freed')                                                 # off by default
+    assert Config().inf_cons_gate_drop == 0
