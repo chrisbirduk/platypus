@@ -38,4 +38,4 @@ def test_false_passes_are_logged_with_sources():
     a = [add('Xavo is a child of Yuli.', 1), add('Xavo is a child of Yuli.', 2)]; b = [add('Yuli is a child of Zeno.', 3), add('Yuli is a child of Zeno.', 4)]
     S = dict(it=it, rel=rel, idx={}, conc=[]); c = dict(A='Xavo', C='Zeno', src=(a[0], b[0]))
     out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=2), S, [c], set(), 2)
-    assert len(out) == 1 and "FALSE PASSES (kra206c) 1: Xavo -> Zeno from 'Xavo is a child of Yuli.' + 'Yuli is a child of Zeno.'" in msg
+    assert len(out) == 1 and "FALSE PASSES (kra206c) 1: Xavo -> Zeno via None (bridge document frequency None) from 'Xavo is a child of Yuli.' + 'Yuli is a child of Zeno.'" in msg

@@ -82,11 +82,20 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
     cmap = {}
     for c0 in (S_.get('conc') or []):
         if not c0.get('freed'): cmap.setdefault(f"So {c0['A']} is connected to {c0['C']}.".encode('latin-1', 'replace'), []).append(c0)
+    bmode = int(getattr(cfg, 'inf_cons_gate_bridge', 0) or 0); bx = float(getattr(cfg, 'inf_cons_gate_bridge_x', 4.0)); dfl = int(getattr(cfg, 'inf_df', 40))
+    df9 = S_.get('df') or {}; held_b = []
+    def bdf(c):                                                         # 1 Jan kra207 BRIDGE SPECIFICITY: the bridge's rarest token's document frequency
+        b_ = str(c.get('B') or '').strip()                              #   (a bridge holding any rare token - a name - is specific)
+        if not b_: return None
+        return min(int(df9.get(t_.encode('latin-1', 'replace'), 0)) for t_ in b_.split())
     for c in pool:                                                      #   mostly premises stated once)
         src = c.get('src') or ()
+        c['gbdf'] = bdf(c)
         P = [_premise(S_, int(i), cache) for i in src] if src else []
         sup = [p[0] for p in P]; c['gsup'] = min(sup) if sup else 0
-        pc = bool(P) and min(sup) >= k                                   # the count rule
+        kb = k * (2 if (bmode and c['gbdf'] is not None and c['gbdf'] > bx * dfl) else 1)   # a COMMON bridge (every token seen in > x * inf_df windows)
+        if bmode >= 2 and kb > k and not (bool(P) and min(sup) >= kb): held_b.append(c)    #   needs twice the support per premise (kra207, mode 2)
+        pc = bool(P) and min(sup) >= (kb if bmode >= 2 else k)          # the count rule
         pu = bool(P) and all(p[0] >= k or (p[0] >= 1 and not p[1] and p[2] == 'live') for p in P)   # the uncontested rule
         pt = bool(src) and min(_tsup(S_, int(i), cache, cmap) for i in src) >= k   # the count rule with transitive support
         if trn and pt and not pc: resc.append(c)
@@ -100,6 +109,9 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
     for c in pool:
         src = [int(i) for i in (c.get('src') or ())]
         (dok if (src and min(_docs(S_, i, cache) for i in src) >= 2) else dno).append(c)
+    for c in pool:                                                      # kra207: sleep use - a stored sentence used as a premise this sleep
+        for i in (c.get('src') or ()):
+            if int(i) < len(S_.get('it', [])): S_['it'][int(i)]['lu'] = int(visit) if visit is not None else 0
     tr = (lambda c: (c['A'], c['C']) in truth) if truth is not None else None
     sh = lambda L: (f"{sum(map(tr, L)) / len(L):.2f}" if (tr and L) else 'n/a')
     msg = (f"  [inference CONCLUSION REPLAY GATE] (kra200/202, inf_cons_gate {mode}: {'FILTERS' if mode == 1 else 'REPORT ONLY'}, rule {rule}) premises stated by >= {k} "
@@ -110,6 +122,17 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
            + f" || TRANSITIVE (kra203, {'ON' if trn else 'readout'}): count rule with own notes counted through their grounds would hold back {len(held_t)} ({sh(held_t)})"
            + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else "")
            + f" || DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows {len(dok)} (probe-true {sh(dok)}), otherwise {len(dno)} (probe-true {sh(dno)})")
+    if bmode:                                                           # kra207 BRIDGE readout: passed / held by bridge rarity, with the probe-true share
+        def bk(c):
+            v_ = c.get('gbdf')
+            return 'no bridge' if v_ is None else ('rare' if v_ <= dfl else ('mid' if v_ <= bx * dfl else 'common'))
+        seg9 = []
+        for nm9, L9 in (('PASS', ok), ('HELD', no)):
+            by9 = {}
+            for c in L9: by9.setdefault(bk(c), []).append(c)
+            seg9.append(f"{nm9} " + (', '.join(f"{kk} {len(v)} ({sh(v)})" for kk, v in sorted(by9.items())) or 'none'))
+        msg += (f" || BRIDGE (kra207, {'DECIDES: a common bridge needs ' + str(2 * k) + ' per premise' if bmode >= 2 else 'readout'}; rare <= {dfl} windows, common > {bx * dfl:g}): "
+                + ' | '.join(seg9) + (f" | held by the bridge rule {len(held_b)} ({sh(held_b)})" if bmode >= 2 else ''))
     try:                                                                # 31 Dec kra205 TIME READOUT: how long held conclusions wait, and whether waiting pays
         v_ = int(visit) if visit is not None else int(S_.get('_visit_now', 0)); okid = {id(c) for c in ok}; conf, hold = [], []
         ttl = int(getattr(cfg, 'inf_cons_gate_ttl', 0) or 0); drop = []         #   kra205b s5: 6-8 held per sleep, all false; the 2 confirmed after 1-2 visits were false too
@@ -125,12 +148,13 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
             fp9 = [c for c in ok if not tr(c)]
             try:
                 from platypus.inference.capability import cap_set; cap_set('false_pass', len(fp9))
+                cap_set('false_pass_common', sum(1 for c in fp9 if (c.get('gbdf') or 0) > float(getattr(cfg, 'inf_cons_gate_bridge_x', 4.0)) * int(getattr(cfg, 'inf_df', 40))))
             except Exception: pass
             if fp9:
                 ex9 = []
                 for c in fp9[:3]:
                     ss9 = [S_['it'][int(i)]['s'].decode('latin-1', 'replace')[:90] for i in (c.get('src') or ())[:2] if int(i) < len(S_['it'])]
-                    ex9.append(f"{c['A']} -> {c['C']} from " + ' + '.join(repr(x) for x in ss9))
+                    ex9.append(f"{c['A']} -> {c['C']} via {c.get('B')!r} (bridge document frequency {c.get('gbdf')}) from " + ' + '.join(repr(x) for x in ss9))
                 msg += f" || FALSE PASSES (kra206c) {len(fp9)}: " + ' | '.join(ex9)
         def seg(L):
             if not L: return '0'
@@ -141,5 +165,7 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
                 f"{len(conf)} [{seg(conf)}] | all confirmations so far {len(H)} [{seg(H)}]"
                 + (f" || TIME TO LIVE (kra206, {ttl} visit(s)): DROPPED this sleep {len(drop)}" + (f" (probe-true {sum(1 for t in drop if t) / len(drop):.2f})" if drop and tr else '') + f", in all {S_.setdefault('_ttl_n', [0])[0] + len(drop)}" if ttl > 0 else ''))
         if ttl > 0: S_['_ttl_n'][0] += len(drop)
+        IT9 = S_.get('it') or []; nu9 = sum(1 for x in IT9 if 'lu' in x)
+        msg += f" || SLEEP USE (kra207 readout): stored sentences ever used as a premise {nu9} of {len(IT9)} ({nu9 / max(1, len(IT9)):.1%}), this sleep {sum(1 for x in IT9 if x.get('lu') == v_)}"
     except Exception as e_: msg += f" || TIME readout skipped ({type(e_).__name__})"
     return (ok if mode == 1 else pool), msg

@@ -188,6 +188,16 @@ def mq_trunk_readout(model, cfg, vis, S_slot, seen):
         from platypus.inference.capability import cap_set
         if rd: cap_set('mq_new', float(np.mean([r[1] for r in rd]))); cap_set('mq_old', float(np.mean([r[2] for r in rd])))
     except Exception: pass
+    try:                                                                        # 1 Jan kra207 OFFICIAL-STYLE: the multi-hop QUESTION asked whole (MQuAKE's own
+        qa = ask([c['q'] + ' ' for c in CS], [c['d2'] if c['d2'] in seen else c['d'] for c in CS])   #   wording, no per-hop templates), greedy; MQuAKE's
+        ro = [(_hit(a, c['new']), _hit(a, c['old'])) for c, a in zip(CS, qa)]   #   multi-hop accuracy = the new answer (or an alias)
+        rdo = [x for x, c in zip(ro, CS) if c['d2'] in seen]; cto = [x for x, c in zip(ro, CS) if c['d2'] not in seen]
+        fo = lambda L, j: f"{np.mean([r[j] for r in L]):.2f}" if L else 'n/a'
+        from platypus.inference.capability import cap_set as _cs9
+        if rdo: _cs9('mq_off_new', float(np.mean([r[0] for r in rdo]))); _cs9('mq_off_old', float(np.mean([r[1] for r in rdo])))
+        print(f"  [MQuAKE OFFICIAL-STYLE | visit {vis + 1}] (kra207 readout) the multi-hop question asked whole, greedy || EDIT READ (n {len(rdo)}): NEW {fo(rdo, 0)}, OLD (stale) "
+              f"{fo(rdo, 1)} || EDIT NOT YET READ (n {len(cto)}): OLD {fo(cto, 1)}, NEW {fo(cto, 0)} || e.g. {CS[0]['q']!r} -> {qa[0][:40]!r}", flush=True)
+    except Exception as e9: print(f"  [MQuAKE OFFICIAL-STYLE | visit {vis + 1}] skipped ({type(e9).__name__}: {str(e9)[:100]})", flush=True)
     print(f"  [MQuAKE PORT, THE TRUNK'S OWN HOPS | visit {vis + 1}] {len(CS)} cases read; step by step from the subject on MQuAKE's clozes (relations given) || "
           f"EDIT READ (n {len(rd)}): MULTI-HOP NEW {f(rd, 1)}, OLD (stale) {f(rd, 2)} | the EDITED FACT alone NEW {fe(rd, 0)}, OLD {fe(rd, 1)} | each hop with the true "
           f"previous entity {f(rd, 4)} (all hops right {f(rd, 3)}) || {byh or 'no hops'} || EDIT NOT YET READ (control: OLD is right; n {len(ct)}): MULTI-HOP OLD {f(ct, 2)}, "
