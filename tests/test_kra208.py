@@ -92,3 +92,20 @@ def test_beam_readout_runs_on_a_fake_model(monkeypatch, capsys):
     MQ.mq_trunk_readout(SimpleNamespace(), cfg, 3, lambda s: s, {1, 2})
     out = capsys.readouterr().out
     assert '[MQuAKE BEAM OF 3 | visit 4]' in out and 'edit read n 1' in out and 'anywhere in the final beam 1.00' in out, out[-600:]
+
+
+def test_why_unread_alias_needs_the_partner():
+    from platypus.inference.audit import _why_unread
+    import platypus.inference.units as U
+    it = [dict(s=b'Drazobri met Quikaan.', w=1), dict(s=b'Latvia is small.', w=5)]
+    S = dict(it=it, idx={b'Drazobri': [0], b'Quikaan': [0], b'Latvia': [1]})
+    old = U._INF_NAME
+    class N:
+        @staticmethod
+        def findall(s): return [w for w in (b'Drazobri', b'Quikaan', b'Latvia') if w in s]
+    U._INF_NAME = N()
+    try:
+        assert _why_unread(S, b'Drazo', b'Latvia')[0].startswith('a similar-looking name')      # the long form never meets the link's partner
+        assert _why_unread(S, b'Drazo', b'Quikaan')[0] == 'the name read only under another form'   # it does: an alias of the link
+    finally:
+        U._INF_NAME = old

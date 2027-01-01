@@ -104,7 +104,19 @@ def _why_unread(S_, x_, y_, names_=None):
         if len(n_) >= 4:
             for k_ in (names_ if names_ is not None else ix_.keys()):
                 if isinstance(k_, bytes) and k_ != n_ and len(k_) >= 4 and (n_ in k_ or k_ in n_): al_ = k_; break
-        if al_ is not None: return ('the name read only under another form', f"{n_.decode('latin-1', 'replace')} ~ {al_.decode('latin-1', 'replace')}")
+        if al_ is not None:                                                     # kra208: an alias only when the two forms also share >= 2 partners
+            def _pt(m_):                                                         #   (invented names often overlap: Drazo / Drazobri are two people)
+                P_ = set()
+                for j_ in list(ix_.get(m_, []))[:64]:
+                    if 0 <= j_ < len(it_):
+                        from platypus.inference.units import _INF_NAME as _N9
+                        P_.update(w_ for w_ in _N9.findall(it_[j_]['s']) if w_ != m_)
+                return P_
+            other_ = x_ if n_ == y_ else y_
+            sh_ = ((_pt(al_) | {al_}) & ({other_} | _pt(other_))) - {n_}
+            if len(sh_) >= 2 or other_ in _pt(al_):
+                return ('the name read only under another form', f"{n_.decode('latin-1', 'replace')} ~ {al_.decode('latin-1', 'replace')}")
+            return ('a similar-looking name read (probably a different entity)', f"{n_.decode('latin-1', 'replace')} ~ {al_.decode('latin-1', 'replace')}")
         return ('a name never read (not in the stream yet)', n_.decode('latin-1', 'replace'))
     wx_ = {it_[j].get('w') for j in ix_.get(x_, []) if 0 <= j < len(it_)}; wy_ = {it_[j].get('w') for j in ix_.get(y_, []) if 0 <= j < len(it_)}
     if (wx_ & wy_) - {None}: return ('both in one window, never in one sentence (across sentences)', f"{x_.decode('latin-1', 'replace')} / {y_.decode('latin-1', 'replace')}")
