@@ -19,5 +19,5 @@ def cap_report(tag):
     f = lambda k, fmt='{:.2f}': (fmt.format(_CAP[k]) if isinstance(_CAP.get(k), (int, float)) else (_CAP.get(k) if _CAP.get(k) is not None else '-'))
     print(f"  [CAPABILITY SCORECARD | {tag}] (kra206c) who's who {f('who')} | pronouns {f('pronoun')} | read chains found {f('found_read')} ({f('n_read', '{}')} with both links read) | "
           f"backed answers {f('backed_read')} of them, accuracy when backed {f('backed_acc')} | three-hop found {f('three_found')} ({f('n_three', '{}')} with all links read) | "
-          f"edits multi-hop new {f('mq_new')} / stale {f('mq_old')} | MQuAKE official-style new {f('mq_off_new')} / stale {f('mq_off_old')} | false passes this sleep {f('false_pass', '{}')} (common bridge {f('false_pass_common', '{}')})", flush=True)
+          f"edits multi-hop new {f('mq_new')} / stale {f('mq_old')} | MQuAKE official-style new {f('mq_off_new')} / stale {f('mq_off_old')} | false passes this sleep {f('false_pass', '{}')} (common bridge {f('false_pass_common', '{}')}) | links never read: across sentences {f('unread_xsent')}, another name form {f('unread_alias')}", flush=True)
     _CAP.clear()

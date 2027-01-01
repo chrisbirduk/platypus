@@ -83,7 +83,7 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
     for c0 in (S_.get('conc') or []):
         if not c0.get('freed'): cmap.setdefault(f"So {c0['A']} is connected to {c0['C']}.".encode('latin-1', 'replace'), []).append(c0)
     bmode = int(getattr(cfg, 'inf_cons_gate_bridge', 0) or 0); bx = float(getattr(cfg, 'inf_cons_gate_bridge_x', 4.0)); dfl = int(getattr(cfg, 'inf_df', 40))
-    df9 = S_.get('df') or {}; held_b = []
+    df9 = S_.get('df') or {}; held_b = []; cmode = int(getattr(cfg, 'inf_cons_gate_contra', 0) or 0); cxl = []
     def bdf(c):                                                         # 1 Jan kra207 BRIDGE SPECIFICITY: the bridge's rarest token's document frequency
         b_ = str(c.get('B') or '').strip()                              #   (a bridge holding any rare token - a name - is specific)
         if not b_: return None
@@ -93,9 +93,17 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
         c['gbdf'] = bdf(c)
         P = [_premise(S_, int(i), cache) for i in src] if src else []
         sup = [p[0] for p in P]; c['gsup'] = min(sup) if sup else 0
+        cx = False                                                      # kra207 CONTRADICTION: two premises give one (subject, relation) of a single-valued
+        if cmode and len(src) >= 2:                                     #   relation two different objects - a conflict, not a chain
+            tp = [_INF_TRIP.search(S_['it'][int(i)]['s']) for i in src if 0 <= int(i) < len(S_.get('it', []))]; tp = [m_.groups() for m_ in tp if m_ is not None]
+            F9 = S_.get('_func')
+            cx = any(a_[0] == b_[0] and a_[1] == b_[1] and a_[2] != b_[2] and ((F9 or {}).get(a_[1], True) if F9 is not None else True)
+                     for j_, a_ in enumerate(tp) for b_ in tp[j_ + 1:])
+        c['gcx'] = cx
+        if cx: cxl.append(c)
         kb = k * (2 if (bmode and c['gbdf'] is not None and c['gbdf'] > bx * dfl) else 1)   # a COMMON bridge (every token seen in > x * inf_df windows)
         if bmode >= 2 and kb > k and not (bool(P) and min(sup) >= kb): held_b.append(c)    #   needs twice the support per premise (kra207, mode 2)
-        pc = bool(P) and min(sup) >= (kb if bmode >= 2 else k)          # the count rule
+        pc = bool(P) and min(sup) >= (kb if bmode >= 2 else k) and not (cmode >= 2 and cx)   # the count rule (kra207: never through a contradiction)
         pu = bool(P) and all(p[0] >= k or (p[0] >= 1 and not p[1] and p[2] == 'live') for p in P)   # the uncontested rule
         pt = bool(src) and min(_tsup(S_, int(i), cache, cmap) for i in src) >= k   # the count rule with transitive support
         if trn and pt and not pc: resc.append(c)
@@ -122,6 +130,9 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
            + f" || TRANSITIVE (kra203, {'ON' if trn else 'readout'}): count rule with own notes counted through their grounds would hold back {len(held_t)} ({sh(held_t)})"
            + (f"; RESCUED by it {len(resc)} (probe-true {sh(resc)})" if trn else "")
            + f" || DOCUMENTS (kra203 readout): both premises read in >= 2 distinct windows {len(dok)} (probe-true {sh(dok)}), otherwise {len(dno)} (probe-true {sh(dno)})")
+    if cmode:
+        msg += (f" || CONTRADICTION (kra207, {'DECIDES: held' if cmode >= 2 else 'readout'}): premises giving one (subject, relation) two objects "
+                f"{len(cxl)} (probe-true {sh(cxl)})")
     if bmode:                                                           # kra207 BRIDGE readout: passed / held by bridge rarity, with the probe-true share
         def bk(c):
             v_ = c.get('gbdf')

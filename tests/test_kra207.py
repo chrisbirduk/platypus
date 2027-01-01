@@ -39,3 +39,32 @@ def test_official_style_mquake_readout_is_wired():
     import inspect, platypus.inference.mquake as MQ
     src = inspect.getsource(MQ.mq_trunk_readout)
     assert "[MQuAKE OFFICIAL-STYLE" in src and "c['q'] + ' '" in src and "mq_off_new" in src
+
+
+def _conflict_store():
+    it = [dict(s=b'Percy Jackson was created by Simon Fuller.', k='real', d=0, w=1), dict(s=b'Percy Jackson was created by Simon Fuller.', k='real', d=0, w=2),
+          dict(s=b'Percy Jackson was created by Rick Riordan.', k='real', d=0, w=3), dict(s=b'Percy Jackson was created by Rick Riordan.', k='real', d=0, w=4)]
+    rel = {(b'Jackson', b'was created by'): {b'Simon': [0, 1], b'Rick': [2, 3]}}
+    return dict(it=it, rel=rel, idx={}, conc=[], df={}, _func={b'was created by': True})
+
+
+def test_contradiction_is_not_a_chain():
+    from platypus.inference.consgate import cons_gate
+    c = dict(A='Fuller', B='Jackson', C='Riordan', src=(0, 2))
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_contra=1), _conflict_store(), [dict(c)], set(), 4)
+    assert len(out) == 1 and 'CONTRADICTION (kra207, readout)' in msg and 'two objects 1' in msg      # readout only: decisions unchanged
+    out, msg = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_contra=2), _conflict_store(), [dict(c)], set(), 4)
+    assert out == [] and 'DECIDES: held' in msg
+    S = _conflict_store(); S['_func'] = {b'was created by': False}                                    # a relation with many objects: not a conflict
+    out, _ = cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_contra=2), S, [dict(c)], set(), 4)
+    assert len(out) == 1
+
+
+def test_why_unread_reasons():
+    from platypus.inference.audit import _why_unread
+    it = [dict(s=b'Rick Riordan wrote books.', w=1), dict(s=b'It follows Percy.', w=1), dict(s=b'Latvia is small.', w=5)]
+    S = dict(it=it, idx={b'Riordan': [0], b'Percy': [1], b'Latvia': [2], b'Sorbonnex': [2]})
+    assert _why_unread(S, b'Riordan', b'Percy')[0].startswith('both in one window')
+    assert _why_unread(S, b'Riordan', b'Latvia')[0] == 'both read, never in one window'
+    assert _why_unread(S, b'Zanzibar', b'Latvia')[0].startswith('a name never read')
+    assert _why_unread(S, b'Sorbonne', b'Latvia')[0] == 'the name read only under another form'

@@ -204,6 +204,8 @@ class Config:
     ngp=()                          # PRIVATE PER-DOMAIN N-GRAM ROWS, e.g. (2,3,4): each domain has its own small hashed n-gram tables whose vector is
     ngp_rows=4096
     inf_cons_gate_bridge=0          # 1 Jan kra207 (with inf_cons_gate): 1 = BRIDGE readout (passed / held by the bridge's rarity); 2 = a conclusion through a COMMON bridge
+    inf_cons_gate_contra=0          # 1 Jan kra207 (with inf_cons_gate): 1 = CONTRADICTION readout; 2 = a conclusion whose two premises give one (subject, relation)
+                                    #   of a relation learned single-valued two different objects is held (a conflict, not a chain)
     inf_cons_gate_bridge_x=4.0      #   (every bridge token seen in > x * inf_df windows) needs twice the support per premise
     inf_cons_gate_ttl=0             # 31 Dec kra206 MODEL CHANGE when > 0 (with inf_cons_gate 1): a conclusion held back this many visits without being confirmed is dropped (freed)
     inf_grad_harm_pu=0              # 31 Dec kra206 MODEL CHANGE when 1: the harm rule also switches off an old slot's PRIVATE TRUNK UNITS and resets them when that helps by the margin

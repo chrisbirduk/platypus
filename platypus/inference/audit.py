@@ -93,6 +93,24 @@ def _inf_prune(model,cfg,S_,allc_,S_slot,Lr_,filler,feats,rs_,dev_,beta_):
     t2_,t3_=_inf_truth(cfg); pr_=sum(1 for c_ in cand_ if (c_['A'],c_['C']) in t2_|t3_)
     return f" | PRUNED {len(cand_)} unused conclusions ({pr_} of them true probe chains; total pruned {sum(int(c_.get('pruned',False)) for c_ in allc_)} of {len(allc_)})"
 
+def _why_unread(S_, x_, y_, names_=None):
+    """1 Jan kra207 COVERAGE readout: why no stored sentence holds both names of a probe link. -> (reason, example)
+    a name never read | the name read only under another form (byte overlap with a stored name) | both names in one window but never in
+    one sentence (stated across sentences: pronouns, descriptions) | both read, never in one window"""
+    ix_ = S_.get('idx') or {}; it_ = S_.get('it') or []
+    miss = [n_ for n_ in (x_, y_) if not ix_.get(n_)]
+    if miss:
+        n_ = miss[0]; al_ = None
+        if len(n_) >= 4:
+            for k_ in (names_ if names_ is not None else ix_.keys()):
+                if isinstance(k_, bytes) and k_ != n_ and len(k_) >= 4 and (n_ in k_ or k_ in n_): al_ = k_; break
+        if al_ is not None: return ('the name read only under another form', f"{n_.decode('latin-1', 'replace')} ~ {al_.decode('latin-1', 'replace')}")
+        return ('a name never read (not in the stream yet)', n_.decode('latin-1', 'replace'))
+    wx_ = {it_[j].get('w') for j in ix_.get(x_, []) if 0 <= j < len(it_)}; wy_ = {it_[j].get('w') for j in ix_.get(y_, []) if 0 <= j < len(it_)}
+    if (wx_ & wy_) - {None}: return ('both in one window, never in one sentence (across sentences)', f"{x_.decode('latin-1', 'replace')} / {y_.decode('latin-1', 'replace')}")
+    return ('both read, never in one window', f"{x_.decode('latin-1', 'replace')} / {y_.decode('latin-1', 'replace')}")
+
+
 def _extract_why(S_,x_,y_):
     """30 Dec kra203 EXTRACTION AUDIT: (reason, example) for a link whose two names x_, y_ (bytes) share read sentences but no fact record.
     Reasons, first that applies over those sentences: a name never found as its own span (glued into a longer span / split into pieces),
@@ -192,6 +210,22 @@ def _inf_abstain_sources(S_,cr_,tag):
             if ex_.get('n'):
                 print(f"  [inference EXTRACTION AUDIT | {tag}] (kra203) {ex_['n']} links read but never recorded as a fact, by the first reason in their sentences: "
                       +" | ".join(f"{k_} {len(v_)} (e.g. {v_[0]})" for k_,v_ in sorted(ex_['why'].items(),key=lambda z_: -len(z_[1]))),flush=True)
+            try:                                                                # kra207 WHY NEVER READ: every unread link of an unfound two-hop chain
+                nm9_=[k_ for k_ in ix_.keys() if isinstance(k_,bytes)]; wy9_={}; nl9_=0
+                for r_ in cr_:
+                    k2_=frozenset((r_[4],r_[6]))
+                    if k2_ in cm_ or r_[4] not in pr0_: continue
+                    A_,B_,C_=[n_.encode('latin-1') for n_ in pr0_[r_[4]]['names'][:3]]
+                    for x_,y_ in ((A_,B_),(B_,C_)):
+                        if set(ix_.get(x_,[]))&set(ix_.get(y_,[])) or nl9_>=200: continue
+                        w9_=_why_unread(S_,x_,y_,nm9_); wy9_.setdefault(w9_[0],[]).append(w9_[1]); nl9_+=1
+                if nl9_:
+                    from platypus.inference.capability import cap_set as _cs9
+                    _cs9('unread_xsent',len(wy9_.get('both in one window, never in one sentence (across sentences)',[]))/nl9_)
+                    _cs9('unread_alias',len(wy9_.get('the name read only under another form',[]))/nl9_)
+                    print(f"  [inference WHY LINKS WERE NEVER READ | {tag}] (kra207) {nl9_} links of unfound two-hop chains with no sentence holding both names: "
+                          +" | ".join(f"{k_} {len(v_)} ({len(v_)/nl9_:.0%}; e.g. {v_[0]})" for k_,v_ in sorted(wy9_.items(),key=lambda z_: -len(z_[1]))),flush=True)
+            except Exception as e9_: print(f"  [inference WHY LINKS WERE NEVER READ | {tag}] skipped ({repr(e9_)[:120]})",flush=True)
             if nf_: print(f"  [inference TWO-HOP FUNNEL | {tag}] {nf_} unfound probe chains by the first stage lost (reading > recording > pairing > proposing): "
                           +" | ".join(f"{k_[2:]} {v_}" for k_,v_ in sorted(st_.items())),flush=True)
         except Exception as e_: print(f"  [inference TWO-HOP FUNNEL | {tag}] skipped ({repr(e_)[:120]})",flush=True)
