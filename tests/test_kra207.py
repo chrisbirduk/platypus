@@ -68,3 +68,18 @@ def test_why_unread_reasons():
     assert _why_unread(S, b'Riordan', b'Latvia')[0] == 'both read, never in one window'
     assert _why_unread(S, b'Zanzibar', b'Latvia')[0].startswith('a name never read')
     assert _why_unread(S, b'Sorbonne', b'Latvia')[0] == 'the name read only under another form'
+
+
+def test_contradiction_check_works_with_the_byte_reader_match(monkeypatch):
+    """GPU kra207 s6: the byte reader's match object has group() but not groups(); the gate crashed and replay went ungated"""
+    import platypus.inference.consgate as CG
+    from platypus.inference.bytenames import _BMatch
+    class T:
+        @staticmethod
+        def search(s):
+            w = s.rstrip(b'.').split(b' ')
+            return _BMatch([s, w[0] + b' ' + w[1], b' '.join(w[2:-2]), w[-2] + b' ' + w[-1]], [(0, len(s))] * 4)
+    monkeypatch.setattr(CG, '_INF_TRIP', T())
+    c = dict(A='Fuller', B='Jackson', C='Riordan', src=(0, 2))
+    out, msg = CG.cons_gate(SimpleNamespace(inf_cons_gate=1, inf_cons_gate_k=1, inf_cons_gate_contra=2), _conflict_store(), [dict(c)], set(), 4)
+    assert 'CONTRADICTION' in msg

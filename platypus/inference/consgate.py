@@ -97,7 +97,7 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
         sup = [p[0] for p in P]; c['gsup'] = min(sup) if sup else 0
         cx = False                                                      # kra207 CONTRADICTION: two premises give one (subject, relation) of a single-valued
         if cmode and len(src) >= 2:                                     #   relation two different objects - a conflict, not a chain
-            tp = [_INF_TRIP.search(S_['it'][int(i)]['s']) for i in src if 0 <= int(i) < len(S_.get('it', []))]; tp = [m_.groups() for m_ in tp if m_ is not None]
+            tp = [_INF_TRIP.search(S_['it'][int(i)]['s']) for i in src if 0 <= int(i) < len(S_.get('it', []))]; tp = [(m_.group(1), m_.group(2), m_.group(3)) for m_ in tp if m_ is not None]   # (the byte reader's match has group(), not groups())
             F9 = S_.get('_func')
             cx = any(a_[0] == b_[0] and a_[1] == b_[1] and a_[2] != b_[2] and ((F9 or {}).get(a_[1], True) if F9 is not None else True)
                      for j_, a_ in enumerate(tp) for b_ in tp[j_ + 1:])
