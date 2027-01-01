@@ -184,6 +184,10 @@ def mq_trunk_readout(model, cfg, vis, S_slot, seen):
     rd = [r for r in rows if r[0]['d2'] in seen]; ct = [r for r in rows if r[0]['d2'] not in seen]
     byh = ' | '.join(f"{h} hops (n {len(L)}): NEW {f(L, 1)}, OLD {f(L, 2)}" for h in (2, 3, 4) for L in [[r for r in rd if len(r[0]['T']) == h]] if L)
     ex = next((r for r in rd if r[1]), None) or (rd[0] if rd else None)
+    try:
+        from platypus.inference.capability import cap_set
+        if rd: cap_set('mq_new', float(np.mean([r[1] for r in rd]))); cap_set('mq_old', float(np.mean([r[2] for r in rd])))
+    except Exception: pass
     print(f"  [MQuAKE PORT, THE TRUNK'S OWN HOPS | visit {vis + 1}] {len(CS)} cases read; step by step from the subject on MQuAKE's clozes (relations given) || "
           f"EDIT READ (n {len(rd)}): MULTI-HOP NEW {f(rd, 1)}, OLD (stale) {f(rd, 2)} | the EDITED FACT alone NEW {fe(rd, 0)}, OLD {fe(rd, 1)} | each hop with the true "
           f"previous entity {f(rd, 4)} (all hops right {f(rd, 3)}) || {byh or 'no hops'} || EDIT NOT YET READ (control: OLD is right; n {len(ct)}): MULTI-HOP OLD {f(ct, 2)}, "

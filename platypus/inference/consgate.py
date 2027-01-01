@@ -121,6 +121,17 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
                 if ttl > 0 and mode == 1 and v_ - int(c['hf']) >= ttl and not c.get('freed'):   # 31 Dec kra206 TIME TO LIVE: an unconfirmed conclusion is dropped
                     c['freed'] = True; c['evicted'] = f'unconfirmed after {ttl} visit(s)'; drop.append(tr(c) if tr else None)
         H = S_.setdefault('cg_conf', []); H.extend(conf)
+        if tr:                                                          # 1 Jan kra206c FALSE PASSES: what the gate let through that is false, with its sources
+            fp9 = [c for c in ok if not tr(c)]
+            try:
+                from platypus.inference.capability import cap_set; cap_set('false_pass', len(fp9))
+            except Exception: pass
+            if fp9:
+                ex9 = []
+                for c in fp9[:3]:
+                    ss9 = [S_['it'][int(i)]['s'].decode('latin-1', 'replace')[:90] for i in (c.get('src') or ())[:2] if int(i) < len(S_['it'])]
+                    ex9.append(f"{c['A']} -> {c['C']} from " + ' + '.join(repr(x) for x in ss9))
+                msg += f" || FALSE PASSES (kra206c) {len(fp9)}: " + ' | '.join(ex9)
         def seg(L):
             if not L: return '0'
             by = {}

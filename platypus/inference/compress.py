@@ -442,6 +442,9 @@ def preq_bits(model, cfg, vals, seen_d, next_d, slot_of, S_, tag, nb=8):
                       + ", ".join(f"{x['tag']} {x['nxt']:.4f}" for x in L if x['nxt'] is not None) + (f" (mean {np.mean(pq):.4f})" if pq else '')
                       + " || old domains, held out, after reading: " + ", ".join(f"{x['tag']} {x['rd']:.4f}" for x in L if x['rd'] is not None)
                       + f" || memory: {len(idx)} names in the store index | {len(W9)} real-text links written, {kc9} kept as beliefs by bits (never taught)", flush=True)
+                try:
+                    from platypus.inference.capability import cap_report; cap_report(tag)      # kra206c: one line of what the model can do
+                except Exception: pass
             except Exception as e9:
                 _fail('inference.compress:mdl_ledger'); print(f"  [MDL LEDGER | {tag}] unavailable ({type(e9).__name__}: {e9})"[:200], flush=True)
         if mparts:                                                             # 15 Nov ALL-TEXT MEMORY (inf_kma): the model = trunk + gated memory on the same bytes

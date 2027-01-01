@@ -249,6 +249,11 @@ def ref_behave_report(model, cfg, dom_id, vis):
         for _ in halves: tot += lps[k] - lps[k + 1]; k += 2
         res.setdefault(kind, []).append(tot)
     msg = ' | '.join(f"{kd} {np.mean(np.array(v) > 0):.2f} / {np.mean(v):+.2f}" for kd, v in res.items())
+    try:
+        from platypus.inference.capability import cap_set
+        for kd, ck in (('name', 'who'), ('pronoun', 'pronoun')):
+            if res.get(kd): cap_set(ck, float(np.mean(np.array(res[kd]) > 0)))
+    except Exception: pass
     print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS | visit {vis}] (kra197 readout, after 2612.44217: decodable is not used) {n} pairs per kind, the same subject "
           f"string, the first sentence swapped so who is meant flips; share of pairs whose next-byte prediction of the OBJECT moves with the referent / mean "
           f"log-prob shift (nats): {msg} (name = positive control; 0.50 / 0 = not used)", flush=True)

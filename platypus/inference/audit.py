@@ -195,6 +195,35 @@ def _inf_abstain_sources(S_,cr_,tag):
             if nf_: print(f"  [inference TWO-HOP FUNNEL | {tag}] {nf_} unfound probe chains by the first stage lost (reading > recording > pairing > proposing): "
                           +" | ".join(f"{k_[2:]} {v_}" for k_,v_ in sorted(st_.items())),flush=True)
         except Exception as e_: print(f"  [inference TWO-HOP FUNNEL | {tag}] skipped ({repr(e_)[:120]})",flush=True)
+        try:                                                                    # 1 Jan kra206c CAPABILITY: chains the system COULD have found (links read)
+            from platypus.inference.capability import cap_set
+            ix_=S_['idx']; fp_=set(frozenset((f_['A'],f_['B'])) for f_ in S_.get('facts',[]))
+            rd_=lambda x_,y_: bool(set(ix_.get(x_,[]))&set(ix_.get(y_,[])))
+            nr_=fr_=br_=bw_=0
+            for i_,r_ in enumerate(cr_):
+                if r_[4] not in pr0_: continue
+                A_,B_,C_=[n_.encode('latin-1') for n_ in pr0_[r_[4]]['names'][:3]]
+                if not (rd_(A_,B_) and rd_(B_,C_)): continue
+                nr_+=1; fr_+=int(bool(fnd_[i_])); br_+=int(bool(cite_[i_] and ok_[i_])); bw_+=int(bool(cite_[i_] and not ok_[i_]))
+            t3_={}; n3_=f3_=0
+            for c_ in (_INF.get('probes') or []):                               # THREE-HOP FUNNEL: A-B-C-D probe chains by the first stage lost
+                nm_=c_.get('names') or []
+                if len(nm_)<4: continue
+                A_,B_,C_,D_=[n_.encode('latin-1') for n_ in nm_[:4]]; a_,b_,c2_,d_=nm_[:4]
+                if not rd_(A_,B_): s_='1 first link never read'
+                elif not rd_(B_,C_): s_='2 second link never read'
+                elif not rd_(C_,D_): s_='3 third link never read'
+                elif not all(frozenset(p_) in fp_ for p_ in ((a_,b_),(b_,c2_),(c2_,d_))): s_='4 all read, a link not recorded as a fact'
+                elif frozenset((a_,c2_)) not in cm_ and frozenset((b_,d_)) not in cm_: s_='5 facts recorded, no two-hop step concluded'
+                elif frozenset((a_,d_)) not in cm_: s_='6 a two-hop step concluded, end to end not'
+                else: s_='7 found end to end'
+                t3_[s_]=t3_.get(s_,0)+1
+                if s_[0] in '4567': n3_+=1; f3_+=int(s_[0]=='7')
+            cap_set('n_read',nr_); cap_set('found_read',fr_/nr_ if nr_ else None); cap_set('backed_read',br_/nr_ if nr_ else None)
+            cap_set('backed_acc',br_/(br_+bw_) if (br_+bw_) else None); cap_set('n_three',n3_); cap_set('three_found',f3_/n3_ if n3_ else None)
+            print(f"  [inference CAPABILITY, CHAINS WITH THEIR LINKS READ | {tag}] (kra206c) two-hop: {nr_} probe chains with both links read - found {fr_}, answered right "
+                  f"with a backing conclusion {br_}, backed but wrong {bw_} || THREE-HOP FUNNEL (first stage lost): "+(" | ".join(f"{k_[2:]} {v_}" for k_,v_ in sorted(t3_.items())) or 'no three-hop probes'),flush=True)
+        except Exception as e_: print(f"  [inference CAPABILITY, CHAINS WITH THEIR LINKS READ | {tag}] skipped ({repr(e_)[:120]})",flush=True)
         hp_={c_['names'][0]:bool(c_.get('hot')) for c_ in (_INF.get('probes') or [])}
         if any(hp_.values()):                                                   # FREQUENT ENTITIES: two-hop on chains whose names are frequent vs ordinary
             hb_={True:[0,0,0],False:[0,0,0]}
