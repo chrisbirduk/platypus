@@ -67,7 +67,7 @@ def inf_store_add(model,cfg,X,dom,mask=None):
         w2_=_re_inf.sub(rb'^[A-Za-z]*',b'',w_[1:] if mask is not None else w_)   # a word cut by the window start is not a name
         w2_=_re_inf.sub(rb'[A-Za-z]*$',b'',w2_)                                       #   nor one cut by the window end
         w2_=_re_inf.sub(rb'[A-Za-z]*\x00+[A-Za-z]*',b'. ',w2_)                       # blanked (unverified) runs: hard sentence breaks, adjacent word fragments dropped
-        pv_=None; ss_=_INF_SENT.split(w2_)
+        pv_=None; ss_=_INF_SENT.split(w2_); xs_=int(getattr(cfg,'inf_xsent_link',0) or 0) if mask is None else 0; pvx_=None; xf_=set()   # kra208 links across sentences
         if int(getattr(cfg,'inf_store_split_readout',0)) and _byt_:            # kra165d readout: learned sentence boundaries vs the [.!?] rule
             try:
                 from platypus.inference.bytenames import by_split_note; by_split_note(w2_, ss_)
@@ -88,7 +88,15 @@ def inf_store_add(model,cfg,X,dom,mask=None):
             if _RDR.get('on') and len(set(ns_))==1 and pv_ is not None and len(pv_)+len(s_)<300:   # MDL READER: a one-name sentence is stored with the
                 s0_=s_; s_=pv_+b' '+s_; ns_=_INF_NAME.findall(s_); pv_=s0_           #   sentence before it (a pronoun scheme may read it)
             else: pv_=s_ if ns_ else None
+            xj_=False
+            if xs_:                                                             # kra208 LINKS ACROSS SENTENCES, one candidate only: a one-name sentence whose
+                u_=set(ns_)                                                     #   subject is not that name, after a sentence naming ONE other entity
+                if len(u_)==1 and pvx_ is not None and len(set(pvx_[1]))==1 and set(pvx_[1])!=u_ and not s_.lstrip().startswith(ns_[0]) and len(pvx_[0])+len(s_)<300:
+                    s1_=pvx_[0]+b' '+s_; pvx_=(s_,ns_); s_=s1_; ns_=_INF_NAME.findall(s_); xj_=True
+                elif len(u_)==1: pvx_=(s_,ns_)
+                elif len(u_)>=2: pvx_=None                                      #   (two or more candidates: no link; a sentence with no name keeps the candidate)
             if len(set(ns_))<2 or len(s_)>300: continue
+            if xj_: xf_.add(len(cd_)); S_['xsent_n']=S_.get('xsent_n',0)+1
             cd_.append((s_,ns_))
         ok_=_sstore_gate(model,cfg,S_,cd_,int(dom)) if (cd_ and mask is None and int(getattr(cfg,'inf_sstore',0))) else None   # 13 Nov SURPRISE GATE
         for c_,(s_,ns_) in enumerate(cd_):
@@ -96,7 +104,8 @@ def inf_store_add(model,cfg,X,dom,mask=None):
             if S_.get('nlive',len(S_['it']))>=cap_:
                 if not int(getattr(cfg,'inf_store_roll',0)) or not _inf_store_evict(cfg,S_,model): continue   # ROLLING STORE: evict old unreferenced sentences
             S_['nlive']=S_.get('nlive',len(S_['it']))+1
-            i_=len(S_['it']); S_['it'].append({'s':s_,'d':int(dom),'k':'real' if mask is None else 'ver','dep':0,'v':int(model.__dict__.get('_visit',0)),'w':int(S_['nwin'])}); S_['new'].append(i_)   # kra203: 'w' = the window read (distinct documents)
+            i_=len(S_['it']); S_['it'].append({'s':s_,'d':int(dom),'k':'real' if mask is None else 'ver','dep':0,'v':int(model.__dict__.get('_visit',0)),'w':int(S_['nwin'])}); S_['new'].append(i_)   # kra203: 'w' = the window read
+            if c_ in xf_: S_['it'][i_]['x']=1                                   # kra208: joined across sentences (distinct documents)
             if _UNITS.get('all') and _UNITS.get('rdem'):                        # slot statistics: how often each word is an ARGUMENT vs inside a RELATION
                 for m4_ in _INF_TRIP.finditer(s_):
                     for w4_ in (m4_.group(1),m4_.group(3)): c4_=_UNITS['slotc'].setdefault(w4_,[0,0]); c4_[0]+=1

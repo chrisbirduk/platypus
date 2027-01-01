@@ -318,7 +318,7 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
                         for E in sv: E.weight.zero_()
                 done[sl] = done.get(sl, 0) + 1
             pu_ = ''
-            if int(getattr(cfg, 'inf_grad_harm_pu', 0)) and any(getattr(b, 'pu_out', None) is not None for b in model.blocks):
+            if int(getattr(cfg, 'inf_grad_harm_pu', 0)) and any(getattr(b, 'pu_out', None) is not None for b in model.blocks) and sl not in __import__('platypus.private', fromlist=['_PUOFF'])._PUOFF.get('perm', set()):
                 try:                                                            # 31 Dec kra206 PRIVATE TRUNK UNITS on harm: kra205b s5 - Gutenberg held out better with all
                     from platypus.private import _PUOFF                         #   private parts off by 0.053 / 0.075 / 0.050 (visits 3 / 5 / 6; kra203 0.061) while the
                     p0_ = _PUOFF['d']; _PUOFF['d'] = sl                         #   FiLM / n-gram test above found ~0: the slot's private trunk units had gone stale
@@ -330,7 +330,10 @@ def grad_harm(model, cfg, vals, seen_d, slot_of, cur_d, tag):
                             for b in model.blocks:
                                 if getattr(b, 'pu_out', None) is not None: b.pu_out[sl].zero_()
                         dp_ = model.__dict__.setdefault('_grad_reset_pu', {}); dp_[sl] = dp_.get(sl, 0) + 1
-                    pu_ = f", private units off {offp_:.3f}: {'RESET' if rp_ else 'kept'}"
+                        npm_ = int(getattr(cfg, 'inf_grad_harm_pu_perm', 0) or 0)   # 1 Jan kra208: after N resets the slot's private units are OFF FOR
+                        if npm_ > 0 and dp_[sl] >= npm_:                            #   GOOD (kra206 s5: reset at visits 3 and 4, refit to harm each time)
+                            _PUOFF.setdefault('perm', set()).add(sl); model.__dict__['_pu_perm'] = sorted(_PUOFF['perm'])
+                    pu_ = f", private units off {offp_:.3f}: {'RESET' if rp_ else 'kept'}" + (" (OFF FOR GOOD, kra208)" if sl in (_PUOFF.get('perm') or ()) else "")
                 except Exception as e7: pu_ = f", private units skipped ({type(e7).__name__})"
             out.append(f"{PILE_DOMAINS[d][:6]} (slot {sl}) {on:.3f} -> parts off {off:.3f}: {'RESET' if reset else 'kept'}{pu_}")
         if out: print(f"  [GRADUATE ON HARM | {tag}] (kra200) old domains, FiLM code and private n-grams off, on batches the reports do not use (margin {m}): " + " | ".join(out)

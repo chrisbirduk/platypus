@@ -83,7 +83,7 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
     for c0 in (S_.get('conc') or []):
         if not c0.get('freed'): cmap.setdefault(f"So {c0['A']} is connected to {c0['C']}.".encode('latin-1', 'replace'), []).append(c0)
     bmode = int(getattr(cfg, 'inf_cons_gate_bridge', 0) or 0); bx = float(getattr(cfg, 'inf_cons_gate_bridge_x', 4.0)); dfl = int(getattr(cfg, 'inf_df', 40))
-    df9 = S_.get('df') or {}; held_b = []; cmode = int(getattr(cfg, 'inf_cons_gate_contra', 0) or 0); cxl = []
+    df9 = S_.get('df') or {}; held_b = []; cmode = int(getattr(cfg, 'inf_cons_gate_contra', 0) or 0); cxl = []; xmode = int(getattr(cfg, 'inf_xsent_link', 0) or 0)
     def bdf(c):                                                         # 1 Jan kra207 BRIDGE SPECIFICITY: the bridge's rarest token's document frequency
         b_ = str(c.get('B') or '').strip()                              #   (a bridge holding any rare token - a name - is specific)
         if not b_: return None
@@ -92,6 +92,8 @@ def cons_gate(cfg, S_, pool, truth=None, visit=None):
         src = c.get('src') or ()
         c['gbdf'] = bdf(c)
         P = [_premise(S_, int(i), cache) for i in src] if src else []
+        if xmode >= 2 and P:                                            # kra208: a premise joined across sentences counts only when read in >= 2 windows
+            P = [((0,) + tuple(p_[1:])) if (0 <= int(i) < len(S_.get('it', [])) and S_['it'][int(i)].get('x') and _docs(S_, int(i), cache) < 2) else p_ for p_, i in zip(P, src)]
         sup = [p[0] for p in P]; c['gsup'] = min(sup) if sup else 0
         cx = False                                                      # kra207 CONTRADICTION: two premises give one (subject, relation) of a single-valued
         if cmode and len(src) >= 2:                                     #   relation two different objects - a conflict, not a chain

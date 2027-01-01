@@ -204,6 +204,11 @@ class Config:
     ngp=()                          # PRIVATE PER-DOMAIN N-GRAM ROWS, e.g. (2,3,4): each domain has its own small hashed n-gram tables whose vector is
     ngp_rows=4096
     inf_cons_gate_bridge=0          # 1 Jan kra207 (with inf_cons_gate): 1 = BRIDGE readout (passed / held by the bridge's rarity); 2 = a conclusion through a COMMON bridge
+    inf_alias=0                     # 1 Jan kra208 NAME MERGING (coverage prototype): 1 = readout, 2 = a short form and the ONE long form it starts or ends, sharing
+    inf_alias_k=2                   #   >= inf_alias_k partners, have their sentence lists joined in the name index
+    inf_xsent_link=0                # 1 Jan kra208 LINKS ACROSS SENTENCES (coverage prototype): 1 = store a one-name sentence joined to the sentence before it when that
+                                    #   names exactly one other entity; 2 = also, the gate counts such a premise only when read in >= 2 windows
+    inf_grad_harm_pu_perm=0         # 1 Jan kra208 (with inf_grad_harm_pu): after this many private-unit resets a slot's private trunk units are OFF FOR GOOD (0 = never)
     inf_cons_gate_contra=0          # 1 Jan kra207 (with inf_cons_gate): 1 = CONTRADICTION readout; 2 = a conclusion whose two premises give one (subject, relation)
                                     #   of a relation learned single-valued two different objects is held (a conflict, not a chain)
     inf_cons_gate_bridge_x=4.0      #   (every bridge token seen in > x * inf_df windows) needs twice the support per premise

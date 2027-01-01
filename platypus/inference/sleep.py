@@ -227,6 +227,15 @@ def _inf_sleep_body(model,cfg,t,ts,vals,olds_,S_slot):
         _RDR['on']=True; _RDR['v2']=int(getattr(cfg,'inf_reader',0))>=2; rl_=_rdr_update(cfg,_inf_store(model))   # (3 = v2 + core/modifier split)
         if rl_: print(rl_,flush=True)
     _tl0_=__import__('time').time()
+    if int(getattr(cfg,'inf_alias',0) or 0):                                    # 1 Jan kra208 NAME MERGING (coverage prototype)
+        try:
+            from platypus.inference.coverage import alias_apply
+            print(alias_apply(_inf_store(model),cfg,int(model.__dict__.get('_visit',0))),flush=True)
+        except Exception as e9_: print(f"  [inference NAME MERGING] skipped ({repr(e9_)[:120]})",flush=True)
+    if int(getattr(cfg,'inf_xsent_link',0) or 0):
+        S9_=_inf_store(model); n9_=sum(1 for x_ in S9_['it'] if x_.get('x'))
+        print(f"  [inference LINKS ACROSS SENTENCES | visit {int(model.__dict__.get('_visit',0))+1}] (kra208, inf_xsent_link {int(cfg.inf_xsent_link)}) records joined across sentences "
+              f"(one candidate only) {n9_} of {len(S9_['it'])} stored"+(" | the gate counts them only when read in >= 2 windows" if int(cfg.inf_xsent_link)>=2 else ""),flush=True)
     if int(getattr(cfg,'inf_disc',1)): new_,st_=inf_infer(model,cfg)
     else: new_,st_=[],{'bridges':0,'hub':0,'prop':0}; S_['new']=[]                 # sleep-order test: no co-occurrence discovery (REM links instead)
     t2_,t3_=_inf_truth(cfg)

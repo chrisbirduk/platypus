@@ -38,16 +38,17 @@ def xdg_mask(i,H,dev):
 _SLP={'n':[0,0]}
 _HCAP={'on':False,'h':None}                                              # cg-gate: capture of the head input (protected gate)
 _BUFDET={'on':False}                                                    # v9g: per-domain parameters detached (buffered windows)
-_PUOFF={'d':None}                                                        # cg19: domain whose private units are switched OFF
+_PUOFF={'d':None,'perm':set()}                                          # cg19: domain whose private units are switched OFF; kra208 'perm': slots off FOR GOOD
 def pu_term(b,hn,ns_=None):
-    r_=_pu_term0(b,hn,ns_); d_=_PUOFF['d']
-    if d_ is None or not torch.is_tensor(r_): return r_
+    r_=_pu_term0(b,hn,ns_); d_=_PUOFF['d']; P_=_PUOFF.get('perm') or set()
+    if (d_ is None and not P_) or not torch.is_tensor(r_): return r_
+    off_=set(P_)|({d_} if d_ is not None else set())
     tag=_XDG['rows'] if _XDG['rows'] is not None else _XDG['cur']
     if isinstance(tag,(list,tuple)):
         cur=_XDG['cur'] if _XDG['cur'] is not None else 0
-        m_=torch.tensor([0.0 if (t_ if t_ is not None else cur)==d_ else 1.0 for t_ in tag],device=r_.device,dtype=r_.dtype)
+        m_=torch.tensor([0.0 if (t_ if t_ is not None else cur) in off_ else 1.0 for t_ in tag],device=r_.device,dtype=r_.dtype)
         return r_*m_.view(-1,*([1]*(r_.dim()-1))) if m_.shape[0]==r_.shape[0] else r_
-    return r_*0.0 if tag==d_ else r_
+    return r_*0.0 if tag in off_ else r_
 def _pu_term0(b,hn,ns_=None):
     """private trunk units of each row's domain. LEAK FIX (pu_dream_grad False): DREAM rows use their domain's units with the parameters
     DETACHED - an old domain's private units are then trained only by its own real text (its visits). Otherwise every loss on the dream rows
