@@ -158,6 +158,18 @@ def _local_attn(k, v, mh, B, T, la_scale, la_rel, W, q=None, sg=None):
         out=torch.einsum('bnqk,bnkd->bnqd',Pm,Vc).reshape(BH,Tp,dh)[:,:T]
         return out.reshape(B,mh,T,dh).transpose(1,2).reshape(B,T,C)
 
+def _sharp_read(s, h, B, T):
+    """2 Jan kra209b: a block's sharp read (own projections), in row groups so no pass holds more than mix_query_chunk_mb of scores, over a
+    window of min(mix_sharp_window, T) positions - identical to the full window (no earlier position is further back) without padding short
+    rows to the full window (kra209 GPU: stored-sentence passes ran out of memory)."""
+    Hs=s.sh_H; Wn=max(1,min(int(s.sh_W),int(T))); q_=s.sh_q(h); k_=s.sh_k(h); v_=s.sh_v(h)
+    if _KQV['on']: s._shkq=(k_.detach().float(),q_.detach().float())
+    sg_=_SEG['s']; sg_=sg_ if (sg_ is not None and tuple(sg_.shape)==(B,T)) else None
+    n_=-(-int(T)//Wn); per=3*Hs*n_*Wn*(2*Wn+1)*4; lim=min(int(_QCHUNK.get('mb',1024)),256)*2**20   # at most 256 MB of scores a group
+    gs=B if lim<=0 else max(1,min(B,lim//max(1,per)))
+    o=[_local_attn(k_[r:r+gs],v_[r:r+gs],Hs,min(gs,B-r),T,s.sh_scale,s.sh_rel[:,:Wn],Wn,q=q_[r:r+gs],sg=sg_[r:r+gs] if sg_ is not None else None) for r in range(0,B,gs)]
+    return o[0] if len(o)==1 else torch.cat(o,0)
+
 _CHUNK={'C':0,'lp':None,'Cng':0,'B':None,'Bng':None}      # Cng: chunk for no-grad passes (bank targets: large batches, forward only)
 # ---- BLOCKED FULL-WY SOLVE (tensor-core GEMMs, no d x d states, no T x T tensors) ----
 _BLK={'prec':'tf32','emu':False}      # blocked solve: GEMM precision ('fp32' | 'tf32' | 'bf16'); emu = TF32 rounding emulated (CPU tests)
@@ -738,12 +750,14 @@ class DeltaBlock(nn.Module):
             if getattr(s,'mk',0)>0:                                            #   delta blocks never copy; one attention block with a separate query
                 w=torch.zeros(s.d_state,1,s.mk,device=dev); w[:,0,-1]=1.0; s.conv_q=nn.Parameter(w)   #   copies (random string 4.81 -> 0.15 bits)
     def setup_sharp(s, cfg):
-        """2 Jan kra209 SHARP READ beside the delta-rule read (cfg.mix_sharp_blocks): the same keys, values and query, read by a softmax over
-        the previous mix_sharp_window positions (sliding-window attention with a null slot, as the C2 mixer) and added to the delta read with
-        a per-head gain that starts at zero, so the block starts out unchanged."""
-        s.sharp=True; s.sh_W=int(getattr(cfg,'mix_sharp_window',256)); mh=getattr(s,'mh',1); dev=s.Wk.weight.device
-        s.sh_scale=nn.Parameter(torch.full((mh,),math.log(8.0),device=dev)); s.sh_rel=nn.Parameter(torch.zeros(mh,s.sh_W,device=dev))
-        s.sh_gain=nn.Parameter(torch.zeros(mh,device=dev))
+        """2 Jan kra209 / kra209b SHARP READ beside the delta-rule read (cfg.mix_sharp_blocks): its own small query / key / value projections
+        (mix_sharp_dim wide, mix_sharp_heads heads), a softmax over the previous mix_sharp_window positions (sliding-window attention with a
+        null slot, as the C2 mixer), and an output projection into the state that starts at ZERO, so the block starts out unchanged."""
+        s.sharp=True; s.sh_W=int(getattr(cfg,'mix_sharp_window',256)); dev=s.Wk.weight.device
+        Hs=max(1,int(getattr(cfg,'mix_sharp_heads',4))); Ds=max(Hs,int(getattr(cfg,'mix_sharp_dim',256))//Hs*Hs); s.sh_H,s.sh_D=Hs,Ds
+        s.sh_q=nn.Linear(s.d_model,Ds,bias=False).to(dev); s.sh_k=nn.Linear(s.d_model,Ds,bias=False).to(dev); s.sh_v=nn.Linear(s.d_model,Ds,bias=False).to(dev)
+        s.sh_o=nn.Linear(Ds,s.d_state,bias=False).to(dev); s.sh_o.weight.data.zero_()
+        s.sh_scale=nn.Parameter(torch.full((Hs,),math.log(8.0),device=dev)); s.sh_rel=nn.Parameter(torch.zeros(Hs,s.sh_W,device=dev))
     def setup_nov(s, cfg):
         """NOVELTY RESERVE: nov_pool closed MLP slices (zero-init output: opening one does not change the function)."""
         k=max(1,int(round(2*cfg.d_model*cfg.init_mlp_mult*cfg.nov_frac))); dev=s.Wv.weight.device
@@ -822,7 +836,6 @@ class DeltaBlock(nn.Module):
             k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
             if mq: q=s._conv(q,s.conv_q)
         if _KQV['on']: _KQV['out'].append((mh,k.detach().float(),v.detach().float(),q.detach().float() if q is not None else None))   # 31 Dec kra205 READOUT (trunk binding)
-        k_sh=k                                                                  # 2 Jan kra209: the sharp read uses the keys before any aligned / dual edit
         if q is not None and getattr(s,'align',False):                          # 29 Dec kra198 ALIGNED WRITE (Falcon, arXiv 2608.27763): the memory is written with the
             k=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1)                 #   PREFIX-ALIGNED pair (k_{t-1}, v_t) and read after the write with the query, S_t q_t,
             rm_=_RESET_M()                                                      #   so the fast memory learns the next-step map it is read for. Local toy, the GPU's own
@@ -874,10 +887,11 @@ class DeltaBlock(nn.Module):
         if s.training and getattr(s,'_surp_on',False):                          # SURPRISE: memory prediction-error ratio (no GPU sync)
             with torch.no_grad():
                 n_=getattr(s,'_nstat',None); vf=v[:n_].float(); s._surp_now=((vf-out[:n_])**2).mean()/(vf.pow(2).mean()+1e-12)
-        if getattr(s,'sharp',False):                                            # 2 Jan kra209 SHARP READ beside the delta read (gain starts at zero)
-            sg_=_SEG['s']; sg_=sg_ if (sg_ is not None and tuple(sg_.shape)==(B,T)) else None
-            o_sh=_local_attn(k_sh,v,mh,B,T,s.sh_scale,s.sh_rel,s.sh_W,q=q,sg=sg_)
-            out=out+(s.sh_gain.float().repeat_interleave(out.shape[-1]//mh)*o_sh.float()).to(out.dtype)
+        if getattr(s,'sharp',False):                                            # 2 Jan kra209b SHARP READ beside the delta read (output starts at zero)
+            y_=s.sh_o(_sharp_read(s,h,B,T)).float()
+            if y_.shape[-1]<out.shape[-1]: y_=F.pad(y_,(0,out.shape[-1]-y_.shape[-1]))
+            if _KQV['on']: s._shshare=float((y_.norm(dim=-1)/(out.float().norm(dim=-1)+1e-6)).mean())   # readout: its size against the delta read
+            out=out+y_.to(out.dtype)
         return out
     def write_route(s, aff):
         """Write-routing gate: a unit accepts writes from content whose distinctness matches its

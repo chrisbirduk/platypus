@@ -1672,6 +1672,9 @@ class Config:
                                     #   block, name routing in blocks 2-3 below chance); a softmax keeps the candidates apart and commits at the
                                     #   query. Local toy (sharp2, 3 seeds): copy rate -0.05 / -0.05 / -0.07, held-out bits better on all three,
                                     #   pronoun use -0.16. The window keeps the memory bounded (lifelong streams)
+    mix_sharp_dim=256               # 2 Jan kra209b: the sharp read has its OWN small query / key / value projections of this width (split into
+    mix_sharp_heads=4               #   mix_sharp_heads heads) and a zero-initialised output projection into the state (kra209 read at the full
+                                    #   state width: a 256-position ring of 1088-wide keys per dream row ran the GPU out of memory)
     parallel_block=False           # C3 - PARALLEL BLOCKS: the MLP reads the block input (its own LayerNorm) instead of the mixer's output
     state_spec_diag=()              # DIAGNOSTIC (evaluation only), at the end of these visits (dom ids): spectrum of each block's recurrent
     state_spec_ranks=(2,4,8,16,32)

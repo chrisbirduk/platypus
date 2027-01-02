@@ -315,12 +315,14 @@ def ref_bind_report(model, cfg, dom_id, vis):
                         if Q is not None:                                       #   earlier keys / log2 n: 1 = uniform blend, 0 = one key)
                             qh = F.normalize(Q[j, d_].float().view(mh, -1), dim=-1); cs_ = torch.einsum('thd,hd->ht', Kh, qh)
                             pa_ = (8.0 * cs_).softmax(-1); put('fl', float((-(pa_ * pa_.clamp_min(1e-12).log2()).sum(-1) / np.log2(max(2, d_ + 1))).mean()))
-                            b_ = dblk[li] if li < len(dblk) else None                 # 2 Jan kra209: the SHARP READ's own flatness at the decision
-                            if getattr(b_, 'sharp', False) and d_ > 0:                #   byte (learned sharpness, the window before it) and its gain
-                                lo_ = max(0, d_ - int(b_.sh_W)); sc2 = b_.sh_scale.detach().float().exp().to(Kh.device)
-                                pb_ = (sc2[:, None] * torch.einsum('thd,hd->ht', Kh[lo_:d_], qh)).softmax(-1)
+                            b_ = dblk[li] if li < len(dblk) else None                 # 2 Jan kra209b: the SHARP READ's own flatness at the decision
+                            if getattr(b_, 'sharp', False) and d_ > 0 and getattr(b_, '_shkq', None) is not None:   #   byte (its own keys and query, learned
+                                Ks_, Qs_ = b_._shkq; Hs_ = int(b_.sh_H); lo_ = max(0, d_ - int(b_.sh_W))              #   sharpness, the window before it) and
+                                ks_ = F.normalize(Ks_[j, lo_:d_].float().view(d_ - lo_, Hs_, -1), dim=-1)            #   its size against the delta read
+                                qs_ = F.normalize(Qs_[j, d_].float().view(Hs_, -1), dim=-1); sc2 = b_.sh_scale.detach().float().exp().to(ks_.device)
+                                pb_ = (sc2[:, None] * torch.einsum('thd,hd->ht', ks_, qs_)).softmax(-1)
                                 put('fs', float((-(pb_ * pb_.clamp_min(1e-12).log2()).sum(-1) / np.log2(max(2, d_ - lo_))).mean()))
-                                put('sg', float(b_.sh_gain.detach().abs().mean()))
+                                put('sg', float(getattr(b_, '_shshare', 0.0)))
                     except Exception: pass
                     if kind == 'name':
                         put('ks', cos(K[j, ps['rep']], K[j, ps['first']], mh) - cos(K[j, ps['rep']], K[j, ps['other']], mh))
@@ -337,6 +339,6 @@ def ref_bind_report(model, cfg, dom_id, vis):
     msg = ' | '.join(f"block {li + 1}: key sep {float(m_(li, 'name', 'ks')) if m_(li, 'name', 'ks') != '-' else 0:+.2f}, value sep {float(m_(li, 'name', 'vs')) if m_(li, 'name', 'vs') != '-' else 0:+.2f}, "
                      f"routing name {m_(li, 'name', 'rt')} / pronoun {m_(li, 'pronoun', 'rt')}, pronoun key nearer its referent {m_(li, 'pronoun', 'pb')}, "
                      f"key anisotropy {m_(li, 'name', 'an')}, read flatness {m_(li, 'name', 'fl')}"
-                     + (f", sharp read flatness {m_(li, 'name', 'fs')} (gain {m_(li, 'name', 'sg')})" if acc.get((li, 'name'), {}).get('fs') else '') for li in range(nl))
+                     + (f", sharp read flatness {m_(li, 'name', 'fs')} (size against the delta read {m_(li, 'name', 'sg')})" if acc.get((li, 'name'), {}).get('fs') else '') for li in range(nl))
     print(f"  [TRUNK BINDING | visit {vis}] (kra205 readout; the behavioural minimal pairs, {len(items)} prefixes; routing 0.50 = chance, low = fetches the copy source) {msg}", flush=True)
     return acc
