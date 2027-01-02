@@ -1664,7 +1664,15 @@ class Config:
     lattn_window=32                 #   scale x cos(k_t, k_j) + a learned relative-position bias per head, plus a null slot (can read nothing)
     lattn_query=0                   #   3 Dec kra70 HYBRID TRUNK: 1 = a SEPARATE query projection in the attention blocks (starts as a copy of
                                     #   the key projection); with the key reading (0, C2) attention cannot easily form a copying circuit
-    parallel_block=False            # C3 - PARALLEL BLOCKS: the MLP reads the block input (its own LayerNorm) instead of the mixer's output
+    mix_sharp_blocks=()             # 2 Jan kra209 SHARP READ beside the delta-rule read in these blocks (0-based): a softmax over the block's OWN
+    mix_sharp_window=256            #   keys of the previous mix_sharp_window positions (learned sharpness per head, start 8 x cosine; learned
+                                    #   relative bias; a null slot), read with the block's query, added to the delta read through a per-head gain
+                                    #   that starts at ZERO (the block starts out computing exactly the plain mixer). The delta read is a
+                                    #   weighted BLEND of every write, so repeated names dominate (GPU kra208: read flatness 0.86-0.91 in every
+                                    #   block, name routing in blocks 2-3 below chance); a softmax keeps the candidates apart and commits at the
+                                    #   query. Local toy (sharp2, 3 seeds): copy rate -0.05 / -0.05 / -0.07, held-out bits better on all three,
+                                    #   pronoun use -0.16. The window keeps the memory bounded (lifelong streams)
+    parallel_block=False           # C3 - PARALLEL BLOCKS: the MLP reads the block input (its own LayerNorm) instead of the mixer's output
     state_spec_diag=()              # DIAGNOSTIC (evaluation only), at the end of these visits (dom ids): spectrum of each block's recurrent
     state_spec_ranks=(2,4,8,16,32)
     state_spec_rows=16

@@ -39,6 +39,7 @@ class Model(nn.Module):
             b.gate_ln=cfg.gate_ln; b.setup_mixer(cfg)
             if li_ in tuple(cfg.mix_local_blocks or ()): b.setup_local(cfg)
             if li_ in tuple(cfg.lattn_blocks or ()): b.setup_lattn(cfg)
+            if li_ in tuple(getattr(cfg,'mix_sharp_blocks',()) or ()): b.setup_sharp(cfg)   # 2 Jan kra209 sharp read beside the delta read
             b.parallel=bool(cfg.parallel_block); b._ddrive_on=cfg.gate_dream_relax>0
         sz=cfg.ngram_size if isinstance(cfg.ngram_size,(tuple,list)) else [cfg.ngram_size]*len(cfg.ngram_emb)
         s.ngram=nn.ModuleList([nn.Embedding(int(z),cfg.d_model) for z in sz]); s.ngram.ns=tuple(int(n) for n in cfg.ngram_emb)

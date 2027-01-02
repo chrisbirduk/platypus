@@ -294,6 +294,7 @@ def ref_bind_report(model, cfg, dom_id, vis):
     dev = next(model.parameters()).device; was = model.training; model.eval()
     sv = _carry_save(); _CARRY.update(on=False, st={}, new={}); sc = _XDG['cur']; _XDG['cur'] = int(dom_id); kf0 = _KF.get('on', False); _KF['on'] = False
     ngc = model.__dict__.pop('_ng_cur', None); acc = {}
+    dblk = [b_ for b_ in model.blocks if not getattr(b_, 'loc', False) and not getattr(b_, 'lattn', False)]   # blocks that log keys (delta mixers)
     def cos(a, b, mh):
         a = a.view(mh, -1); b = b.view(mh, -1); return float(F.cosine_similarity(a, b, dim=-1).mean())
     try:
@@ -314,6 +315,12 @@ def ref_bind_report(model, cfg, dom_id, vis):
                         if Q is not None:                                       #   earlier keys / log2 n: 1 = uniform blend, 0 = one key)
                             qh = F.normalize(Q[j, d_].float().view(mh, -1), dim=-1); cs_ = torch.einsum('thd,hd->ht', Kh, qh)
                             pa_ = (8.0 * cs_).softmax(-1); put('fl', float((-(pa_ * pa_.clamp_min(1e-12).log2()).sum(-1) / np.log2(max(2, d_ + 1))).mean()))
+                            b_ = dblk[li] if li < len(dblk) else None                 # 2 Jan kra209: the SHARP READ's own flatness at the decision
+                            if getattr(b_, 'sharp', False) and d_ > 0:                #   byte (learned sharpness, the window before it) and its gain
+                                lo_ = max(0, d_ - int(b_.sh_W)); sc2 = b_.sh_scale.detach().float().exp().to(Kh.device)
+                                pb_ = (sc2[:, None] * torch.einsum('thd,hd->ht', Kh[lo_:d_], qh)).softmax(-1)
+                                put('fs', float((-(pb_ * pb_.clamp_min(1e-12).log2()).sum(-1) / np.log2(max(2, d_ - lo_))).mean()))
+                                put('sg', float(b_.sh_gain.detach().abs().mean()))
                     except Exception: pass
                     if kind == 'name':
                         put('ks', cos(K[j, ps['rep']], K[j, ps['first']], mh) - cos(K[j, ps['rep']], K[j, ps['other']], mh))
@@ -329,6 +336,7 @@ def ref_bind_report(model, cfg, dom_id, vis):
     nl = 1 + max([li for li, _ in acc] or [-1]); m_ = lambda li, kd, k_: (f"{np.mean(acc[(li, kd)][k_]):.2f}" if acc.get((li, kd), {}).get(k_) else '-')
     msg = ' | '.join(f"block {li + 1}: key sep {float(m_(li, 'name', 'ks')) if m_(li, 'name', 'ks') != '-' else 0:+.2f}, value sep {float(m_(li, 'name', 'vs')) if m_(li, 'name', 'vs') != '-' else 0:+.2f}, "
                      f"routing name {m_(li, 'name', 'rt')} / pronoun {m_(li, 'pronoun', 'rt')}, pronoun key nearer its referent {m_(li, 'pronoun', 'pb')}, "
-                     f"key anisotropy {m_(li, 'name', 'an')}, read flatness {m_(li, 'name', 'fl')}" for li in range(nl))
+                     f"key anisotropy {m_(li, 'name', 'an')}, read flatness {m_(li, 'name', 'fl')}"
+                     + (f", sharp read flatness {m_(li, 'name', 'fs')} (gain {m_(li, 'name', 'sg')})" if acc.get((li, 'name'), {}).get('fs') else '') for li in range(nl))
     print(f"  [TRUNK BINDING | visit {vis}] (kra205 readout; the behavioural minimal pairs, {len(items)} prefixes; routing 0.50 = chance, low = fetches the copy source) {msg}", flush=True)
     return acc

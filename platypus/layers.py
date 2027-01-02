@@ -737,6 +737,13 @@ class DeltaBlock(nn.Module):
             s.Wq=nn.Linear(s.d_model,s.d_state,bias=False).to(dev); s.Wq.weight.data.copy_(s.Wk.weight.data)   # Local test (qk_test, 10k steps): tied
             if getattr(s,'mk',0)>0:                                            #   delta blocks never copy; one attention block with a separate query
                 w=torch.zeros(s.d_state,1,s.mk,device=dev); w[:,0,-1]=1.0; s.conv_q=nn.Parameter(w)   #   copies (random string 4.81 -> 0.15 bits)
+    def setup_sharp(s, cfg):
+        """2 Jan kra209 SHARP READ beside the delta-rule read (cfg.mix_sharp_blocks): the same keys, values and query, read by a softmax over
+        the previous mix_sharp_window positions (sliding-window attention with a null slot, as the C2 mixer) and added to the delta read with
+        a per-head gain that starts at zero, so the block starts out unchanged."""
+        s.sharp=True; s.sh_W=int(getattr(cfg,'mix_sharp_window',256)); mh=getattr(s,'mh',1); dev=s.Wk.weight.device
+        s.sh_scale=nn.Parameter(torch.full((mh,),math.log(8.0),device=dev)); s.sh_rel=nn.Parameter(torch.zeros(mh,s.sh_W,device=dev))
+        s.sh_gain=nn.Parameter(torch.zeros(mh,device=dev))
     def setup_nov(s, cfg):
         """NOVELTY RESERVE: nov_pool closed MLP slices (zero-init output: opening one does not change the function)."""
         k=max(1,int(round(2*cfg.d_model*cfg.init_mlp_mult*cfg.nov_frac))); dev=s.Wv.weight.device
@@ -815,6 +822,7 @@ class DeltaBlock(nn.Module):
             k=s._conv(k,s.conv_k); v=s._conv(v,s.conv_v)
             if mq: q=s._conv(q,s.conv_q)
         if _KQV['on']: _KQV['out'].append((mh,k.detach().float(),v.detach().float(),q.detach().float() if q is not None else None))   # 31 Dec kra205 READOUT (trunk binding)
+        k_sh=k                                                                  # 2 Jan kra209: the sharp read uses the keys before any aligned / dual edit
         if q is not None and getattr(s,'align',False):                          # 29 Dec kra198 ALIGNED WRITE (Falcon, arXiv 2608.27763): the memory is written with the
             k=torch.cat([torch.zeros_like(k[:,:1]),k[:,:-1]],1)                 #   PREFIX-ALIGNED pair (k_{t-1}, v_t) and read after the write with the query, S_t q_t,
             rm_=_RESET_M()                                                      #   so the fast memory learns the next-step map it is read for. Local toy, the GPU's own
@@ -866,6 +874,10 @@ class DeltaBlock(nn.Module):
         if s.training and getattr(s,'_surp_on',False):                          # SURPRISE: memory prediction-error ratio (no GPU sync)
             with torch.no_grad():
                 n_=getattr(s,'_nstat',None); vf=v[:n_].float(); s._surp_now=((vf-out[:n_])**2).mean()/(vf.pow(2).mean()+1e-12)
+        if getattr(s,'sharp',False):                                            # 2 Jan kra209 SHARP READ beside the delta read (gain starts at zero)
+            sg_=_SEG['s']; sg_=sg_ if (sg_ is not None and tuple(sg_.shape)==(B,T)) else None
+            o_sh=_local_attn(k_sh,v,mh,B,T,s.sh_scale,s.sh_rel,s.sh_W,q=q,sg=sg_)
+            out=out+(s.sh_gain.float().repeat_interleave(out.shape[-1]//mh)*o_sh.float()).to(out.dtype)
         return out
     def write_route(s, aff):
         """Write-routing gate: a unit accepts writes from content whose distinctness matches its
