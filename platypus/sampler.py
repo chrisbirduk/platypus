@@ -14,7 +14,7 @@ from platypus.layers import (
 
 
 # ---------------- PERFORMANCE: FROZEN TEACHERS, STACKED TEACHER PASS, RECURRENT DREAM SAMPLER ----------------
-_TEACH_DROP=('_pg','_pg_maha','_bstat','_uh','_um','_probe')
+_TEACH_DROP=('_pg','_pg_maha','_bstat','_uh','_um','_probe','_shkq','_shshare')   # kra209c: readout caches of the sharp read
 
 @torch.no_grad()
 def _frozen_blocks(model, subs):
@@ -206,7 +206,7 @@ def _lattn_ring(b, k, v, q, st, Bn):
             st['K']=torch.zeros(R,Wn,dh,device=dev); st['V']=torch.zeros(R,Wn,dh,device=dev)
             st['P']=torch.full((Wn,),-1,dtype=torch.long,device=dev); st['n']=torch.zeros(1,dtype=torch.long,device=dev)
         off=(st['n']-st['P']).clamp(1,Wn)                                      # (Wn,) distance back to each slot's position
-        bias=b.la_rel.float()[:,off-1].repeat(Bn,1)                            # (R,Wn)
+        bias=b.la_rel.float().reshape(mh,-1)[:,off-1].repeat(Bn,1)             # (R,Wn); la_rel (mh, W) or flat (kra209c)
         sc=torch.bmm(st['K'],qr.unsqueeze(-1)).squeeze(-1)*torch.exp(b.la_scale.float()).repeat(Bn)[:,None]+bias
         sc=sc.masked_fill((st['P']<0)[None],float('-inf'))
         Pm=F.softmax(torch.cat([sc,torch.zeros_like(sc[:,:1])],-1),-1)[:,:Wn]
@@ -222,7 +222,7 @@ def _sharp_ring(b, hl, st, Bn):
     import types
     Wn=int(b.sh_W)
     if _SAMP['W']>0: Wn=min(Wn,int(_SAMP['W']))
-    ns=types.SimpleNamespace(mh=b.sh_H, d_state=b.sh_D, la_W=Wn, la_rel=b.sh_rel[:,:Wn], la_scale=b.sh_scale)
+    ns=types.SimpleNamespace(mh=b.sh_H, d_state=b.sh_D, la_W=Wn, la_rel=b.sh_rel.view(b.sh_H,-1)[:,:Wn], la_scale=b.sh_scale)
     return b.sh_o(_lattn_ring(ns,b.sh_k(hl),b.sh_v(hl),b.sh_q(hl),st.setdefault('sharp',{}),Bn)).float()
 
 @torch.no_grad()
@@ -254,6 +254,12 @@ def _rec_step(b, x, st):
             st['bk']=torch.cat([st['bk'][:,1:],k],1); st['bv']=torch.cat([st['bv'][:,1:],v],1)
             k=F.conv1d(st['bk'].transpose(1,2),b.conv_k.to(k.dtype),groups=C).transpose(1,2)
             v=F.conv1d(st['bv'].transpose(1,2),b.conv_v.to(v.dtype),groups=C).transpose(1,2)
+        qx_=None                                                                # kra209c SAMPLER FIX (samp_query): the separate query, read after the write
+        if _SAMP.get('q') and getattr(b,'mq',False) and not getattr(b,'align',False) and not getattr(b,'dual',False):
+            qx_=b.Wq(hl)
+            if mk>0:
+                if 'bq' not in st: st['bq']=torch.zeros(Bn,mk,C,dtype=qx_.dtype,device=qx_.device)
+                st['bq']=torch.cat([st['bq'][:,1:],qx_],1); qx_=F.conv1d(st['bq'].transpose(1,2),b.conv_q.to(qx_.dtype),groups=C).transpose(1,2)
         bt=b.bmax*torch.sigmoid(b.Wb(hl)) if mb else None
         la=-F.softplus(b.Wa(hl)) if md else None
         dp2_=bool(getattr(b,'dp2',False))
@@ -282,6 +288,11 @@ def _rec_step(b, x, st):
                     w2_=torch.exp((st['Lc'][:,None]-st['Lw']).clamp(max=0.0))
                     p2_=torch.bmm((torch.bmm(st['K'].float(),k2f.unsqueeze(-1)).squeeze(-1)*w2_).unsqueeze(1),st['U'].float()).squeeze(1)
                     sl=st['p']%Wn; st['U'][:,sl]=((v2f-p2_)*be2).to(dt_); st['K'][:,sl]=k2f.to(dt_); st['Lw'][:,sl]=st['Lc']; st['p']+=1
+                if qx_ is not None:                                                # kra209c: out = S_t q_t over the window (the slot just written has weight 1)
+                    qr_=F.normalize(qx_.float().reshape(R,dh),dim=-1); wq_=torch.exp((st['Lc'][:,None]-st['Lw']).clamp(max=0.0))
+                    if _SAMP.get('mm') and dt_!=torch.float32:
+                        pred=torch.bmm((torch.bmm(st['K'],qr_.to(dt_).unsqueeze(-1)).squeeze(-1).float()*wq_).to(dt_).unsqueeze(1),st['U']).squeeze(1).float()
+                    else: pred=torch.bmm((torch.bmm(st['K'].float(),qr_.unsqueeze(-1)).squeeze(-1)*wq_).unsqueeze(1),st['U'].float()).squeeze(1)
             else:
                 S=st.get('S')
                 if S is None: S=st['S']=torch.zeros(R,dh,dh,device=x.device)       # (rows x heads, value dim, key dim), updated in place
@@ -291,6 +302,7 @@ def _rec_step(b, x, st):
                 S.baddbmm_(((vf.reshape(R,dh)-pred)*be.reshape(R,1)).unsqueeze(-1),_kw_rec(st,kr).unsqueeze(1))   # + beta (v - S k) k_w^T
                 if dp2_:                                                       # DELTAPRODUCT second write
                     p2_=torch.bmm(S,k2f.unsqueeze(-1)).squeeze(-1); S.baddbmm_(((v2f-p2_)*be2).unsqueeze(-1),k2f.unsqueeze(1))
+                if qx_ is not None: pred=torch.bmm(S,F.normalize(qx_.float().reshape(R,dh),dim=-1).unsqueeze(-1)).squeeze(-1)   # kra209c: S_t q_t
             out=pred.reshape(Bn,1,C)
         if getattr(b,'sharp',False):                                           # kra209b: + the sharp read (own projections, ring of recent positions)
             y_=_sharp_ring(b,hl,st,Bn)

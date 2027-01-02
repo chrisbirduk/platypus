@@ -334,6 +334,7 @@ def ref_bind_report(model, cfg, dom_id, vis):
     finally:
         _KQV['out'] = []; _carry_load(sv); _XDG['cur'] = sc; _KF['on'] = kf0
         if ngc is not None: model.__dict__['_ng_cur'] = ngc
+        for b_ in model.blocks: b_.__dict__.pop('_shkq', None); b_.__dict__.pop('_shshare', None)   # kra209c: no readout caches left on the blocks
         model.train(was)
     nl = 1 + max([li for li, _ in acc] or [-1]); m_ = lambda li, kd, k_: (f"{np.mean(acc[(li, kd)][k_]):.2f}" if acc.get((li, kd), {}).get(k_) else '-')
     msg = ' | '.join(f"block {li + 1}: key sep {float(m_(li, 'name', 'ks')) if m_(li, 'name', 'ks') != '-' else 0:+.2f}, value sep {float(m_(li, 'name', 'vs')) if m_(li, 'name', 'vs') != '-' else 0:+.2f}, "
@@ -342,3 +343,69 @@ def ref_bind_report(model, cfg, dom_id, vis):
                      + (f", sharp read flatness {m_(li, 'name', 'fs')} (size against the delta read {m_(li, 'name', 'sg')})" if acc.get((li, 'name'), {}).get('fs') else '') for li in range(nl))
     print(f"  [TRUNK BINDING | visit {vis}] (kra205 readout; the behavioural minimal pairs, {len(items)} prefixes; routing 0.50 = chance, low = fetches the copy source) {msg}", flush=True)
     return acc
+
+
+def _auc(pos, neg):
+    """rank AUC: the chance a random positive scores above a random negative (ties count half)"""
+    import numpy as np
+    pos = np.asarray(pos, dtype=float); neg = np.asarray(neg, dtype=float)
+    if len(pos) == 0 or len(neg) == 0: return float('nan')
+    allv = np.concatenate([pos, neg]); order = allv.argsort(kind='mergesort'); ranks = np.empty(len(allv)); ranks[order] = np.arange(1, len(allv) + 1)
+    _, inv, cnt = np.unique(allv, return_inverse=True, return_counts=True); csum = np.cumsum(cnt); avg = (csum - (cnt - 1) / 2.0)[inv]
+    return float((avg[:len(pos)].sum() - len(pos) * (len(pos) + 1) / 2.0) / (len(pos) * len(neg)))
+
+
+def surprise_boundary_report(model, cfg, txts, vis, n=256, win=6):
+    """2 Jan kra209c READOUT ONLY - SURPRISE BOUNDARIES: the delta-rule write size beta_t |v_t - S k_t| (mean over heads) at every byte of up to
+    n stored sentences, per trunk block, against the byte reader's own name spans: AUC of the write size inside vs outside name spans, and the share
+    of name starts within 2 bytes of the sentence's 2K largest local peaks (K = names in it; chance = the share of bytes those windows cover).
+    Captured in the delta solve on no-grad passes (the default torch solver; the Triton kernel path captures nothing and says so)."""
+    import numpy as np
+    from platypus.layers import _SURP_CAP, _CARRY
+    from platypus.conduit import _carry_load, _carry_save
+    from platypus.protection import _KF
+    from platypus.private import _XDG
+    from platypus.inference.epimem import _wspans
+    rs = np.random.RandomState(int(getattr(cfg, 'seed', 0)) + 9299); T_ = [bytes(t) for t in txts if t]
+    if not T_: return ''
+    T_ = [T_[i] for i in sorted(rs.choice(len(T_), min(n, len(T_)), replace=False))]
+    dblk = [b_ for b_ in model.blocks if not getattr(b_, 'loc', False) and not getattr(b_, 'lattn', False)]
+    dev = next(model.parameters()).device; was = model.training; model.eval(); L = int(getattr(cfg, 'seq_len', 256))
+    sv = _carry_save(); _CARRY.update(on=False, st={}, new={}); kf0 = _KF.get('on', False); _KF['on'] = False
+    ngc = model.__dict__.pop('_ng_cur', None); per = [[[], []] for _ in dblk]; st9 = [[0, 0] for _ in dblk]; miss = 0
+    try:
+        for s0 in range(0, len(T_), 64):
+            ch = [t[:L] for t in T_[s0:s0 + 64]]; Lm = max(map(len, ch)); X = torch.zeros(len(ch), Lm, dtype=torch.long, device=dev)
+            for j, b in enumerate(ch): X[j, :len(b)] = torch.tensor(list(b), device=dev)
+            _SURP_CAP['out'] = []; _SURP_CAP['on'] = True
+            try:
+                with torch.no_grad(): model(X, int(_XDG.get('cur') or 0))
+            finally: _SURP_CAP['on'] = False
+            cap = _SURP_CAP['out']; _SURP_CAP['out'] = []
+            if not cap: miss += 1; continue
+            U = torch.cat(cap, 0); rows = [len(ch) * int(getattr(b_, 'mh', 1)) for b_ in dblk]
+            if U.shape[0] != sum(rows) or U.shape[1] != Lm: miss += 1; continue
+            parts = torch.split(U, rows, 0)
+            for li, (b_, P) in enumerate(zip(dblk, parts)):
+                Sg = P.reshape(len(ch), int(getattr(b_, 'mh', 1)), Lm).mean(1).numpy()
+                for j, b in enumerate(ch):
+                    Le = len(b); sp = _wspans(b, Le, 'names', win); inn = np.zeros(Le, dtype=bool)
+                    for x, t in sp: inn[max(0, x):t + 1] = True
+                    if not inn.any() or inn.all(): continue
+                    sg = Sg[j, :Le]; per[li][0].extend(sg[inn].tolist()); per[li][1].extend(sg[~inn].tolist())
+                    K = 2 * len(sp); pk = [t for t in range(Le) if (t == 0 or sg[t] >= sg[t - 1]) and (t == Le - 1 or sg[t] >= sg[t + 1])]
+                    pk = sorted(pk, key=lambda t: -sg[t])[:K]; cov = np.zeros(Le, dtype=bool)
+                    for t in pk: cov[max(0, t - 2):t + 3] = True
+                    st9[li][0] += sum(int(cov[x]) for x, _ in sp if x < Le); st9[li][1] += len(sp); st9[li].append(float(cov.mean()))
+    finally:
+        _SURP_CAP['on'] = False; _SURP_CAP['out'] = []; _carry_load(sv); _KF['on'] = kf0
+        if ngc is not None: model.__dict__['_ng_cur'] = ngc
+        model.train(was)
+    if all(not p[0] for p in per):
+        return f"  [SURPRISE BOUNDARIES | visit {vis + 1}] (kra209c readout) nothing captured ({miss} batches: no name spans yet, or a solver path without the capture such as the Triton kernel)"
+    cells = []
+    for li, (p, s9) in enumerate(zip(per, st9)):
+        ch9 = float(np.mean(s9[2:])) if len(s9) > 2 else float('nan')
+        cells.append(f"block {li + 1}: inside-name AUC {_auc(p[0], p[1]):.2f}, name starts near a top peak {s9[0] / max(1, s9[1]):.2f} (chance {ch9:.2f})")
+    return (f"  [SURPRISE BOUNDARIES | visit {vis + 1}] (kra209c readout, {len(T_)} stored sentences; write size beta x |v - S k| against the byte reader's "
+            f"name spans; AUC 0.50 = no signal) " + ' | '.join(cells) + (f" | {miss} batches not captured" if miss else ''))

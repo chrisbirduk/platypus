@@ -914,9 +914,9 @@ def _slot_line(S, fw=0.0):
 def _copy_params(model, cfg):
     """kra134 inf_copy_params: 'all' (every trainable parameter) or 'blocks' (the mixing blocks only: the embedding, n-gram tables, positions,
     output heads and private per-domain parts are left alone, so the copy rows cannot pull the byte statistics towards uniform letters)"""
-    mode = str(getattr(cfg, 'inf_copy_params', 'all'))
-    if mode == 'blocks': return [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and n_.startswith('blocks.')]
-    return [p_ for p_ in model.parameters() if p_.requires_grad]
+    mode = str(getattr(cfg, 'inf_copy_params', 'all')); nsh_ = bool(getattr(cfg, 'mix_sharp_nocopy', False))   # kra209c: sharp read left out
+    if mode == 'blocks': return [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and n_.startswith('blocks.') and not (nsh_ and '.sh_' in n_)]
+    return [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and not (nsh_ and '.sh_' in n_)]
 
 
 def _copy_pool_from(x):
@@ -926,7 +926,7 @@ def _copy_pool_from(x):
         return []
 
 
-def copy_warmup(model, cfg, ts, get=None):
+def _copy_warmup_inner(model, cfg, ts, get=None):
     """15 Dec kra129 COPY WARM-UP (inf_copy_warm = max steps): before the first visit the trunk is trained on windows holding a random string
     twice ('abc | abc.'), loss on the second copy only, with its own Adam (the main optimiser is untouched). Copying is the precursor of reading:
     the reading curriculum asks the trunk to copy the right span, which a trunk that cannot copy at all cannot learn. Ends early when the second
@@ -1029,7 +1029,7 @@ def copy_protect_report(model, cfg, vis):
               f"{P['drift'][-1]:.4g} (last) over {P['n']} steps", flush=True)
 
 
-def copy_keep_step(model, cfg, ts, x=None):
+def _copy_keep_inner(model, cfg, ts, x=None):
     """15 Dec kra131 COPY KEEP (inf_copy_keep = weight, inf_copy_keep_every = steps between): during every visit's training, a small batch of
     'abc | abc.' windows (loss on the second copy only) adds its gradient to the real step's before the optimiser step, so copying (the precursor
     of reading, formed by the warm-up) is not worn down by ordinary text. Stats are printed by copy_keep_report at the end of each visit."""
@@ -5029,3 +5029,26 @@ def _dw_write_verifier(model, cfg, vis, sp, cand, LR, rw, gt, S_slot):
         return S2[id(o)] >= cut and not supd(o[0][3], p_[0], o[1]) and not supd(o[1], p_[1], o[2])
     V.__class__.__call__ = lambda s, o: ok(o)
     return V
+
+
+def _sharp_off(cfg):
+    """2 Jan kra209c mix_sharp_nocopy: the copy batches run with the sharp read bypassed (restored afterwards, whatever happens)"""
+    import contextlib
+    from platypus.layers import _SHARP_OFF
+    if not bool(getattr(cfg, 'mix_sharp_nocopy', False)): return contextlib.nullcontext()
+    @contextlib.contextmanager
+    def cm():
+        sv = _SHARP_OFF['on']; _SHARP_OFF['on'] = True
+        try: yield
+        finally: _SHARP_OFF['on'] = sv
+    return cm()
+
+
+def copy_warmup(model, cfg, ts, get=None):
+    """kra129 COPY WARM-UP (see _copy_warmup_inner); kra209c: with mix_sharp_nocopy the sharp read takes no part"""
+    with _sharp_off(cfg): return _copy_warmup_inner(model, cfg, ts, get)
+
+
+def copy_keep_step(model, cfg, ts, x=None):
+    """kra131 COPY KEEP (see _copy_keep_inner); kra209c: with mix_sharp_nocopy the sharp read takes no part"""
+    with _sharp_off(cfg): return _copy_keep_inner(model, cfg, ts, x)

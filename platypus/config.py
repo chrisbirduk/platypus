@@ -1675,6 +1675,15 @@ class Config:
     mix_sharp_dim=256               # 2 Jan kra209b: the sharp read has its OWN small query / key / value projections of this width (split into
     mix_sharp_heads=4               #   mix_sharp_heads heads) and a zero-initialised output projection into the state (kra209 read at the full
                                     #   state width: a 256-position ring of 1088-wide keys per dream row ran the GPU out of memory)
+    mix_sharp_adam_out=False        # 2 Jan kra209c: the sharp read's zero-start output projection is stepped by Adam, not Muon (Muon's step size
+                                    #   does not depend on the gradient; kra209b block 2's sharp read outgrew the delta read in one visit)
+    mix_sharp_nocopy=False          # 2 Jan kra209c: the sharp read is bypassed (and its parameters left out) in the copy warm-up and copy-keep
+                                    #   batches (kra209b visit 1: name copying 0.20 against 0.42, copy-keep loss 3.19 against 3.91 bits)
+    samp_query=False                # 2 Jan kra209c DREAM SAMPLER FIX: with a separate query (mix_query) the recurrent sampler reads the memory
+                                    #   after the write with the query, as training does (it read before the write with the key: dreams came
+                                    #   from a slightly different model); off = the old sampler (control)
+    inf_surp_bound_readout=0        # 2 Jan kra209c READOUT: delta-rule write size beta x |v - S k| per byte against the byte reader's name spans
+    inf_radial_readout=0            # 2 Jan kra209c READOUT: raw state norm of stored spans against look-alikes and never-read spans (no extra pass)
     parallel_block=False           # C3 - PARALLEL BLOCKS: the MLP reads the block input (its own LayerNorm) instead of the mixer's output
     state_spec_diag=()              # DIAGNOSTIC (evaluation only), at the end of these visits (dom ids): spectrum of each block's recurrent
     state_spec_ranks=(2,4,8,16,32)

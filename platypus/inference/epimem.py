@@ -1795,6 +1795,15 @@ def _drift_grid(model, cfg, cap, vis):
             O = A['states'].float().to(dev); N = _mean_states(model, A['spans'], cap).float().to(dev)
             Fo = [x for x in (A.get('lookS'), A.get('neverS')) if x is not None]; Fo = torch.cat(Fo).float().to(dev) if Fo else None
             Fn = [_mean_states(model, A[k], cap) for k in ('look', 'never') if A.get(k)]; Fn = torch.cat(Fn).float().to(dev) if Fn else None
+            if int(getattr(cfg, 'inf_radial_readout', 0)) and Fn is not None:   # kra209c RADIAL FAMILIARITY (no extra pass: N and Fn are computed above)
+                try:
+                    from platypus.inference.trunk_vc import _auc
+                    nl9 = len(A['look']) if A.get('look') else 0; rf = N.norm(dim=-1).cpu().numpy(); rl = Fn[:nl9].norm(dim=-1).cpu().numpy(); rv = Fn[nl9:].norm(dim=-1).cpu().numpy()
+                    f9 = lambda z: f"{float(z.mean()):.2f} (median {float(np.median(z)):.2f})" if len(z) else 'n/a'
+                    out.append(f"  [RADIAL FAMILIARITY | visit {vis + 1}] (kra209c readout, no extra pass) raw state norm of span-alone reads: stored spans {f9(rf)} | "
+                               f"look-alike spellings {f9(rl)}, AUC stored > look-alike {_auc(rf, rl):.2f} | invented never-read names {f9(rv)}, AUC stored > invented {_auc(rf, rv):.2f} "
+                               f"(0.50 = the norm tells nothing; below 0.50 = familiar spans have the SMALLER norm)")
+                except Exception as e9: out.append(f"  [RADIAL FAMILIARITY | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:200])
         else:
             C = A['ctx']; pos = {}; O = C['states'].float().to(dev); st = [None] * len(C['eps'])
             for k_, (si, x, t) in enumerate(C['eps']): pos.setdefault(si, []).append((k_, x, t))
@@ -2146,6 +2155,12 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
                 if int(getattr(cfg, 'inf_epi_drift_grid', 0)):
                     for l9 in _drift_grid(model, cfg, cap, vis): print(l9, flush=True)
             except Exception as e9: print(f"  [KEY DRIFT | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
+        if pers9 and int(getattr(cfg, 'inf_surp_bound_readout', 0)):       # kra209c SURPRISE BOUNDARIES (readout only)
+            try:
+                from platypus.inference.trunk_vc import surprise_boundary_report
+                l9 = surprise_boundary_report(model, cfg, [x9.get('s') for x9 in it_all[-4000:] if x9.get('s')], vis, win=win)
+                if l9: print(l9, flush=True)
+            except Exception as e9: print(f"  [SURPRISE BOUNDARIES | visit {vis + 1}] failed: {type(e9).__name__}: {e9}"[:300], flush=True)
         keep9 = str(getattr(cfg, 'inf_epi_retain', 'recent')); ret9 = ''
         if keep9 == 'gainneed' and len(it_all) > n9: it9, ret9 = _keep_gainneed(model, cfg, it_all, n9, win, cap, vis, hf)
         else: it9 = it_all[-n9:]

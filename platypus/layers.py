@@ -146,7 +146,7 @@ def _local_attn(k, v, mh, B, T, la_scale, la_rel, W, q=None, sg=None):
         ok=(off>=1)&(off<=W)
         kabs=torch.arange(n_,device=k.device)[:,None]*W-W+torch.arange(2*W,device=k.device)[None,:]       # (n,2W) absolute key position
         mask=ok[None,:,:]&(kabs>=0)[:,None,:]                                                     # (n,W,2W)
-        bias=la_rel.float().repeat(B,1)[:,(off-1).clamp(0,W-1)]                                    # (BH,W,2W)
+        bias=la_rel.float().reshape(mh,-1).repeat(B,1)[:,(off-1).clamp(0,W-1)]                     # (BH,W,2W); la_rel (mh, W) or flat (kra209c)
         S=S+bias[:,None]
         if sg is not None:                                                                        # run masking: keys before the run start excluded
             sgp=F.pad(sg.to(k.device).long(),(0,Tp-T)).reshape(B,n_,W)                            # (B,n,W) run start of each query position
@@ -167,9 +167,11 @@ def _sharp_read(s, h, B, T):
     sg_=_SEG['s']; sg_=sg_ if (sg_ is not None and tuple(sg_.shape)==(B,T)) else None
     n_=-(-int(T)//Wn); per=3*Hs*n_*Wn*(2*Wn+1)*4; lim=min(int(_QCHUNK.get('mb',1024)),256)*2**20   # at most 256 MB of scores a group
     gs=B if lim<=0 else max(1,min(B,lim//max(1,per)))
-    o=[_local_attn(k_[r:r+gs],v_[r:r+gs],Hs,min(gs,B-r),T,s.sh_scale,s.sh_rel[:,:Wn],Wn,q=q_[r:r+gs],sg=sg_[r:r+gs] if sg_ is not None else None) for r in range(0,B,gs)]
+    o=[_local_attn(k_[r:r+gs],v_[r:r+gs],Hs,min(gs,B-r),T,s.sh_scale,s.sh_rel.view(Hs,-1)[:,:Wn],Wn,q=q_[r:r+gs],sg=sg_[r:r+gs] if sg_ is not None else None) for r in range(0,B,gs)]
     return o[0] if len(o)==1 else torch.cat(o,0)
 
+_SHARP_OFF={'on':False}     # 2 Jan kra209c: the sharp read bypassed (copy warm-up and copy-keep batches, mix_sharp_nocopy)
+_SURP_CAP={'on':False,'out':[]}   # 2 Jan kra209c READOUT: per-byte delta write size captured in no-grad passes
 _CHUNK={'C':0,'lp':None,'Cng':0,'B':None,'Bng':None}      # Cng: chunk for no-grad passes (bank targets: large batches, forward only)
 # ---- BLOCKED FULL-WY SOLVE (tensor-core GEMMs, no d x d states, no T x T tensors) ----
 _BLK={'prec':'tf32','emu':False}      # blocked solve: GEMM precision ('fp32' | 'tf32' | 'bf16'); emu = TF32 rounding emulated (CPU tests)
@@ -311,6 +313,7 @@ def _delta_q_blocked(k, kw, v, be, lg, q, b, prec):
     try:
         r=v-delta_blocked(k,v,be,lg,b=min(b,T),kw=kw if sep_ else None)
         u=be[...,None]*r; del r; g=torch.cumsum(lg,-1) if lg is not None else None
+        if _SURP_CAP['on'] and not torch.is_grad_enabled(): _SURP_CAP['out'].append(u.detach().float().norm(dim=-1).cpu())   # kra209c READOUT
         def read_(q_,kw_,u_,g_):                                               # the causal read, block by block (b x s1 tiles)
             outs=[]; ar=torch.arange(T,device=q_.device); pv2_=_BLK['prec']; _BLK['prec']=prec
             try:
@@ -507,10 +510,13 @@ def _delta_core(k, v, bt, la, mh, beta_p, B, T, kern='torch', q=None, s0=None, c
         else: r=torch.linalg.solve_triangular(I+M,v,upper=False)
         if q is not None:
             q=F.normalize(sp(q),dim=-1); u=r*(beta.transpose(1,2) if mb else beta)
+            if _SURP_CAP['on'] and not torch.is_grad_enabled(): _SURP_CAP['out'].append(u.detach().float().norm(dim=-1).cpu())   # kra209c READOUT
             QK=torch.bmm(q,kw.transpose(1,2))
             if md: QK=QK*D
             out=torch.bmm(torch.tril(QK),u)                                  # S_t q_t (includes the current write)
-        else: out=v-r
+        else:
+            out=v-r
+            if _SURP_CAP['on'] and not torch.is_grad_enabled(): _SURP_CAP['out'].append((r*(beta.transpose(1,2) if mb else beta)).detach().float().norm(dim=-1).cpu())   # kra209c READOUT
         return out.reshape(B,mh,T,dh).transpose(1,2).reshape(B,T,C)
 
 def _kernel_check(dh, mh, T, bmax, dev, decay=True):
@@ -635,7 +641,7 @@ def setup_kernel(model, cfg):
     if torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32=False; torch.backends.cudnn.allow_tf32=False
     _PREC['p']=float(getattr(cfg,'mix_precond',0.0) or 0.0)
-    _WIN['W']=int(getattr(cfg,'mix_window',0) or 0); _SAMP['W']=int(getattr(cfg,'samp_window',0) or 0); _SAMP['bf16']=bool(getattr(cfg,'samp_bf16',False)); _SAMP['mm']=bool(getattr(cfg,'samp_lowp_mm',False))
+    _WIN['W']=int(getattr(cfg,'mix_window',0) or 0); _SAMP['W']=int(getattr(cfg,'samp_window',0) or 0); _SAMP['q']=bool(getattr(cfg,'samp_query',False)); _SAMP['bf16']=bool(getattr(cfg,'samp_bf16',False)); _SAMP['mm']=bool(getattr(cfg,'samp_lowp_mm',False))
     _SAMP['graph']=bool(getattr(cfg,'samp_graph',False)); _SAMP['gwarm']=int(getattr(cfg,'samp_graph_warm',64))
     _SAMP['rescore']=bool(getattr(cfg,'samp_rescore',True))
     """Choose the delta-rule kernel per block; the Triton kernel only after it matched the torch solve (values + gradients)."""
@@ -743,7 +749,7 @@ class DeltaBlock(nn.Module):
         """C2 SLIDING-WINDOW ATTENTION mixer: softmax over the previous lattn_window positions of scale_h x cos(k_t, k_j) + bias_h[t-j],
         plus a null slot (reads nothing when nothing matches); keys / values from the same projections and short convolution."""
         s.lattn=True; s.la_W=int(cfg.lattn_window); mh=getattr(s,'mh',1); dev=s.Wk.weight.device
-        s.la_scale=nn.Parameter(torch.full((mh,),math.log(8.0),device=dev)); s.la_rel=nn.Parameter(torch.zeros(mh,s.la_W,device=dev))
+        s.la_scale=nn.Parameter(torch.full((mh,),math.log(8.0),device=dev)); s.la_rel=nn.Parameter(torch.zeros(mh*s.la_W,device=dev))   # kra209c: flat (Muon steps 2-D weights only)
         s.la_q=bool(int(getattr(cfg,'lattn_query',0)))                         # 3 Dec kra70 HYBRID TRUNK: a SEPARATE query (starts as a copy of the key
         if s.la_q:                                                             #   projection, so the block starts out computing what the tied one does).
             s.Wq=nn.Linear(s.d_model,s.d_state,bias=False).to(dev); s.Wq.weight.data.copy_(s.Wk.weight.data)   # Local test (qk_test, 10k steps): tied
@@ -757,7 +763,8 @@ class DeltaBlock(nn.Module):
         Hs=max(1,int(getattr(cfg,'mix_sharp_heads',4))); Ds=max(Hs,int(getattr(cfg,'mix_sharp_dim',256))//Hs*Hs); s.sh_H,s.sh_D=Hs,Ds
         s.sh_q=nn.Linear(s.d_model,Ds,bias=False).to(dev); s.sh_k=nn.Linear(s.d_model,Ds,bias=False).to(dev); s.sh_v=nn.Linear(s.d_model,Ds,bias=False).to(dev)
         s.sh_o=nn.Linear(Ds,s.d_state,bias=False).to(dev); s.sh_o.weight.data.zero_()
-        s.sh_scale=nn.Parameter(torch.full((Hs,),math.log(8.0),device=dev)); s.sh_rel=nn.Parameter(torch.zeros(Hs,s.sh_W,device=dev))
+        s.sh_scale=nn.Parameter(torch.full((Hs,),math.log(8.0),device=dev)); s.sh_rel=nn.Parameter(torch.zeros(Hs*s.sh_W,device=dev))   # kra209c: flat
+        if bool(getattr(cfg,'mix_sharp_adam_out',False)): s.sh_o.weight._no_muon=True                  # kra209c: Adam, not Muon, for the zero-start output
     def setup_nov(s, cfg):
         """NOVELTY RESERVE: nov_pool closed MLP slices (zero-init output: opening one does not change the function)."""
         k=max(1,int(round(2*cfg.d_model*cfg.init_mlp_mult*cfg.nov_frac))); dev=s.Wv.weight.device
@@ -887,7 +894,7 @@ class DeltaBlock(nn.Module):
         if s.training and getattr(s,'_surp_on',False):                          # SURPRISE: memory prediction-error ratio (no GPU sync)
             with torch.no_grad():
                 n_=getattr(s,'_nstat',None); vf=v[:n_].float(); s._surp_now=((vf-out[:n_])**2).mean()/(vf.pow(2).mean()+1e-12)
-        if getattr(s,'sharp',False):                                            # 2 Jan kra209b SHARP READ beside the delta read (output starts at zero)
+        if getattr(s,'sharp',False) and not _SHARP_OFF['on']:                  # 2 Jan kra209b SHARP READ beside the delta read (output starts at zero)
             y_=s.sh_o(_sharp_read(s,h,B,T)).float()
             if y_.shape[-1]<out.shape[-1]: y_=F.pad(y_,(0,out.shape[-1]-y_.shape[-1]))
             if _KQV['on']: s._shshare=float((y_.norm(dim=-1)/(out.float().norm(dim=-1)+1e-6)).mean())   # readout: its size against the delta read
