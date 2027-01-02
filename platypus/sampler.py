@@ -215,6 +215,13 @@ def _lattn_ring(b, k, v, q, st, Bn):
         st['K'].index_copy_(1,sl,kr.unsqueeze(1)); st['V'].index_copy_(1,sl,vr.unsqueeze(1)); st['P'].index_copy_(0,sl,st['n']); st['n'].add_(1)
     return out
 
+def _sharp_ring(b, k, v, q, st, Bn):
+    """2 Jan kra209 SHARP READ in the recurrent sampler: the same ring as the C2 attention block (the last mix_sharp_window keys and
+    values, a null slot, learned sharpness and relative bias), kept in its own sub-state of the block."""
+    import types
+    ns=types.SimpleNamespace(mh=getattr(b,'mh',1), d_state=b.d_state, la_W=b.sh_W, la_rel=b.sh_rel, la_scale=b.sh_scale)
+    return _lattn_ring(ns,k,v,q,st.setdefault('sharp',{}),Bn)
+
 @torch.no_grad()
 def _rec_step(b, x, st):
     """One token through block b in RECURRENT form (eval): x (B,1,d) residual; st = this block's state (memory S per head, the last
@@ -244,6 +251,13 @@ def _rec_step(b, x, st):
             st['bk']=torch.cat([st['bk'][:,1:],k],1); st['bv']=torch.cat([st['bv'][:,1:],v],1)
             k=F.conv1d(st['bk'].transpose(1,2),b.conv_k.to(k.dtype),groups=C).transpose(1,2)
             v=F.conv1d(st['bv'].transpose(1,2),b.conv_v.to(v.dtype),groups=C).transpose(1,2)
+        qs_=None
+        if getattr(b,'sharp',False) and getattr(b,'mq',False):                 # kra209 sharp read: the block's query (with its convolution)
+            qs_=b.Wq(hl)
+            if mk>0:
+                if 'bq' not in st: st['bq']=torch.zeros(Bn,mk,C,dtype=qs_.dtype,device=qs_.device)
+                st['bq']=torch.cat([st['bq'][:,1:],qs_],1); qs_=F.conv1d(st['bq'].transpose(1,2),b.conv_q.to(qs_.dtype),groups=C).transpose(1,2)
+        ks_=k
         bt=b.bmax*torch.sigmoid(b.Wb(hl)) if mb else None
         la=-F.softplus(b.Wa(hl)) if md else None
         dp2_=bool(getattr(b,'dp2',False))
@@ -282,6 +296,9 @@ def _rec_step(b, x, st):
                 if dp2_:                                                       # DELTAPRODUCT second write
                     p2_=torch.bmm(S,k2f.unsqueeze(-1)).squeeze(-1); S.baddbmm_(((v2f-p2_)*be2).unsqueeze(-1),k2f.unsqueeze(1))
             out=pred.reshape(Bn,1,C)
+        if getattr(b,'sharp',False):                                           # kra209: + gain x sharp read over the ring of recent keys
+            o_sh=_sharp_ring(b,ks_,v,qs_,st,Bn)
+            out=out+(b.sh_gain.float().repeat_interleave(C//getattr(b,'mh',1))*o_sh.float()).to(out.dtype)
     g_=b.gate(hl if getattr(b,'gate_ln',False) else x)
     x=x+b.Wout(out*F.silu(g_)); hn=b.norm(x0 if getattr(b,'parallel',False) else x)   # C3: parallel block reads the block input
     x=x+b.mlp_out(F.gelu(b.mlp_in(film_mod(b,hn) if _FILM.get('codes') is not None else hn)))
@@ -474,6 +491,7 @@ def _rsg_supported(TT,blocks,sts,t):
             if getattr(b,'mk',0): return 'attention block with a convolution'
             if 'P' not in st: return 'attention state missing'
             continue
+        if getattr(b,'sharp',False): return 'sharp read block (kra209; eager sampler)'
         if getattr(b,'mk',0) or getattr(b,'dp2',False) or getattr(b,'mq',False): return 'block type'
         if getattr(b,'loc',False):
             if 'bl' not in st: return 'local state missing'
