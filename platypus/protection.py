@@ -142,6 +142,7 @@ def kf_register(model):
         if not getattr(m_,'_kf_h',False): m_.register_forward_hook(_f32(_kf_hook)); m_._kf_h=True
 def kf_main_on(model,cfg,nreal):
     kf_register(model); _KF['acc']=model.__dict__.setdefault('_kf_cur',{}); _KF['maxdim']=int(cfg.kf_maxdim); _KF['nreal']=int(nreal); _KF['on']=True
+    _KF['cpu']=bool(int(getattr(cfg,'mem_lean',0)) and torch.cuda.is_available())   # 2 Jan kra210b: per-domain factors kept in CPU RAM
     _KF['no_a']=bool(float(getattr(cfg,'kf_dream',0.0))>=1.0 and getattr(cfg,'kf_drop_a',True)); _KF['chunk']=int(getattr(cfg,'kf_chunk',0) or 0)
     _KF['share']={} if cfg.kf_share_a else None
     _KF['sketch']=0; _KF['sk_tok']=int(cfg.kf_sketch_tok)
@@ -441,7 +442,8 @@ def kf_store(model,d):
         if e_['G'] is None or e_['nG']==0 or not bool((e_['G']!=0).any()): continue   # FIX (review): skip all-zero G (closed-loop visits)
         A_=(e_['A']/e_['nA']) if e_['A'] is not None else None; G_=e_['G']/e_['nG']; ok9_=True
         if k_ in D_:                                                    # revisit: average with the stored factors
-            G_=0.5*(D_[k_][1]+G_); A_=(0.5*(D_[k_][0]+A_)) if (A_ is not None and D_[k_][0] is not None) else A_
+            G_=0.5*(D_[k_][1].to(G_.device)+G_); A_=(0.5*(D_[k_][0].to(A_.device)+A_)) if (A_ is not None and D_[k_][0] is not None) else A_
+        if _KF.get('cpu'): A_=A_.cpu() if A_ is not None else None; G_=G_.cpu()   # 2 Jan kra210b (mem_lean): stored on CPU, read once per build
         D_[k_]=(A_,G_)
     nv_=model.__dict__.setdefault('_kf_nv',{})
     if any(e_['G'] is not None and e_['nG']>0 and bool((e_['G']!=0).any()) for e_ in cur_.values()): nv_[d]=nv_.get(d,0)+1   # FIX (review): only visits with evidence
@@ -508,9 +510,9 @@ def kf_build(model,cfg,d,live=None,quiet=False):
     D_=model.__dict__.get('_kf_dom',{}); P_={}
     for m_ in _kf_mods(model):
         W_=model.__dict__.get('_kf_wt') or {}                           # EARLY DRIFT GUARD: flagged domains' factors weighted up
-        k_=id(m_); Gs_=[D_[j][k_][1]*float(W_.get(j,1.0)) for j in D_ if j!=d and k_ in D_[j]]
+        k_=id(m_); dv_=m_.weight.device; Gs_=[D_[j][k_][1].to(dv_)*float(W_.get(j,1.0)) for j in D_ if j!=d and k_ in D_[j]]   # (.to: kra210b CPU store)
         if not Gs_: continue
-        nA_=len(Gs_); As_=[(D_[j][k_][0])*float(W_.get(j,1.0)) for j in D_ if j!=d and k_ in D_[j] and D_[j][k_][0] is not None]
+        nA_=len(Gs_); As_=[(D_[j][k_][0].to(dv_))*float(W_.get(j,1.0)) for j in D_ if j!=d and k_ in D_[j] and D_[j][k_][0] is not None]
         if not As_:                                                     # v9.8 (g3): no stored input factors -> the live dream factor alone
             if not (live and k_ in live): continue
             As_=[live[k_].float()*float(nA_)]

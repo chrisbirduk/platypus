@@ -1722,9 +1722,47 @@ def _wq_ask(model, cfg, W):
     return {'read': len(rd) / max(1, len(Rte)), 'hold': m(hold), 'hold1': m(hold1), 'ptr': m(ok), 'never': m([r[0] is not None for r in Rn]), 'look': m([r[0] is not None for r in Rl]), 'n': len(Rte)}
 
 
+_WQ_MIN = 16 * 2**20
+_WQ_ON_GPU = lambda x: x.is_cuda                                          # (tests replace it to run the move on CPU)
+
+
+def _wq_move(W, off):
+    """2 Jan kra210b MEMORY (mem_lean): the MEMORY AFTER THE WAKE readout keeps the sleep's query, and the query's closure keeps the
+    episode tables (2 x (880222, 1088) float16 = 3.57 GB at visit 3, GPU census) on the GPU through the whole wake, although
+    inf_epi_recall_free lets the recall go. off=True: every large GPU tensor held directly by the query's closure cells (or by a dict in
+    them, e.g. the re-aligned gate) goes to CPU RAM; off=False: back to the device it came from, just before the readout asks again.
+    Only the query uses these tables (recall and the two-step recall, the other users, are dropped by inf_epi_recall_free)."""
+    if not W: return 0
+    fn = W.get('q'); cells = list(getattr(fn, '__closure__', None) or ()); n = [0]
+    if off: W.pop('_moved', None); W['cap'].pop('h', None) if isinstance(W.get('cap'), dict) else None
+    mv = W.setdefault('_moved', {})
+    def one(x):
+        if not torch.is_tensor(x): return x
+        if off and _WQ_ON_GPU(x) and x.numel() * x.element_size() >= _WQ_MIN:
+            y = x.detach().to('cpu', copy=True); mv[id(y)] = x.device; n[0] += x.numel() * x.element_size(); return y
+        if not off and id(x) in mv: n[0] += x.numel() * x.element_size(); return x.to(mv[id(x)])
+        return x
+    for c in cells:
+        try: v = c.cell_contents
+        except ValueError: continue
+        if torch.is_tensor(v): c.cell_contents = one(v)              # (dicts in the cells are left alone: one may be the live store)
+    for k in ('RA',):
+        if isinstance(W.get(k), dict):
+            for kk in list(W[k]): W[k][kk] = one(W[k][kk])
+    if not off: W.pop('_moved', None)
+    return n[0]
+
+
+def wq_offload(cfg):
+    """called when inf_epi_recall_free lets the recall go at the wake start (inference.distill); returns GB moved to CPU RAM"""
+    if not int(getattr(cfg, 'mem_lean', 0)) or not _EPI.get('wq'): return 0.0
+    return _wq_move(_EPI['wq'], True) / 2**30
+
+
 def _wake_readout(model, cfg, vis):
     """kra165 MEMORY AFTER THE WAKE (readout; inf_epi_wake_readout): the previous sleep's memory asked the same questions again by the trunk
     the wake left behind - with the fixed familiarity cut (as before kra165) and with the live re-aligned gate (inf_epi_realign)"""
+    if _EPI['wq'].get('_moved'): _wq_move(_EPI['wq'], False)   # kra210b: the episode tables back on the GPU for this readout only
     W = _EPI['wq']; RA = W['RA']; b = W['build']; f = lambda r: f"read {r['read']:.2f}, recall holds the answer {r['hold']:.2f}" + (f" (top 1 alone {r['hold1']:.2f})" if int(getattr(cfg, 'inf_epi_recall_k', 1)) > 1 else '') + f", pointer right {r['ptr']:.2f} | never-read read {r['never']:.2f}, look-alikes read {r['look']:.2f}"
     out = [f"  [MEMORY AFTER THE WAKE | visit {vis + 1}] (kra165) the previous memory, {b['n']} held-back questions + never-read + look-alikes || AT THE SLEEP THAT BUILT IT: {f(b)}"]
     was = RA['live'] if RA is not None else None
@@ -2293,8 +2331,11 @@ def epi_readout(model, cfg, S_, fs, hf, NRn, vis):
         cmq = int(getattr(cfg, 'inf_epi_cmax_q', 512)); QT = {'thr': None}; unk_t = float(getattr(cfg, 'inf_epi_unk', 1.0)) if mode != 'names' else 0.0; UNKS = []   # kra161: name spans only -> any unknown name abstains (strict)
         Es_t = torch.tensor(Es); EW = (Es_t / Es_t.median().clamp(min=1e-6)).clamp(0, 3); gq = torch.Generator().manual_seed(int(cfg.seed) + 9696 + vis)
         qdv9 = int(getattr(cfg, 'inf_epi_query_dev', 1)); qd9 = dev if qdv9 else torch.device('cpu')   # kra164b: the recall matrices on the model's device,
-        KKq, Vzq, Czq, EWq, cfq = (x.to(qd9) for x in (KK, Vz, Cz, EW, cntf))   #   every chosen query batched (was one CPU softmax over every episode per question)
-        if int(getattr(cfg, 'inf_epi_half', 0)) and qd9.type == 'cuda': KKq, Vzq = KKq.half(), Vzq.half()   # 30 Dec kra202 MEMORY: the episode key and value tables (one row per
+        if int(getattr(cfg, 'mem_lean', 0)) and int(getattr(cfg, 'inf_epi_half', 0)) and qd9.type == 'cuda':   # 2 Jan kra210b MEMORY: cast in the copy (no
+            KKq, Vzq = KK.to(qd9, torch.float16), Vz.to(qd9, torch.float16); Czq, EWq, cfq = (x.to(qd9) for x in (Cz, EW, cntf))   #   float32 table on the GPU first)
+        else:
+          KKq, Vzq, Czq, EWq, cfq = (x.to(qd9) for x in (KK, Vz, Cz, EW, cntf))   #   every chosen query batched (was one CPU softmax over every episode per question)
+          if int(getattr(cfg, 'inf_epi_half', 0)) and qd9.type == 'cuda': KKq, Vzq = KKq.half(), Vzq.half()   # 30 Dec kra202 MEMORY: the episode key and value tables (one row per
         #   name span of every kept sentence; GPU census kra201b: 2 x (608186, 1088) float32 = 4.93 GB at visit 2, growing with the store) kept in float16; read in float32
         FA9 = ''
         fq9 = float(getattr(cfg, 'inf_epi_fam_q', 0.0))

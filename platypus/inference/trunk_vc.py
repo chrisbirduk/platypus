@@ -55,6 +55,13 @@ _SPJ = {}
 
 def span_jepa(model, x, h, cfg, step):
     """x (B, T) real bytes, h (B, T, D) their trunk states (with grad). Returns the span JEPA loss or None."""
+    pr = span_jepa_prep(model, x, h, cfg, step)
+    return span_jepa_run(model, cfg, step, pr) if pr is not None else None
+
+
+def span_jepa_prep(model, x, h, cfg, step):
+    """2 Jan kra210b MEMORY (mem_lean): the part of the span JEPA that needs the main graph - the span draw, the masked copy and the
+    no-grad target. The masked forward (span_jepa_run) can then wait until the main backward has freed its graph (3.35 GB at the peak)."""
     import torch.nn as nn
     nr = max(1, int(round(x.shape[0] * float(getattr(cfg, 'inf_trunk_span_rows', 0.25)))))
     L = int(getattr(cfg, 'inf_trunk_span_len', 16)); gap = int(getattr(cfg, 'inf_trunk_span_gap', 4)); T = x.shape[1]; D = h.shape[-1]
@@ -70,6 +77,13 @@ def span_jepa(model, x, h, cfg, step):
         g_ = torch.Generator(); g_.manual_seed(int(getattr(cfg, 'seed', 0)) + 9192); _SPJ['gen'] = g_
     s0 = int(torch.randint(4, T - L - gap, (1,), generator=g_)); mask_b = int(getattr(cfg, 'inf_trunk_span_byte', 95))
     xm = x[:nr].clone(); xm[:, s0:s0 + L] = mask_b
+    with torch.no_grad(): tz = F.layer_norm(h[:nr, s0:s0 + L].float().mean(1), (D,))
+    return {'xm': xm, 'nr': nr, 'q': s0 + L + gap - 1, 'tz': tz}
+
+
+def span_jepa_run(model, cfg, step, pr):
+    """the masked forward and the loss (see span_jepa_prep)"""
+    xm, nr, tz = pr['xm'], pr['nr'], pr['tz']; P = _SPJ['P']
     from platypus.protection import _KF
     kf0 = _KF.get('on', False); _KF['on'] = False                     # the masked pass adds no protection statistics
     sv_ = {k: getattr(model, k).clone() for k in ('emb_usage', 'emb_drive', 'emb_drive_ema', 'emb_drive_slow', 'emb_drive_peak') if torch.is_tensor(getattr(model, k, None))}
@@ -79,8 +93,7 @@ def span_jepa(model, x, h, cfg, step):
         _KF['on'] = kf0
         for k, v in sv_.items(): getattr(model, k).copy_(v)
         if ngc_ is not None: model.__dict__['_ng_cur'] = ngc_
-    q = hm[:, s0 + L + gap - 1].float()
-    with torch.no_grad(): tz = F.layer_norm(h[:nr, s0:s0 + L].float().mean(1), (D,))
+    q = hm[:, pr['q']].float()
     pz = P(q); loss = F.smooth_l1_loss(pz, tz)
     if step % 50 == 0:
         with torch.no_grad():

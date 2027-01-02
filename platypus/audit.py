@@ -90,6 +90,16 @@ def ia_pre_backward(model):
         IA['on'] = False; print(f"    [INTERFERENCE AUDIT] unavailable ({type(e).__name__}: {e})"[:200], flush=True)
 
 
+def ia_add_late(model, name, t):
+    """2 Jan kra210b: a loss term whose backward runs after the main one (the deferred span JEPA, mem_lean) joins the audit's parts"""
+    if not IA['on'] or not torch.is_tensor(t) or not t.requires_grad: return
+    try:
+        P = _params(model); v = _flat(torch.autograd.grad(t, P, retain_graph=True, allow_unused=True), P)
+        IA['g'][name] = IA['g'][name] + v if name in IA['g'] else v
+    except Exception as e:
+        IA['on'] = False; print(f"    [INTERFERENCE AUDIT] unavailable ({type(e).__name__}: {e})"[:200], flush=True)
+
+
 def ia_after_main(model):
     _wm('after backward')
     if not IA['on'] or not IA['g']: return

@@ -116,6 +116,9 @@ def _phase_report(orig_,tt_):
 def inf_sleep(model,cfg,t,ts,vals,olds_,S_slot):
     """timing wrapper: wall time of the whole sleep and of the linking step"""
     t0_=__import__('time').time(); _INF['t_link']=0.0; gd_=_gpu_gb(); _PHASE_PK[0]=0; _PHASE_FREE[0]=int(getattr(cfg,'inf_sleep_phase_free',0)); ph9_=_phase_wrap(int(getattr(cfg,'inf_sleep_phases',1)))
+    if int(getattr(cfg,'mem_lean',0)) and gd_ is not None:                    # 2 Jan kra210b MEMORY: the wake's cached blocks released as the sleep
+        import gc as _gc9; _gc9.collect(); torch.cuda.empty_cache()             #   starts (GPU kra209c: the allocator could not map 20 MB early in sleeps 2
+                                                                                #   and 3 - 29 GB allocated, the rest of the card held by the wake's cache)
     try:                                                                        # READOUT: visits per TRUE domain, so UPDATED probes are scored only after a revisit
         S9v_=_inf_store(model); td9_=int(model.__dict__.get('_s2t',{}).get(int(ts),int(t))); vv9_=int(model.__dict__.get('_visit',0))
         if '_vdom' not in S9v_: S9v_['_vdom']={}; S9v_['_vdom_from']=vv9_

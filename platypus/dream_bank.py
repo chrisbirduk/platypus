@@ -455,7 +455,8 @@ def bank_dream_batch(model, cfg, olds):
         model.__dict__['_bank_vi']=(V,I)
         Q=model._dsq
         for j,d in enumerate(dm):
-            q=Q.setdefault(d,[]); q.append((X[j],TG[j])); del q[:-8]
+            q=Q.setdefault(d,[])                                        # 2 Jan kra210b (mem_lean): copies - a view of row j kept the whole
+            q.append((X[j].clone(),TG[j].clone()) if int(getattr(cfg,'mem_lean',0)) else (X[j],TG[j])); del q[:-8]   #   (32, 1024, 256) batch alive
         return X, TG, dm, None
     if snrep and all(d in SN for d in dm): return X, None, dm, None    # SNAPSHOT TARGETS replace the teacher: no rescoring pass
     TG=torch.empty(X.shape[0],X.shape[1],256,device=X.device); groups={}

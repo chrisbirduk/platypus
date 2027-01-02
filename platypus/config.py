@@ -771,6 +771,11 @@ class Config:
     wake_mem_every=0               # kra190 WAKE MEMORY PROFILE (readout): every N-th wake step, GPU memory allocated after each loss term, before / after the backward and after the distillation step (0 = off)
     inf_kmc_rulej_null_shuffles=1  # kra191: > 1 - the rule-adoption null averages this many shuffles; below 20 examples a rule must beat the worst shuffle by 0.2 (not 3x one shuffle); a relation once found stays searched (planted examples as a fallback)
     kf_chunk=0                     # kra190 MEMORY: > 0 - the Fisher hook squares its fp32 input copy this many rows at a time (same statistics, other summation order; 0 = whole copy as before)
+    mem_lean=0                     # 2 Jan kra210b MEMORY, same results (GPU kra209c: allocator warnings early in sleeps 2-3; wake peak 77.7 -> 79.9 GB):
+                                   #   the wake's CUDA cache released as each sleep starts; the MEMORY AFTER THE WAKE readout's episode tables
+                                   #   to CPU RAM when inf_epi_recall_free fires (back for its readout); the epimem tables cast to float16 in
+                                   #   the copy; per-domain Fisher factors stored in CPU RAM; dream-queue rows copied, not views of a batch;
+                                   #   the span JEPA's masked forward after the main backward (gradients add up as before)
     inf_epi_recall_free=0          # kra190 MEMORY: 1 = after the wake-start precompute (every pool question recalled once), the episodic memory's GPU scope is let go for the rest of the wake (cache-only recall; the two-step closure dropped)
     inf_gist_noise=0.5             # kra173: input noise (relative norm on the unit code)
     inf_gist_w=0.1                 # kra173: weight of the gist loss in the wake

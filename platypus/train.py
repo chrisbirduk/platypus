@@ -418,6 +418,7 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
         opt.zero_grad()
         model.__dict__.pop('_ng_touch',None)                          # lazy n-gram optimiser: rows touched by THIS step only
         _tmark(model,cfg,step,'prep')
+        _sjd_=[]                                                      # 2 Jan kra210b (mem_lean): span JEPA terms run after the main backward
         if cfg.shunt and cfg.shunt_consol=='continuous' and n_old>0 and (getattr(model,'_shunt',None) or (cfg.shunt_lazy and model.__dict__.get('_vstart'))):
             FT=getattr(model,'_teach',None)
             if FT is not None:      # FROZEN TEACHERS: same targets as below without weight swaps; both teachers in ONE stacked pass
@@ -531,9 +532,14 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
             _tsj_=float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)                   # 28 Dec kra192 STAGE 1: SPAN JEPA in the trunk (inference.trunk_vc)
             if _tsj_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
-                from platypus.inference.trunk_vc import span_jepa
-                _sj_=span_jepa(model,x,h_[:x.shape[0]],cfg,step)
-                if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
+                if int(getattr(cfg,'mem_lean',0)):                                    # kra210b MEMORY: span draw and target now, its masked forward
+                    from platypus.inference.trunk_vc import span_jepa_prep               #   after the main backward (3.35 GB off the wake peak)
+                    _pr_=span_jepa_prep(model,x,h_[:x.shape[0]],cfg,step)
+                    if _pr_ is not None: _sjd_.append((_pr_,_tsj_w(model,cfg)))
+                else:
+                  from platypus.inference.trunk_vc import span_jepa
+                  _sj_=span_jepa(model,x,h_[:x.shape[0]],cfg,step)
+                  if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
             _trf_=float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)                    # 29 Dec kra197: REFERENT JEPA in the trunk (inference.trunk_vc; off by default)
             if _trf_>0 and torch.is_tensor(h_) and h_.requires_grad and h_.dim()==3 and float(model.__dict__.get('_real_w',1.0))>0:
                 from platypus.inference.trunk_vc import ref_jepa
@@ -775,9 +781,14 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 _vc_=span_vc(_tvh_['h'][:x.shape[0]],cfg,step)
                 if _vc_ is not None: loss=loss+_iar('trunk variance/covariance',_tvc_w(model,cfg)*_vc_)
                 if float(getattr(cfg,'inf_trunk_span',0.0) or 0.0)>0:              # kra192 STAGE 1 on the first domain too
-                    from platypus.inference.trunk_vc import span_jepa
-                    _sj_=span_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
-                    if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
+                    if int(getattr(cfg,'mem_lean',0)):                                # kra210b MEMORY (as above)
+                        from platypus.inference.trunk_vc import span_jepa_prep
+                        _pr_=span_jepa_prep(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
+                        if _pr_ is not None: _sjd_.append((_pr_,_tsj_w(model,cfg)))
+                    else:
+                      from platypus.inference.trunk_vc import span_jepa
+                      _sj_=span_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
+                      if _sj_ is not None: loss=loss+_iar('trunk span JEPA',_tsj_w(model,cfg)*_sj_)
                 if float(getattr(cfg,'inf_trunk_ref',0.0) or 0.0)>0:               # kra197 referent JEPA on the first domain too
                     from platypus.inference.trunk_vc import ref_jepa
                     _rj_=ref_jepa(model,x,_tvh_['h'][:x.shape[0]],cfg,step)
@@ -896,6 +907,14 @@ def train_domain(model, meta, meta_opt, opt, get, dom_id, prior_buffer, cfg):
                 if er_ is not None: loss=loss+er_
         _ia_pre(model)
         with _rf('backward'): loss.backward()
+        if _sjd_:                                                                    # 2 Jan kra210b MEMORY (mem_lean): the span JEPA's masked forward and
+            from platypus.inference.trunk_vc import span_jepa_run                    #   backward once the main graph is gone (same weights, gradients add up
+            from platypus.audit import ia_add_late, wm_mark                          #   before the optimiser step, as before)
+            for pr_,w_ in _sjd_:
+                l_=span_jepa_run(model,cfg,step,pr_)
+                if l_ is None: continue
+                l_=w_*l_; ia_add_late(model,'trunk span JEPA',l_); wm_mark('trunk span JEPA, after the main backward'); l_.backward()
+            _sjd_=[]; del pr_,l_
         _ia_main(model)
         if int(getattr(cfg,'inf_smf',0)):                                            # 16 Nov SPARSE MEMORY LAYER: its text phase (own optimiser), background slot use
             from platypus.inference.smf import smf_text_step

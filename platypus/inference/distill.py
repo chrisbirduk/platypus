@@ -4380,10 +4380,16 @@ def distill_wake_loss(model, cfg):
                                     _g9 = torch.cuda.memory_allocated() if torch.cuda.is_available() else 0   #   (the sleep's whole recall scope: keys, spans,
                                     _E9['recall'] = lambda qs_: [None] * len(qs_)  #   states, held by the recall and two-step closures) is let go for
                                     _E9.pop('hop2', None); _E9.pop('hop2_vis', None)   #   the rest of the wake; a question not precomputed abstains
+                                    _wqg9 = 0.0
+                                    try:                                          # 2 Jan kra210b (mem_lean): the MEMORY AFTER THE WAKE readout's query held
+                                        from platypus.inference.epimem import wq_offload   #   the same tables on the GPU all wake: to CPU RAM until its readout
+                                        _wqg9 = wq_offload(cfg)
+                                    except Exception as e9: print(f"  [STEP 2 PRECOMPUTE | MEMORY FREED] readout tables not moved ({type(e9).__name__}: {e9})"[:240], flush=True)
                                     import gc as _gc9; _gc9.collect()             #   (GPU kra189 on an 80 GB card: OOM at the first visit-3 wake steps,
                                     if torch.cuda.is_available(): torch.cuda.empty_cache()   #   77 GB allocated)
                                     print(f"  [STEP 2 PRECOMPUTE | MEMORY FREED] (kra190 inf_epi_recall_free) the recall memory let go after the precompute: "
-                                          f"GPU allocated {_g9 / 2**30:.1f} -> {(torch.cuda.memory_allocated() if torch.cuda.is_available() else 0) / 2**30:.1f} GB", flush=True)
+                                          f"GPU allocated {_g9 / 2**30:.1f} -> {(torch.cuda.memory_allocated() if torch.cuda.is_available() else 0) / 2**30:.1f} GB"
+                                          + (f" (kra210b: {_wqg9:.2f} GB of the wake readout's tables moved to CPU RAM until the next sleep)" if _wqg9 else ''), flush=True)
                             if q9 not in rc9:
                                 try: rc9[q9] = _E9['recall']([q9])[0]
                                 except Exception as e9: rc9[q9] = None; _E9.setdefault('rerr', []).append(f"{type(e9).__name__}: {e9}"[:120])
