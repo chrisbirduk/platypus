@@ -167,7 +167,19 @@ def _sharp_read(s, h, B, T):
     sg_=_SEG['s']; sg_=sg_ if (sg_ is not None and tuple(sg_.shape)==(B,T)) else None
     n_=-(-int(T)//Wn); per=3*Hs*n_*Wn*(2*Wn+1)*4; lim=min(int(_QCHUNK.get('mb',1024)),256)*2**20   # at most 256 MB of scores a group
     gs=B if lim<=0 else max(1,min(B,lim//max(1,per)))
-    o=[_local_attn(k_[r:r+gs],v_[r:r+gs],Hs,min(gs,B-r),T,s.sh_scale,s.sh_rel.view(Hs,-1)[:,:Wn],Wn,q=q_[r:r+gs],sg=sg_[r:r+gs] if sg_ is not None else None) for r in range(0,B,gs)]
+    df_=bool(getattr(s,'sh_diff',False))
+    if df_:                                                                     # kra210 DIFFERENTIAL: second query / key, lam_t per head >= 0
+        q2_=s.sh_q2(h); k2_=s.sh_k2(h); lam_=torch.sigmoid(s.sh_lam(h).float())   # (B,T,Hs)
+        if _KQV['on']: s._shlam=float(lam_.mean())
+        gs=max(1,gs//2)
+    o=[]
+    for r in range(0,B,gs):
+        r1=min(B,r+gs); sgc=sg_[r:r1] if sg_ is not None else None
+        o1=_local_attn(k_[r:r1],v_[r:r1],Hs,r1-r,T,s.sh_scale,s.sh_rel.view(Hs,-1)[:,:Wn],Wn,q=q_[r:r1],sg=sgc)
+        if df_:
+            o2=_local_attn(k2_[r:r1],v_[r:r1],Hs,r1-r,T,s.sh_scale2,s.sh_rel2.view(Hs,-1)[:,:Wn],Wn,q=q2_[r:r1],sg=sgc)
+            o1=o1-(lam_[r:r1].repeat_interleave(o1.shape[-1]//Hs,dim=-1)*o2)
+        o.append(o1)
     return o[0] if len(o)==1 else torch.cat(o,0)
 
 _SHARP_OFF={'on':False}     # 2 Jan kra209c: the sharp read bypassed (copy warm-up and copy-keep batches, mix_sharp_nocopy)
@@ -765,6 +777,10 @@ class DeltaBlock(nn.Module):
         s.sh_o=nn.Linear(Ds,s.d_state,bias=False).to(dev); s.sh_o.weight.data.zero_()
         s.sh_scale=nn.Parameter(torch.full((Hs,),math.log(8.0),device=dev)); s.sh_rel=nn.Parameter(torch.zeros(Hs*s.sh_W,device=dev))   # kra209c: flat
         if bool(getattr(cfg,'mix_sharp_adam_out',False)): s.sh_o.weight._no_muon=True                  # kra209c: Adam, not Muon, for the zero-start output
+        if int(getattr(cfg,'mix_sharp_diff',0)):                                 # kra210 DIFFERENTIAL: a second query / key, subtracted with lam >= 0
+            s.sh_diff=True; s.sh_q2=nn.Linear(s.d_model,Ds,bias=False).to(dev); s.sh_k2=nn.Linear(s.d_model,Ds,bias=False).to(dev)
+            s.sh_scale2=nn.Parameter(torch.full((Hs,),math.log(8.0),device=dev)); s.sh_rel2=nn.Parameter(torch.zeros(Hs*s.sh_W,device=dev))
+            s.sh_lam=nn.Linear(s.d_model,Hs).to(dev); s.sh_lam.weight.data.zero_(); s.sh_lam.bias.data.fill_(-1.4)
     def setup_nov(s, cfg):
         """NOVELTY RESERVE: nov_pool closed MLP slices (zero-init output: opening one does not change the function)."""
         k=max(1,int(round(2*cfg.d_model*cfg.init_mlp_mult*cfg.nov_frac))); dev=s.Wv.weight.device

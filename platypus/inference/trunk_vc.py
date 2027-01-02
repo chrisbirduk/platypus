@@ -224,13 +224,29 @@ def ref_behave_report(model, cfg, dom_id, vis):
     from platypus.conduit import _carry_load, _carry_save
     from platypus.protection import _KF
     n = int(getattr(cfg, 'inf_trunk_ref_behave_n', 200)); P = ref_pairs(int(getattr(cfg, 'seed', 0)) + 9198, n)
+    pads = [''] + (['the weather was mild and the market was busy all morning, with stalls along the old road by the river. '] if int(getattr(cfg, 'inf_trunk_ref_pad', 0)) else [])
+    out = None
+    for pad in pads:
+        r_ = _ref_behave_one(model, cfg, dom_id, vis, n, P, pad)
+        if not pad: out = r_
+    return out
+
+
+def _ref_behave_one(model, cfg, dom_id, vis, n, P, pad):
+    """one pass of ref_behave_report; pad = '' (the pairs alone) or a neutral prefix of over 64 bytes (kra210 inf_trunk_ref_pad: the pairs past the
+    key-weighting block at byte 64, as most training positions are)"""
+    import numpy as np
+    from platypus.layers import _CARRY
+    from platypus.private import _XDG
+    from platypus.conduit import _carry_load, _carry_save
+    from platypus.protection import _KF
     dev = next(model.parameters()).device; was = model.training; model.eval()
     sv = _carry_save(); _CARRY.update(on=False, st={}, new={}); sc = _XDG['cur']; _XDG['cur'] = int(dom_id); kf0 = _KF.get('on', False); _KF['on'] = False
     ngc = model.__dict__.pop('_ng_cur', None)
     try:
         seqs = []
         for kind, halves in P:
-            for pre, oth, ref in halves: seqs += [(pre, oth), (pre, ref)]
+            for pre, oth, ref in halves: seqs += [(pad + pre, oth), (pad + pre, ref)]
         lps = []
         for s0 in range(0, len(seqs), 64):
             ch = seqs[s0:s0 + 64]; bs = [(p + c + '.').encode('latin-1', 'replace') for p, c in ch]; L = max(map(len, bs))
@@ -249,6 +265,10 @@ def ref_behave_report(model, cfg, dom_id, vis):
         for _ in halves: tot += lps[k] - lps[k + 1]; k += 2
         res.setdefault(kind, []).append(tot)
     msg = ' | '.join(f"{kd} {np.mean(np.array(v) > 0):.2f} / {np.mean(v):+.2f}" for kd, v in res.items())
+    if pad:
+        print(f"  [TRUNK REFERENT, BEHAVIOURAL MINIMAL PAIRS, PADDED | visit {vis}] (kra210 readout: the same pairs behind a neutral {len(pad)}-byte prefix, past the "
+              f"key-weighting block at byte 64) {msg} (name = positive control; 0.50 / 0 = not used; below 0.50 = the prediction follows who is meant but copies them)", flush=True)
+        return res
     try:
         from platypus.inference.capability import cap_set
         for kd, ck in (('name', 'who'), ('pronoun', 'pronoun')):
@@ -323,6 +343,7 @@ def ref_bind_report(model, cfg, dom_id, vis):
                                 pb_ = (sc2[:, None] * torch.einsum('thd,hd->ht', ks_, qs_)).softmax(-1)
                                 put('fs', float((-(pb_ * pb_.clamp_min(1e-12).log2()).sum(-1) / np.log2(max(2, d_ - lo_))).mean()))
                                 put('sg', float(getattr(b_, '_shshare', 0.0)))
+                                if getattr(b_, 'sh_diff', False): put('sl', float(getattr(b_, '_shlam', float('nan'))))
                     except Exception: pass
                     if kind == 'name':
                         put('ks', cos(K[j, ps['rep']], K[j, ps['first']], mh) - cos(K[j, ps['rep']], K[j, ps['other']], mh))
@@ -334,13 +355,13 @@ def ref_bind_report(model, cfg, dom_id, vis):
     finally:
         _KQV['out'] = []; _carry_load(sv); _XDG['cur'] = sc; _KF['on'] = kf0
         if ngc is not None: model.__dict__['_ng_cur'] = ngc
-        for b_ in model.blocks: b_.__dict__.pop('_shkq', None); b_.__dict__.pop('_shshare', None)   # kra209c: no readout caches left on the blocks
+        for b_ in model.blocks: b_.__dict__.pop('_shkq', None); b_.__dict__.pop('_shshare', None); b_.__dict__.pop('_shlam', None)   # kra209c: no readout caches left on the blocks
         model.train(was)
     nl = 1 + max([li for li, _ in acc] or [-1]); m_ = lambda li, kd, k_: (f"{np.mean(acc[(li, kd)][k_]):.2f}" if acc.get((li, kd), {}).get(k_) else '-')
     msg = ' | '.join(f"block {li + 1}: key sep {float(m_(li, 'name', 'ks')) if m_(li, 'name', 'ks') != '-' else 0:+.2f}, value sep {float(m_(li, 'name', 'vs')) if m_(li, 'name', 'vs') != '-' else 0:+.2f}, "
                      f"routing name {m_(li, 'name', 'rt')} / pronoun {m_(li, 'pronoun', 'rt')}, pronoun key nearer its referent {m_(li, 'pronoun', 'pb')}, "
                      f"key anisotropy {m_(li, 'name', 'an')}, read flatness {m_(li, 'name', 'fl')}"
-                     + (f", sharp read flatness {m_(li, 'name', 'fs')} (size against the delta read {m_(li, 'name', 'sg')})" if acc.get((li, 'name'), {}).get('fs') else '') for li in range(nl))
+                     + (f", sharp read flatness {m_(li, 'name', 'fs')} (size against the delta read {m_(li, 'name', 'sg')}" + (f", subtracted share {m_(li, 'name', 'sl')}" if acc.get((li, 'name'), {}).get('sl') else '') + ")" if acc.get((li, 'name'), {}).get('fs') else '') for li in range(nl))
     print(f"  [TRUNK BINDING | visit {vis}] (kra205 readout; the behavioural minimal pairs, {len(items)} prefixes; routing 0.50 = chance, low = fetches the copy source) {msg}", flush=True)
     return acc
 

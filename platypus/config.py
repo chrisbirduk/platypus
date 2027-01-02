@@ -1679,6 +1679,13 @@ class Config:
                                     #   does not depend on the gradient; kra209b block 2's sharp read outgrew the delta read in one visit)
     mix_sharp_nocopy=False          # 2 Jan kra209c: the sharp read is bypassed (and its parameters left out) in the copy warm-up and copy-keep
                                     #   batches (kra209b visit 1: name copying 0.20 against 0.42, copy-keep loss 3.19 against 3.91 bits)
+    mix_sharp_diff=0                # 2 Jan kra210 DIFFERENTIAL SHARP READ (Ye et al. 2024): the sharp read minus lam_t x a second sharp read (own
+                                    #   query / key, same values), lam_t = sigmoid(W h) per head >= 0 (starts 0.2): weights can be negative. Toy
+                                    #   (seed 4): copy rate 0.48 / 0.53 / 0.55 against the sharp read's 0.47 / 0.62 / 0.56, bits 0.306
+    muon_skip_bias=0                # 2 Jan kra210: the 2-D bias-like block parameters (private-unit biases pu_b, FiLM film_g / film_b) stepped by
+                                    #   Adam, not Muon (Muon gives them fixed-size orthogonalised steps)
+    inf_trunk_ref_pad=0             # 2 Jan kra210 READOUT: the who-is-who minimal pairs again behind a neutral prefix of over 64 bytes, so the pair sits
+                                    #   past the key-weighting block at byte 64 (the pairs are 63-69 bytes: otherwise read under neutral key weights)
     samp_query=False                # 2 Jan kra209c DREAM SAMPLER FIX: with a separate query (mix_query) the recurrent sampler reads the memory
                                     #   after the write with the query, as training does (it read before the write with the key: dreams came
                                     #   from a slightly different model); off = the old sampler (control)

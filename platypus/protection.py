@@ -558,7 +558,12 @@ def _kf_apply(P,u):
 def muon_prep(model,cfg):
     """Before opt.step(): Muon directions for the blocks' 2-D weights; their grads are cleared so Adam skips them."""
     out=[]; pend_=[]
-    for p_ in [p for b in model.blocks for p in b.parameters() if p.ndim==2 and p.requires_grad and not getattr(p,'_no_muon',False)]:   # kra209c: tagged weights stay on Adam
+    skb_=set()
+    if int(getattr(cfg,'muon_skip_bias',0)):                                     # kra210: 2-D bias-like parameters (private-unit biases, FiLM) stay on Adam
+        for b in model.blocks:
+            for nm_ in ('pu_b','film_g','film_b'):
+                if getattr(b,nm_,None) is not None: skb_.add(id(getattr(b,nm_)))
+    for p_ in [p for b in model.blocks for p in b.parameters() if p.ndim==2 and p.requires_grad and not getattr(p,'_no_muon',False) and id(p) not in skb_]:   # kra209c: tagged weights stay on Adam
         if p_.grad is None: continue
         g_=p_.grad.float(); st_=model.__dict__.setdefault('_muB',{})
         bf_=st_.get(id(p_))

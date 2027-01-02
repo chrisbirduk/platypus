@@ -14,7 +14,7 @@ from platypus.layers import (
 
 
 # ---------------- PERFORMANCE: FROZEN TEACHERS, STACKED TEACHER PASS, RECURRENT DREAM SAMPLER ----------------
-_TEACH_DROP=('_pg','_pg_maha','_bstat','_uh','_um','_probe','_shkq','_shshare')   # kra209c: readout caches of the sharp read
+_TEACH_DROP=('_pg','_pg_maha','_bstat','_uh','_um','_probe','_shkq','_shshare','_shlam')   # kra209c: readout caches of the sharp read
 
 @torch.no_grad()
 def _frozen_blocks(model, subs):
@@ -223,7 +223,12 @@ def _sharp_ring(b, hl, st, Bn):
     Wn=int(b.sh_W)
     if _SAMP['W']>0: Wn=min(Wn,int(_SAMP['W']))
     ns=types.SimpleNamespace(mh=b.sh_H, d_state=b.sh_D, la_W=Wn, la_rel=b.sh_rel.view(b.sh_H,-1)[:,:Wn], la_scale=b.sh_scale)
-    return b.sh_o(_lattn_ring(ns,b.sh_k(hl),b.sh_v(hl),b.sh_q(hl),st.setdefault('sharp',{}),Bn)).float()
+    v_=b.sh_v(hl); o_=_lattn_ring(ns,b.sh_k(hl),v_,b.sh_q(hl),st.setdefault('sharp',{}),Bn)
+    if getattr(b,'sh_diff',False):                                              # kra210 DIFFERENTIAL: the second ring (own query / key, same values)
+        ns2=types.SimpleNamespace(mh=b.sh_H, d_state=b.sh_D, la_W=Wn, la_rel=b.sh_rel2.view(b.sh_H,-1)[:,:Wn], la_scale=b.sh_scale2)
+        o2_=_lattn_ring(ns2,b.sh_k2(hl),v_,b.sh_q2(hl),st.setdefault('sharp2',{}),Bn)
+        lam_=torch.sigmoid(b.sh_lam(hl).float()); o_=o_-lam_.repeat_interleave(o_.shape[-1]//b.sh_H,dim=-1)*o2_
+    return b.sh_o(o_).float()
 
 @torch.no_grad()
 def _rec_step(b, x, st):
